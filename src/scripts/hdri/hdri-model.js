@@ -59,8 +59,9 @@ export function studioPreset(name = 'Studio') {
                 return { pos: el, color: toHex([v, v, v].map(linearToSrgb)) };
             }),
         },
+        // model: 'physical' = atmosphere.js (default since Nov. 2026), 'classic' = the analytic sky before it
         sky: {
-            azimuth: 30, elevation: 35, sunSize: 2, sunIntensity: 1, skyIntensity: 1, turbidity: 3,
+            model: 'physical', azimuth: 30, elevation: 35, sunSize: 2, sunIntensity: 1, skyIntensity: 1, turbidity: 3,
             groundColor: '#5a5650', groundIntensity: 1,
         },
         pins,
@@ -89,6 +90,8 @@ export function cloneHdri(doc, { keepIds = false } = {}) {
 export function normalizeHdri(doc) {
     const base = studioPreset(doc?.name || 'HDRI');
     const d = { ...base, ...doc, background: { ...base.background, ...doc?.background }, sky: { ...base.sky, ...doc?.sky } };
+    // saved before the physical sky existed: keep the look it was made with
+    if (doc?.sky && doc.sky.model === undefined) d.sky.model = 'classic';
     d.pins = (Array.isArray(doc?.pins) ? doc.pins : base.pins).map(p => {
         const def = createPin(p.fill === 'gradient' ? 'gradient' : p.shape === 'circle' ? 'circle' : 'rect');
         const pin = { ...def, ...p, gradient: { ...def.gradient, ...p.gradient } };

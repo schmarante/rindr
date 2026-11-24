@@ -291,7 +291,7 @@ export function captureState(ctx) {
             sharpness: pt.sharpness ?? 1, hidpi: pt.hidpi, adaptive: { ...pt.adaptive },
             motion: { ...pt.motion },
             glassShadow: { ...pt.glassShadow },
-            refractionBounces: pt.refractionBounces, glassSplit: pt.glassSplit,
+            refractionBounces: pt.refractionBounces, glassSplit: pt.glassSplit, fireflyClamp: pt.fireflyClamp, textureLod: pt.textureLod,
         },
         slicer: {
             enabled: slicer.enabled, flipped: slicer.flipped,
@@ -403,6 +403,8 @@ export async function applyState(ctx, state) {
         if (p.glassShadow) pt.setGlassShadow(p.glassShadow);
         if (p.refractionBounces != null) pt.setRefractionBounces(p.refractionBounces);
         if (p.glassSplit != null) pt.setGlassSplit(p.glassSplit);
+        if (p.fireflyClamp != null) pt.setFireflyClamp(p.fireflyClamp);
+        if (p.textureLod != null) pt.setTextureLod(p.textureLod);
         if (p.motion) {
             const { kuwahara, ...motion } = p.motion;   // older states: kuwahara on/off instead of filter
             if (kuwahara != null && motion.filter == null) motion.filter = kuwahara ? 'kuwahara' : 'off';

@@ -6,6 +6,7 @@
 // ('add' adds light, 'normal' covers). Pins live in local angular coordinates around their centre (undistorted on
 // the sphere, stretched towards the poles on the equirect canvas).
 import { hexToLinear, direction } from './hdri-model.js';
+import { atmosphere, skyIrradiance, referenceIrradiance, SOLAR } from './atmosphere.js';
 
 const DEG = Math.PI / 180;
 const smoothstep = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
@@ -127,6 +128,7 @@ const SKY_LEVEL = 0.8;        // hemisphere average at skyIntensity 1 (≈ studi
 const SUN_IRRADIANCE = 3 * Math.PI * SKY_LEVEL;   // sun ≈ 3 × sky irradiance at sunIntensity 1
 
 function renderSky(sky, out, width, height, cosA, sinA, cosE, sinE) {
+    if (sky.model === 'physical') { renderPhysicalSky(sky, out, width, height, cosA, sinA, cosE, sinE); return; }
     const sunDir = direction(sky.azimuth ?? 0, sky.elevation ?? 30);
     const model = skyModel(sunDir, Math.max(sky.turbidity ?? 3, 1));
     if (!referenceLuminance) referenceLuminance = hemisphereLuminance(skyModel(direction(0, 60), 2));
@@ -178,6 +180,74 @@ function renderSky(sky, out, width, height, cosA, sinA, cosE, sinE) {
         if (m <= 0) return;
         out[i] += col[0] * L * m; out[i + 1] += col[1] * L * m; out[i + 2] += col[2] * L * m;
     });
+}
+
+// --- sun & sky, physical (atmosphere.js): sky and sun from the same atmosphere, in their natural ratio ---
+
+const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+// brightness: one factor for sky and sun, chosen so the reference (sun at 60°, clear – turbidity 2) lights the
+// ground as brightly in total as the analytic model above does (sky + sun irradiance) – the model keeps its
+// brightness, but the share of the sky is the physical one (≈ 1/12 of the sun's at 60° instead of ≈ 3/4)
+let physicalScale = 0;
+function physicalReference() {
+    if (physicalScale) return physicalScale;
+    const sun = direction(0, 60), model = skyModel(sun, 2);
+    const target = Math.PI * SKY_LEVEL + SUN_IRRADIANCE * sun[1] * model.sunE / EE;
+    const ref = referenceIrradiance(sun, 2, hexToLinear('#5a5650'));
+    physicalScale = target / (lum(ref.sky) + lum(ref.sun));
+    return physicalScale;
+}
+
+function renderPhysicalSky(sky, out, width, height, cosA, sinA, cosE, sinE) {
+    const sunDir = direction(sky.azimuth ?? 0, sky.elevation ?? 30);
+    const albedo = hexToLinear(sky.groundColor || '#5a5650');
+    const scale = physicalReference();
+    // the sky as a table around the sun (coarser while dragging: 512 px)
+    const fast = width <= 512;
+    const atm = atmosphere(Math.max(sky.turbidity ?? 3, 1), albedo, fast);
+    const s = atm.sky(sunDir, fast ? { elevations: 32, azimuths: 48, steps: 24 } : undefined);
+    const skyK = scale * Math.max(sky.skyIntensity ?? 1, 0), sunK = scale * Math.max(sky.sunIntensity ?? 1, 0);
+    // ground below the horizon: diffuse (albedo = ground colour) under this sky and sun – E / π · albedo
+    const sunT = s.sunTransmittance(sunDir[1], [0, 0, 0]);
+    const eSky = skyIrradiance(s.radiance);
+    const ground = albedo.map((a, c) => a * (sky.groundIntensity ?? 1) * (skyK * eSky[c] + sunK * SOLAR[c] * sunT[c] * Math.max(sunDir[1], 0)) / Math.PI);
+    const c = [0, 0, 0];
+    for (let y = 0; y < height; y++) {
+        const g = smoothstep(-0.026, 0.004, sinE[y]), up = Math.max(sinE[y], 0), ce = Math.sqrt(1 - up * up);
+        for (let x = 0, i = y * width * 4; x < width; x++, i += 4) {
+            if (g > 0) s.radiance(ce * cosA[x], up, ce * sinA[x], c);
+            for (let k = 0; k < 3; k++) out[i + k] = ground[k] + (c[k] * skyK - ground[k]) * g;
+        }
+    }
+    // sun disc: like the analytic model (size-independent irradiance), its colour = the sun above the air through the
+    // atmosphere along each texel's direction (the lower edge redder at sunset, cut by the horizon); limb darkening
+    // (linear law, u = 0.6) for discs of about the real size, fading out for large soft suns
+    if (sunDir[1] < -0.05 || !(sky.sunIntensity > 0)) return;
+    const pixel = Math.PI / height;
+    const size = sky.sunSize ?? 2;
+    const r = Math.max(size / 2 * DEG, 1.5 * pixel);
+    const u = 0.6 * (1 - smoothstep(1, 4, size));
+    const cosR = Math.cos(r * 1.02), t = [0, 0, 0], texels = [];
+    // first the disc's texels and weights, then normalised by their solid angle: the irradiance stays exact at any
+    // resolution (the soft edge and the coarse texels of a small disc would otherwise lose up to a third)
+    let W = 0;
+    const dA = (Math.PI / height) * (2 * Math.PI / width);
+    forCap((sky.azimuth ?? 0) * DEG, (sky.elevation ?? 30) * DEG, r * 1.05 + pixel, width, height, (x, y, i) => {
+        const d = cosE[y] * cosA[x] * sunDir[0] + sinE[y] * sunDir[1] + cosE[y] * sinA[x] * sunDir[2];
+        if (d < cosR) return;
+        const ang = Math.acos(Math.min(d, 1));
+        const m = 1 - smoothstep(r - Math.max(pixel, r * 0.1), r, ang);
+        if (m <= 0) return;
+        const w = m * (1 - u * (1 - Math.sqrt(Math.max(1 - (ang / r) ** 2, 0))));
+        texels.push(i, y, w);
+        W += w * cosE[y] * dA;
+    });
+    if (!(W > 0)) return;
+    for (let n = 0; n < texels.length; n += 3) {
+        s.sunTransmittance(sinE[texels[n + 1]], t);
+        const i = texels[n], k = sunK * texels[n + 2] / W;
+        out[i] += SOLAR[0] * t[0] * k; out[i + 1] += SOLAR[1] * t[1] * k; out[i + 2] += SOLAR[2] * t[2] * k;
+    }
 }
 
 // --- pins ---

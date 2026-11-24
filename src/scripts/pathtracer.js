@@ -11,7 +11,7 @@
 // the settings (samples, resolution, …) are only stored.
 // Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile), the
 // environment's importance-sampling table is computed in a worker (env-cdf.js).
-import { Matrix4, Vector2 } from 'three/webgpu';
+import { Matrix4, Vector2, Vector3 } from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
 import { isEnvCdfReady, prepareEnvCdf } from './env-cdf.js';
 import { KuwaharaFilter } from './kuwahara.js';
@@ -20,6 +20,8 @@ import { MotionUpscaler } from './motion-upscale.js';
 import { ImageFade } from './image-fade.js';
 import { fisheyeParams } from './fisheye.js';
 import { PT_MOTION } from './pt-motion.js';
+import { environmentIrradiance, fireflyClamp, lampLight } from './firefly-clamp.js';
+import { setTextureLodCamera } from './texture-lod.js';
 import { GLASS_SHADOW } from './glass-shadow.js';
 import { CAUSTICS } from './caustics.js';
 import { EmitterTable, EMITTERS } from './emitters.js';
@@ -78,6 +80,12 @@ export class PathTracingView {
         this.bounces = PATHTRACING.bounces;   // bounces when standing still
         this.refractionBounces = PATHTRACING.refractionBounces;   // refractions on top of them (pt-motion.js)
         this.glassSplit = PATHTRACING.glassSplit;   // reflection and refraction both traced at glass (glass-split.js)
+        // firefly clamp of indirect light: 'auto' (from the scene's light), 'fixed' (the library's 10), 'off' (firefly-clamp.js)
+        this.fireflyClamp = PATHTRACING.fireflyClamp;
+        // texture filtering by ray cones (texture-lod.js): mip level per hit instead of full resolution
+        this.textureLod = PATHTRACING.textureLod;
+        this._lamps = null;             // light of lamps + glowing materials at the model (lampLight), null = measure again
+        this._sceneCenter = new Vector3();
         this.interacting = false;       // camera is being moved -> rasterizer instead of path tracing
         this._pendingCameraUpdate = false;
         this.backgroundFollowsCamera = false;   // background rotation is tied to the camera (vignette)
@@ -166,6 +174,35 @@ export class PathTracingView {
         this._applyGlassShadow();
         GLASS_SPLIT.enabled.value = this.glassSplit ? 1 : 0;
         PT_MOTION.glassBounces.value = this.refractionBounces;
+        this._lamps = null;
+        this._applyClamp();
+    }
+
+    // clampIndirect of the library from the mode and the scene's light (firefly-clamp.js); lamps = measure lamps and
+    // glowing materials again (scene, lights, materials changed) – the environment part is cheap and always read
+    _applyClamp({ lamps = false } = {}) {
+        const pt = this.pathTracer;
+        if (!pt || !this._mayWrite()) return;
+        const scene = pt.scene;
+        if (lamps || !this._lamps) this._lamps = lampLight(scene, this._sceneCenter, (this.sceneSize ?? 1) / 2);
+        const envIrradiance = environmentIrradiance(pt._pathTracer?.envInfo, scene?.environmentIntensity ?? 1);
+        const value = fireflyClamp(this.fireflyClamp, { envIrradiance, lamps: this._lamps });
+        if (Math.abs(pt.clampIndirect - value) > 1e-6 * Math.max(value, 1)) {
+            pt.clampIndirect = value;   // restarts the picture
+            debugLog(`[Pathtracer] firefly clamp ${this.fireflyClamp}: ${value.toPrecision(4)} (environment ${envIrradiance.toPrecision(3)}, lamps ${this._lamps.irradiance.toPrecision(3)}, peak ${this._lamps.peak.toPrecision(3)})`);
+        }
+    }
+
+    /** Texture filtering by ray cones on/off (texture-lod.js) */
+    setTextureLod(on) {
+        this.textureLod = !!on;
+        this.reset();
+    }
+
+    /** Firefly clamp of indirect light: 'auto' | 'fixed' | 'off' (firefly-clamp.js) */
+    setFireflyClamp(mode) {
+        this.fireflyClamp = mode;
+        this._applyClamp();
     }
 
     /**
@@ -610,9 +647,11 @@ export class PathTracingView {
         this.reset();
     }
 
-    setSceneSize(size) {
+    setSceneSize(size, center) {
         this.sceneSize = size > 0 ? size : 1;
+        if (center) this._sceneCenter.copy(center);
         this._applyGlassShadow();
+        this._applyClamp({ lamps: true });
     }
 
     _applyGlassShadow() {
@@ -656,6 +695,7 @@ export class PathTracingView {
             }
             this._woolRay = kernelFeatures.current.has('wool');   // the ray test was built with or without the fibre test
             this.pathTracer.maxBounces = this.bounces;
+            this._applyClamp({ lamps: true });
             this.pathTracer.frameBudget = this.gpuCautious ? PATHTRACING.minFrameBudget : PATHTRACING.startFrameBudget;
             this._firstSample = performance.now();
             debugLog(`[Pathtracer] scene set up in ${(this._firstSample - t0).toFixed(0)} ms (main thread)`);
@@ -784,6 +824,7 @@ export class PathTracingView {
         if (!this.ready) return;
         this._causticsVersion++;
         this.pathTracer.updateLights();
+        this._applyClamp({ lamps: true });
     }
 
     // scene.environment / background changed. A new environment first gets its importance-sampling table
@@ -796,9 +837,9 @@ export class PathTracingView {
         const token = ++this._envToken;
         const env = this.pathTracer.scene.environment;
         const small = env?.image?.width * env?.image?.height <= SMALL_ENV_PIXELS;
-        if (small || isEnvCdfReady(env)) { this.pathTracer.updateEnvironment(); return; }
+        if (small || isEnvCdfReady(env)) { this.pathTracer.updateEnvironment(); this._applyClamp(); return; }
         prepareEnvCdf(env).then(() => {
-            if (token === this._envToken && this.ready) this.pathTracer.updateEnvironment();
+            if (token === this._envToken && this.ready) { this.pathTracer.updateEnvironment(); this._applyClamp(); }
         });
     }
 
@@ -810,6 +851,7 @@ export class PathTracingView {
         const pt = this.pathTracer, scene = pt.scene;
         pt._pathTracer.setEnvironmentParams(scene.environmentIntensity, scene.environmentRotation);
         pt._pathTracer.setBackgroundParams(scene.backgroundIntensity, scene.backgroundRotation, scene.backgroundBlurriness);
+        this._applyClamp();
         pt.reset();
     }
 
@@ -817,6 +859,7 @@ export class PathTracingView {
         if (!this.ready) return;
         this._causticsVersion++;
         this.pathTracer.updateMaterials();
+        this._applyClamp({ lamps: true });   // glowing materials
         this._updateFeatures();
         // more textures than the pipeline has slots for (atlasCapacityPatch, astro.config.mjs): the placements of the
         // new ones would never reach the shader – rebuild the scene instead of drawing the wrong part of the atlas
@@ -884,6 +927,7 @@ export class PathTracingView {
             if (!pt.material.initialized) { pt.material.init(this.renderer); pt.material.initialized = true; }
             camera.aspect = fullW / fullH;
             camera.setViewOffset(fullW, fullH, x, y, w, h);
+            setTextureLodCamera(camera, this.textureLod, h / fullH);   // a pixel of the full picture
             setBucketRegion(region);
             backend.setSize(w, h);
             backend.maxSamples = samples;
@@ -1461,6 +1505,7 @@ export class PathTracingView {
     }
 
     _renderPathTraced(pt) {
+        setTextureLodCamera(pt.camera, this.textureLod);   // ray cones of the texture filtering (texture-lod.js)
         // motion over (hold time elapsed): back to full quality, restart
         if (this._motion?.end && performance.now() - this._motion.end > this.motion.holdMs) this._exitMotion();
         // camera (or dragged slider) still while the mouse stays pressed: full quality already – every sample from now

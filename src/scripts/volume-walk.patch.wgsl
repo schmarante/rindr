@@ -214,10 +214,10 @@
 								minPdf = min( minPdf, bsdfPdf );
 								vmDir = vmNewDir;
 
-								// russian roulette after a few events (the albedo only ever lowers the throughput)
+								// russian roulette after a few events (the albedo only ever lowers the throughput; cap PT_MOTION.mediumKeep – pt-motion.js)
 								if ( vmEvent >= 2u ) {
 
-									let vmKeep = clamp( max( max( throughputColor.r, throughputColor.g ), throughputColor.b ), 0.05, 0.98 );
+									let vmKeep = clamp( max( max( throughputColor.r, throughputColor.g ), throughputColor.b ), 0.05, ${ __PT_MOTION.mediumKeep } );
 									vmRng = vmRng * 747796405u + 2891336453u;
 									if ( ${ __CLOUD.pcg }( vmRng ) > vmKeep ) {
 

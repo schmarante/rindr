@@ -15,6 +15,12 @@ export const PATHTRACING = {
     hidpi: true,                // HiDPI screens: false = traced at the CSS pixel size (1/devicePixelRatio of the canvas) and
                                 // upscaled, true = every device pixel (GUI "Full HiDPI resolution")
     filterGlossyFactor: 1,      // glossy filter 0–1: dampens glossy noise (fireflies), slightly softer
+    // firefly clamp of indirect light (firefly-clamp.js): 'auto' = from the light reaching the model (environment, lamps,
+    // glowing materials), 'fixed' = the library's 10 (before Nov. 2026), 'off'
+    fireflyClamp: 'auto',
+    // texture filtering by ray cones (texture-lod.js): each hit reads the mip level matching its pixel's footprint
+    // instead of the full resolution – distant textures calm after fewer samples
+    textureLod: true,
     denoise: true,              // OIDN denoising after maxSamples
     // OIDN tiles (oidn-web): it adapts the tile edge to a GPU time per tile (default 16 ms – 256 px tiles, ~55 ms each on
     // a fast GPU, half the time spent on the overlaps and an underused GPU: 15 tiles, ~950 ms for 1200 × 700). Larger tiles

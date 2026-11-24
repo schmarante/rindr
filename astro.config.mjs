@@ -2101,6 +2101,179 @@ function appVersion() {
   }
 }
 
+// Texture filtering by ray cones (src/scripts/texture-lod.js – details there): the atlas stores mip tiles of every
+// texture, the megakernel tracks a cone per path and sets the footprint of each hit (`rindrTexLod`), the material's
+// texture reads add their uv scale, sampleTexel picks the level. Runs after the OpenPBR maps are in material.wgsl.js
+// and before rindr-light-passes (which copies the finished kernel text into its pass variant). Fails loudly if the
+// library changed – check on every update.
+const TEXTURE_LOD_MODULE = fileURLToPath(new URL('./src/scripts/texture-lod.js', import.meta.url));
+function textureLodPatch() {
+  return {
+    name: 'rindr-texture-lod',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      const name = file.split('/').pop();
+      const once = (from, to) => {
+        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
+        if (n !== 1) this.error(`rindr-texture-lod: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, to);
+      };
+      const head = `import { TEX_LOD as __TEX_LOD, mipLevels as __mipLevels, renderMipTile as __renderMipTile } from ${JSON.stringify(TEXTURE_LOD_MODULE)};\n`;
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/AtlasTexture.js')) {
+        // the table's size limit (one uniform buffer)
+        once(/\n(\t+)const width = maxDim;\n/, (m, tab) => `\n${tab}this.rindrMaxEntries = 2 ** Math.floor( Math.log2( ( renderer.backend.device.limits.maxUniformBufferBindingSize || 65536 ) / 16 ) );${m}`);
+        // mip levels as items of their own
+        once(/\n(\t+)\/\/ place taller rects first for tighter skyline occupancy\n/, (m, tab) => `
+${tab}// rindr-texture-lod: the mip levels of each texture as tiles of their own (texture-lod.js)
+${tab}const rindrMips = textures.map( () => [] );
+${tab}if ( this.rindrMips ) {
+
+${tab}\tconst rindrLevels = __mipLevels( items, this.rindrMaxEntries || 4096 );
+${tab}\tfor ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+${tab}\t\tconst { w, h } = items[ i ];
+${tab}\t\tfor ( let k = 1; k <= rindrLevels[ i ]; k ++ ) items.push( { index: i, level: k, w: Math.max( 1, w >> k ), h: Math.max( 1, h >> k ) } );
+
+${tab}\t}
+
+${tab}}
+${m}`);
+        once(/\n(\t+)placements\[ item\.index \] = \{ x: placed\.x, y: placed\.y, w: item\.w, h: item\.h, page \};\n/, (m, tab) => `
+${tab}const rindrPlace = { x: placed.x, y: placed.y, w: item.w, h: item.h, page };
+${tab}if ( item.level ) rindrMips[ item.index ][ item.level - 1 ] = rindrPlace;
+${tab}else placements[ item.index ] = rindrPlace;
+`);
+        once(/\n(\t+)return \{ placements, pageCount: Math\.max\( pages\.length, 1 \) \};/, (m, tab) => `\n${tab}placements.forEach( ( p, i ) => {
+
+${tab}\tp.mips = rindrMips[ i ];
+
+${tab}} );${m}`);
+        // table: mip tiles after the textures, w = first mip entry | levels << 24
+        once(/\n(\t+)\/\/ RINDR: fixed capacity/, (m, tab) => `
+${tab}// rindr-texture-lod: the mip tiles after the textures; w of a texture = index of its first one | levels << 24
+${tab}for ( let i = 0, l = placements.length; i < l; i ++ ) {
+
+${tab}\tconst mips = placements[ i ].mips;
+${tab}\tif ( ! mips || mips.length === 0 ) continue;
+${tab}\tinfo[ i ].w = info.length + mips.length * 16777216;
+${tab}\tfor ( const { x, y, w, h, page } of mips ) {
+
+${tab}\t\tinfo.push( new Vector4( ( x & 0xFFFF ) | ( ( y & 0xFFFF ) << 16 ), ( w & 0xFFFF ) | ( ( h & 0xFFFF ) << 16 ), page & 0xFFFF, 0 ) );
+
+${tab}\t}
+
+${tab}}
+${m}`);
+        // draw them after the textures
+        once(/\n(\t+)\/\/ restore the render target's full-size viewport\/scissor and the renderer\n/, (m, tab) => `
+${tab}// rindr-texture-lod: the mip tiles, box-filtered from the source
+${tab}for ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+${tab}\tconst mips = placements[ i ].mips;
+${tab}\tif ( ! mips || mips.length === 0 ) continue;
+${tab}\tconst texture = textures[ i ];
+${tab}\tconst source = texture.isRenderTargetTexture ? texture : texture.clone();
+${tab}\tconst prevAutoUpdate = source.matrixAutoUpdate;
+${tab}\t_prevMatrix.copy( source.matrix );
+${tab}\tsource.matrixAutoUpdate = false;
+${tab}\tsource.matrix.identity();
+${tab}\tfor ( const { x, y, w, h, page } of mips ) {
+
+${tab}\t\trenderTarget.viewport.set( x, y, w, h );
+${tab}\t\trenderTarget.scissor.set( x, y, w, h );
+${tab}\t\trenderer.setRenderTarget( renderTarget, page );
+${tab}\t\t__renderMipTile( renderer, source, w, h );
+
+${tab}\t}
+${tab}\tif ( texture.isRenderTargetTexture ) {
+
+${tab}\t\tsource.matrixAutoUpdate = prevAutoUpdate;
+${tab}\t\tsource.matrix.copy( _prevMatrix );
+
+${tab}\t} else {
+
+${tab}\t\tsource.dispose();
+
+${tab}\t}
+
+${tab}}
+${m}`);
+        return { code: head + code, map: null };
+      }
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
+        once(/\n(\t+)this\.textureAtlas = new AtlasTexture\(\);\n/, (m, tab) => `${m}${tab}this.textureAtlas.rindrMips = true;   // rindr-texture-lod: mip tiles (not for the IES atlas)\n`);
+        return { code, map: null };
+      }
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js')) {
+        // sampleTexel: with a footprint set, the matching mip tile instead of the texture (level rounded stochastically)
+        once(/\n(\t+)let info   = \$\{ textureInfoUniform \}\[ u32\( texIndex \) \];\n/, (m, tab) => `
+${tab}\${ [ __TEX_LOD.decl ] }
+${tab}var info = \${ textureInfoUniform }[ u32( texIndex ) ];
+${tab}// rindr-texture-lod: level = footprint in uv (megakernel) + the map's uv scale (lod) + log2 √texels
+${tab}if ( rindrTexLod.z > 0.0 && ( info.w >> 24u ) > 0u ) {
+
+${tab}\tlet tlSize = vec2f( vec2u( info.y & 0xFFFFu, info.y >> 16u ) );
+${tab}\tlet tlLevel = rindrTexLod.x + lod + 0.5 * log2( max( tlSize.x * tlSize.y, 1.0 ) );
+${tab}\tlet tlK = min( i32( floor( max( tlLevel, 0.0 ) + rindrTexLod.y ) ), i32( info.w >> 24u ) );
+${tab}\tif ( tlK > 0 ) {
+
+${tab}\t\tinfo = \${ textureInfoUniform }[ ( info.w & 0xFFFFFFu ) + u32( tlK - 1 ) ];
+
+${tab}\t}
+
+${tab}}
+`);
+        return { code: head + code, map: null };
+      }
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js')) {
+        // the uv scale of each map's transform (tiling) as `lod` of its read: ½ log2 |det|
+        const lod = key => `0.5 * log2( max( abs( determinant( mat2x2f( material.${key}Transform[ 0 ].xy, material.${key}Transform[ 1 ].xy ) ) ), 1e-20 ) )`;
+        let n = 0;
+        code = code.replace(/(let (\w+) = material\.(\w+)Transform \* vec3f?\( getUvFromChannel\( vertexData, material\.\3 \), 1(?:\.0)? \);\n[^\n]*?sampleTexel\( \2\.xy, material\.\3, )0 \)/g, (m, start, v, key) => { n++; return `${start}${lod(key)} )`; });
+        code = code.replace(/(sampleTexel\( \( material\.(\w+)Transform \* vec3f\( getUvFromChannel\( vertexData, material\.\2 \), 1\.0 \) \)\.xy, material\.\2, )0 \)/g, (m, start, key) => { n++; return `${start}${lod(key)} )`; });
+        const left = code.match(/sampleTexel\([^;]*, 0 \)/g) || [];
+        if (n < 17 || left.length) this.error(`rindr-texture-lod: ${n} texture reads given their uv scale, ${left.length} left without (${left.join(' | ')}) in material.wgsl.js (three-gpu-pathtracer changed?)`);
+        return { code, map: null };
+      }
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      once(/\n(\t+)const shader = wgslTagFn\/\* wgsl \*\/`/, (m, tab) => `\n${tab}// rindr-texture-lod: vertex attributes of the hit triangle, uv channel lookup\n${tab}const __tlAttributes = contextProxy( 'bvhData.storage.attributes' );\n${tab}const __tlUvFn = contextProxyFn( 'bvhData.fns.getUvFromChannel' );\n${m}`);
+      // cone of the path: width at the origin of the current segment (orthographic camera: a pixel), width at the hit
+      once(/\n(\t+)var transparentBounce = 0u;/, (m, tab) => `${m}\n${tab}\${ [ __TEX_LOD.decl ] }\n${tab}var tlWidth = \${ __TEX_LOD.orthoHeight } / f32( targetDimensions.y );\n${tab}var tlHitWidth = tlWidth;`);
+      once(/\n(\t+)var surface = \$\{ getSurfaceRecordFn \}\( materialInfo, vertexData, hitResult\.side, hitResult\.normal, view, blurRoughness \);\n/, (m, tab) => `
+${tab}// rindr-texture-lod: footprint of this hit in the uv of the material's maps (texture-lod.js)
+${tab}rindrTexLod = vec3f( 0.0 );
+${tab}tlHitWidth = tlWidth + \${ __TEX_LOD.viewHeight } / f32( targetDimensions.y ) * length( vertexData.position.xyz - ray.origin );
+${tab}if ( \${ __TEX_LOD.enabled } != 0u && ( materialInfo.map != -1 || materialInfo.normalMap != -1 || materialInfo.roughnessMap != -1 || materialInfo.metalnessMap != -1 || materialInfo.alphaMap != -1 || materialInfo.emissiveMap != -1 ) ) {
+
+${tab}\tlet tlA0 = \${ __tlAttributes }[ hitResult.indices.x ];
+${tab}\tlet tlA1 = \${ __tlAttributes }[ hitResult.indices.y ];
+${tab}\tlet tlA2 = \${ __tlAttributes }[ hitResult.indices.z ];
+${tab}\tlet tlE1 = ( objectInfo.matrixWorld * vec4f( tlA1.position.xyz - tlA0.position.xyz, 0.0 ) ).xyz;
+${tab}\tlet tlE2 = ( objectInfo.matrixWorld * vec4f( tlA2.position.xyz - tlA0.position.xyz, 0.0 ) ).xyz;
+${tab}\tlet tlWorldArea = length( cross( tlE1, tlE2 ) );
+${tab}\tlet tlT0 = \${ __tlUvFn }( tlA0, materialInfo.map );
+${tab}\tlet tlD1 = \${ __tlUvFn }( tlA1, materialInfo.map ) - tlT0;
+${tab}\tlet tlD2 = \${ __tlUvFn }( tlA2, materialInfo.map ) - tlT0;
+${tab}\tlet tlUvArea = abs( tlD1.x * tlD2.y - tlD1.y * tlD2.x );
+${tab}\tif ( tlWorldArea > 0.0 && tlUvArea > 0.0 && tlHitWidth > 0.0 ) {
+
+${tab}\t\t// the cone's width (the short axis of a slanted footprint – texture-lod.js) in uv units
+${tab}\t\tlet tlFoot = tlHitWidth * sqrt( tlUvArea / tlWorldArea );
+${tab}\t\trindrTexLod = vec3f( log2( tlFoot ) + \${ __TEX_LOD.bias }, \${ rand1 }( 196u ), 1.0 );
+
+${tab}\t}
+
+${tab}}
+${m}${tab}rindrTexLod = vec3f( 0.0 );   // rindr-texture-lod: shadow rays and alpha tests read full resolution
+`);
+      // the next segment starts with the width at the hit
+      once(/\n(\t+)ray\.origin = \$\{ offsetRayOriginFunc \}\( vertexData\.position\.xyz, scatterRec\.direction, hitResult\.normal \);/, (m, tab) => `\n${tab}tlWidth = tlHitWidth;   // rindr-texture-lod${m}`);
+      return { code: head + code, map: null };
+    },
+  };
+}
+
 // .env is not loaded into process.env for the config itself (prefix '' = all keys, read here only)
 const fileEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
 
@@ -2119,7 +2292,7 @@ export default defineConfig({
     headers: isolationHeaders,
   },
   vite: {
-    plugins: [tailwindcss(), threeCompileStatePatch(), cameraRayPatch(), shadowCatcherPatch(), pathTracerPerfPatch(), atlasCapacityPatch(), bucketPatch(), ptStandInPatch(), openPbrPatch(), mediumPatch(), glassBouncesPatch(), motionJitterPatch(), cloudPatch(), gaussianPatch(), woolPatch(), soapPatch(), edgesPatch(), emittersPatch(), glassShadowPatch(), causticsPatch(), glassSplitPatch(), nanGuardPatch(), adaptivePatch(), lightPassesPatch(), curvesPatch()],
+    plugins: [tailwindcss(), threeCompileStatePatch(), cameraRayPatch(), shadowCatcherPatch(), pathTracerPerfPatch(), atlasCapacityPatch(), bucketPatch(), ptStandInPatch(), openPbrPatch(), mediumPatch(), glassBouncesPatch(), motionJitterPatch(), cloudPatch(), gaussianPatch(), woolPatch(), soapPatch(), edgesPatch(), emittersPatch(), glassShadowPatch(), causticsPatch(), glassSplitPatch(), nanGuardPatch(), adaptivePatch(), textureLodPatch(), lightPassesPatch(), curvesPatch()],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

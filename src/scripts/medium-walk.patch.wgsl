@@ -106,10 +106,10 @@
 								// internal reflection, the media came out too bright)
 								bsdfPdf = ${ __CLOUD.pdfHG }( dot( mdDir, mdNewDir ), mdG );
 
-								// russian roulette after a few events (the albedo only ever lowers the throughput)
+								// russian roulette after a few events (the albedo only ever lowers the throughput; cap PT_MOTION.mediumKeep – pt-motion.js)
 								if ( mdEvents > 2u ) {
 
-									let mdKeep = clamp( max( max( throughputColor.r, throughputColor.g ), throughputColor.b ), 0.05, 0.98 );
+									let mdKeep = clamp( max( max( throughputColor.r, throughputColor.g ), throughputColor.b ), 0.05, ${ __PT_MOTION.mediumKeep } );
 									mdRng = mdRng * 747796405u + 2891336453u;
 									if ( ${ __CLOUD.pcg }( mdRng ) > mdKeep ) {
 

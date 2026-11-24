@@ -3535,7 +3535,7 @@ export async function createPlayer(options = {}) {
         const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
         const sceneSize = Math.max(size.x, size.y, size.z);
         environment.modelSize = sceneSize;
-        pathTracing.setSceneSize(sceneSize);   // glass shadow fringe fades relative to it
+        pathTracing.setSceneSize(sceneSize, center);   // glass shadow fringe fades relative to it; firefly clamp: lamps at the centre
         if (setSoapSceneSize(sceneSize)) pathTracing.updateMaterials();   // soap film swirls (cell size in the stand-ins)
         box.getBoundingSphere(shaftBounds);
         lens.volume.markDirty();
@@ -6312,6 +6312,14 @@ export async function createPlayer(options = {}) {
             thresholdControl.enable(pathTracing.adaptiveSupported && pathTracing.adaptive.enabled);
             noiseMapControl.enable(pathTracing.adaptiveSupported && pathTracing.adaptive.enabled);
             pt.range(t('setup.glossyFilter'), () => pathTracing.filterGlossyFactor, v => { pathTracing.filterGlossyFactor = v; }, 0, 1, 0.01);
+            // firefly clamp of indirect light (firefly-clamp.js): from the scene's light, the library's fixed value, or off
+            pt.select(t('setup.fireflyClamp'), [
+                { label: t('setup.fireflyClampAuto'), value: 'auto' },
+                { label: t('setup.fireflyClampFixed'), value: 'fixed' },
+                { label: t('setup.fireflyClampOff'), value: 'off' },
+            ], () => pathTracing.fireflyClamp, v => pathTracing.setFireflyClamp(v));
+            // texture filtering by ray cones (texture-lod.js)
+            pt.toggle(t('setup.textureLod'), () => pathTracing.textureLod, v => pathTracing.setTextureLod(v));
             // shadows of glass (glass-shadow.js): transparent with an optional colour fringe, opaque, or caustics (caustics.js)
             // with their photons per picture (millions)
             const fringeControls = [];

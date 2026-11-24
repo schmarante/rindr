@@ -307,7 +307,7 @@ export class HdriEditor {
             drag.moved = true;
             if (drag.kind === 'sun') {
                 this.doc.sky.azimuth = round(az, 1);
-                this.doc.sky.elevation = round(Math.min(Math.max(el, -5), 90), 1);
+                this.doc.sky.elevation = round(Math.min(Math.max(el, -10), 90), 1);
             } else if (drag.kind === 'move') {
                 drag.pin.azimuth = round(wrap180(drag.start.pinAz + (az - drag.start.az) + (Math.abs(az - drag.start.az) > 180 ? -Math.sign(az - drag.start.az) * 360 : 0)), 1);
                 drag.pin.elevation = round(Math.min(Math.max(drag.start.pinEl + el - drag.start.el, -89), 89), 1);
@@ -387,8 +387,11 @@ export class HdriEditor {
             // sun & sky: settings in two columns (three were too narrow for the sliders)
             const grid = el('div', 'grid min-w-0 flex-1 grid-cols-2 gap-x-4');
             grid.append(
+                Object.assign(row(t('hdriEditor.skyModel'), select(['physical', 'classic'].map(m => [m, t(`hdriEditor.skyModels.${m}`)]),
+                    doc.sky.model ?? 'classic', v => { doc.sky.model = v; this._change(); })), { title: t('hdriEditor.skyModelTitle') }),
+                el('div'),
                 this._slider(t('hdriEditor.sunAzimuth'), 'sky.azimuth', -180, 180, 0.5),
-                this._slider(t('hdriEditor.sunElevation'), 'sky.elevation', -5, 90, 0.5),
+                this._slider(t('hdriEditor.sunElevation'), 'sky.elevation', -10, 90, 0.5),
                 this._slider(t('hdriEditor.sunSize'), 'sky.sunSize', 0.1, 30, 0.1),
                 this._slider(t('hdriEditor.sunIntensity'), 'sky.sunIntensity', 0, 5, 0.01),
                 this._slider(t('hdriEditor.skyIntensity'), 'sky.skyIntensity', 0, 5, 0.01),
