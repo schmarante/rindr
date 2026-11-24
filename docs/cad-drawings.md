@@ -1,12 +1,12 @@
 # Zeichnungen: DXF, DWG und Volumenkörper (SAT)
 
-Nutzer (09.11.2026): „können wir auch dwg/dxf anzeigen? das sind ja nur 2D zeichnungen oder?“. Nach der Erklärung kam „gerne alle drei“, also drei Stufen:
+Drei Stufen:
 1. DXF
 2. Volumenkörper (SAT → STEP)
 3. DWG
 
-**Entscheidungen des Nutzers:**
-- Linien und Texte liegen im HQ-Modus **über dem Bild**, wie die Toon-Konturen. Gewählt statt dünner Körper im Pathtracer oder „nur in der Vorschau“.
+**Festlegungen:**
+- Linien und Texte liegen im HQ-Modus **über dem Bild**, wie die Toon-Konturen – nicht als dünne Körper im Pathtracer und nicht „nur in der Vorschau“.
 - **Modellbereich und Layouts sind beim Öffnen wählbar**, statt nur den Modellbereich zu zeigen.
 
 ## Weg durch den Viewer
@@ -44,7 +44,7 @@ Nutzer (09.11.2026): „können wir auch dwg/dxf anzeigen? das sind ja nur 2D ze
 ### `drawing.js`
 Das gemeinsame Modell für DXF und DWG:
 - Kopf: Einheiten `$INSUNITS` → `UNIT_MM`, `$LTSCALE`, `$LWDISPLAY`, `$PDMODE`/`$PDSIZE`, `$FILLMODE`.
-- **Ohne Einheit** (`$INSUNITS` 0): Zoll, wenn die Zeichnung imperial ist (`$MEASUREMENT` 0, so wie das CAD-Programm es dann annimmt), sonst Millimeter. Vorher immer Millimeter: ein imperialer Grundriss von 480 Einheiten wurde ein 48-cm-Haus. Metrische ohne Einheit bleiben Millimeter – ob mm oder m gemeint ist, steht nirgends (ein Bett von 2 Einheiten ist dann 2 mm groß).
+- **Ohne Einheit** (`$INSUNITS` 0): Zoll, wenn die Zeichnung imperial ist (`$MEASUREMENT` 0, so wie das CAD-Programm es dann annimmt), sonst Millimeter. Grund: immer Millimeter macht aus einem imperialen Grundriss von 480 Einheiten ein 48-cm-Haus. Metrische ohne Einheit bleiben Millimeter – ob mm oder m gemeint ist, steht nirgends (ein Bett von 2 Einheiten ist dann 2 mm groß).
 - Tabellen: Layer, Linientypen, Textstile, Bemaßungsstile, Blöcke, Layouts.
 - Objekte des Modellbereichs und der Papierbereiche als flache Datensätze (Felder im Kopfkommentar).
 - Die ACI-Farbtabelle wird erzeugt: 24 Farbtöne × 5 Stufen × voll/halb gesättigt, dazu Grautöne.
@@ -78,15 +78,15 @@ Das gemeinsame Modell für DXF und DWG:
 - SOLID mit Dicke als Prisma
 
 **Ausrichtung der 3D-Flächen** (`orientFaces`):
-- Zeichnungen behalten die Wicklung der Datei. Eine Polyface-Datei hatte 43 von 67 Hüllen innen nach außen und 10 % uneinheitliche Kanten. Die Vorschau zeichnet beide Seiten, der Pathtracer zeigte sie schwarz.
+- Zeichnungen behalten die Wicklung der Datei. Eine Polyface-Testdatei hat 43 von 67 Hüllen innen nach außen und 10 % uneinheitliche Kanten. Die Vorschau zeichnet beide Seiten, der Pathtracer zeigt falsch gewickelte Flächen schwarz.
 - Deshalb je zusammenhängendem Stück:
   1. Wicklung einheitlich machen, in Breitensuche über Kanten mit genau zwei Flächen.
   2. Nach außen drehen:
      - geschlossen (höchstens 2 % offene Kanten): nach dem Vorzeichen des Volumens;
      - sonst nach der Mehrheit der ursprünglichen Wicklung.
-- **Falle:** Erst entschied das Verhältnis |Volumen| / Summe > 0,5 über „geschlossen“. Ein dünnes Uhrenband lag weit darunter und blieb schwarz.
+- **Falle:** Das Verhältnis |Volumen| / Summe > 0,5 taugt nicht als Merkmal für „geschlossen“ – ein dünnes Uhrenband liegt weit darunter und bliebe schwarz.
 - Danach Knicknormalen (30°, `crease-normals.js`) und Box-UVs.
-- **Speicher** (`meshGeometry`, `orientFaces`): Verschweißen über eine Hash-Tabelle auf den Float32-Bits, Kanten als Halbkanten nach unterer Ecke sortiert (CSR), Ecken je (Punkt, Normale) über die Ecken je Punkt – alles in typisierten Arrays. Vorher Text-Schlüssel und ein Array je Kante: 1,25 Mio. Dreiecke brauchten 3,2 GB und 7,9 s, jetzt 1,1 s. Ergebnis gleich (Fläche, Volumen, Zahlen der Testdateien).
+- **Speicher** (`meshGeometry`, `orientFaces`): Verschweißen über eine Hash-Tabelle auf den Float32-Bits, Kanten als Halbkanten nach unterer Ecke sortiert (CSR), Ecken je (Punkt, Normale) über die Ecken je Punkt – alles in typisierten Arrays: 1,25 Mio. Dreiecke in 1,1 s. Grund: mit Text-Schlüsseln und einem Array je Kante brauchen sie 3,2 GB und 7,9 s – bei gleichem Ergebnis (Fläche, Volumen, Zahlen der Testdateien).
 
 **Koordinaten:** Millimeter, +Y oben (die +Z der Zeichnung), relativ zu `origin`. Float32 behält so auch bei Vermessungskoordinaten seine Genauigkeit; die Matrix trägt den Ursprung.
 
@@ -122,9 +122,9 @@ Das gemeinsame Modell für DXF und DWG:
 
 **Blöcke:** INSERT/MINSERT bis 16 Ebenen tief, ohne Selbstbezug. Externe Referenzen werden im Hinweis gezählt.
 
-**Bemaßungen:** über ihren anonymen Block, eingefügt am Punkt „12“ (OCS; in DWG dazu Maßstab und Drehung der Einfügung). Liegt eine Bemaßung in einem Block, steht ihre Geometrie in Weltkoordinaten und „12“ ist minus die Einfügung – ohne ihn lagen solche Bemaßungen doppelt verschoben neben dem Blatt (Ziegel-Zeichnung eines Nutzers, DXF).
+**Bemaßungen:** über ihren anonymen Block, eingefügt am Punkt „12“ (OCS; in DWG dazu Maßstab und Drehung der Einfügung). Liegt eine Bemaßung in einem Block, steht ihre Geometrie in Weltkoordinaten und „12“ ist minus die Einfügung – ohne das liegen solche Bemaßungen doppelt verschoben neben dem Blatt (Dachziegel-Zeichnung, DXF).
 
-**Tabellen** (ACAD_TABLE): ebenfalls ein anonymer Block (`*T…`), aber relativ zum Einfügepunkt – also wie eine Einfügung (Punkt, Drehung aus der waagerechten Richtung). Bis zur DWG-Stufe lief die Tabelle wie eine Bemaßung und stand am Ursprung; DWG bis 2007, DXF 2007 und DXF 2018 ergeben jetzt dieselben Linien.
+**Tabellen** (ACAD_TABLE): ebenfalls ein anonymer Block (`*T…`), aber relativ zum Einfügepunkt – also wie eine Einfügung (Punkt, Drehung aus der waagerechten Richtung). Fallstrick: wie eine Bemaßung behandelt, steht die Tabelle am Ursprung. DWG bis 2007, DXF 2007 und DXF 2018 ergeben dieselben Linien.
 
 **Weitere Objekte:**
 - LEADER mit gefüllter Pfeilspitze (Größe aus dem Bemaßungsstil).
@@ -135,14 +135,14 @@ Das gemeinsame Modell für DXF und DWG:
   - Noch nicht: Textrahmen (292), Linientyp der Führungslinie, eigene Pfeil-Blöcke werden als gefüllter Pfeil gezeichnet.
 - MLINE über die Gehrungsrichtungen.
 - POINT nach `$PDMODE`.
-- XLINE/RAY: nur über die Ausdehnung der Zeichnung gezogen (Kopf `$EXTMIN/$EXTMAX`, sonst geschätzt; Liang-Barsky im Grundriss, 2 % Rand). Wie „Alles zeigen“ im CAD-Programm, das Konstruktionslinien auslässt – vorher machte die doppelte Zeichnungsgröße die Ansicht viermal so weit wie die Zeichnung. Trifft die Linie die Ausdehnung nicht: die halbe Zeichnungsgröße um ihren Punkt.
+- XLINE/RAY: nur über die Ausdehnung der Zeichnung gezogen (Kopf `$EXTMIN/$EXTMAX`, sonst geschätzt; Liang-Barsky im Grundriss, 2 % Rand). Wie „Alles zeigen“ im CAD-Programm, das Konstruktionslinien auslässt – Grund: auf die doppelte Zeichnungsgröße gezogen, wird die Ansicht viermal so weit wie die Zeichnung. Trifft die Linie die Ausdehnung nicht: die halbe Zeichnungsgröße um ihren Punkt.
 
 **Layouts:**
 - Das Blatt kommt aus den Grenzen des Layouts (sonst Papiergröße und Ränder). Es ist eine weiße Füllung, die immer zuerst gezeichnet wird (`renderOrder` −1).
 - Auf Papier wird Farbe 7 zu Schwarz.
 - **Ansichtsfenster:** Der Modellbereich wird in die Ansicht gerechnet (Ansichtsrichtung über das OCS der Richtung, Ziel, Maßstab Höhe/Ansichtshöhe, Drehung, Mitte) und flach gemacht. Danach zugeschnitten: Linien nach Liang-Barsky, Dreiecke und Glyphen nach Sutherland-Hodgman am Rechteck; die Farben werden dabei nicht interpoliert. Gefrorene Layer des Fensters fehlen.
 - 3D-Flächen erscheinen als Kanten (sichtbare Polygonkanten); 2D-Füllungen bleiben gefüllt wie im CAD-Programm.
-- **Volumenkörper** (SAT) erscheinen dort ebenfalls als Kanten (`SatStep.wire`, je Objekt einmal berechnet – mehrere Fenster zeigen dasselbe): Geraden, Bögen in Schritten ≤ 5° (Richtung aus dem Sinn der Kante, Bögen laufen gegen den Uhrzeiger um ihre Normale), Schnittkurven in 32 Stücken ihrer Näherung; Kanten ohne Kurve (Pole, Spitzen) fehlen. Kein verdecktes Kantenbild – alle Kanten sichtbar wie die Drahtansicht im CAD-Programm. Vorher fehlten die Körper in Ansichtsfenstern ganz (ein Blatt einer Visualisierungsszene war leer, jetzt 25 000 Segmente, 0,2 s).
+- **Volumenkörper** (SAT) erscheinen dort ebenfalls als Kanten (`SatStep.wire`, je Objekt einmal berechnet – mehrere Fenster zeigen dasselbe): Geraden, Bögen in Schritten ≤ 5° (Richtung aus dem Sinn der Kante, Bögen laufen gegen den Uhrzeiger um ihre Normale), Schnittkurven in 32 Stücken ihrer Näherung; Kanten ohne Kurve (Pole, Spitzen) fehlen. Kein verdecktes Kantenbild – alle Kanten sichtbar wie die Drahtansicht im CAD-Programm. Gemessen: ein Blatt einer Visualisierungsszene ergibt 25 000 Segmente in 0,2 s.
 
 **Grenzen:**
 - Linien, Glyphen und Dreiecke aus dem Speicher-Budget (`cadLimits`).
@@ -166,7 +166,7 @@ Das gemeinsame Modell für DXF und DWG:
 
 ### `sat-file.js`
 **SAT (Text):**
-- Drei Kopfzeilen: Version, Produkt, mm je Einheit. **Vor Version 2.0 nur die erste** (DWG R14 schreibt SAT 1.06) – drei überlesen hieß: der Körper-Datensatz fehlte, nichts wurde übersetzt.
+- Drei Kopfzeilen: Version, Produkt, mm je Einheit. **Vor Version 2.0 nur die erste** (DWG R14 schreibt SAT 1.06) – Fallstrick: drei überlesen, fehlt der Körper-Datensatz, nichts wird übersetzt.
 - Datensätze bis `#`; die Satzanfänge werden einmal indiziert, Tokens erst bei Bedarf gelesen (424 MB, 2,7 Mio. Sätze).
 - Ab 7.0 stehen im Datensatz eine ID und ein Muster-Zeiger, außer bei Attributen; Zeichenketten sind `@n text`. Vor 7.0 stehen Zeichenketten als `n text`, ohne `@`.
 - Unter-Daten in `{ }` werden in Dateireihenfolge nummeriert, `ref n` zeigt darauf zurück. Auch Flächen werden so geteilt.
@@ -176,8 +176,8 @@ Das gemeinsame Modell für DXF und DWG:
 - Alles wird auf dieselben Tokens wie SAT abgebildet: Zeiger `$n`, Wahrheitswerte `T`/`F`, Vektoren als drei Zahlen.
 - **Fallen:**
   - Vertex und Coedge haben in SAB eine zusätzliche Zahl vor dem nächsten Zeiger (`nextPtr`).
-  - Die Körper-Transformation steht als **eine Zeichenkette in SAT-Form** da. Sie wird zerlegt; vorher fehlte der Versatz, und ein Zylinder stand im Würfel.
-  - **Intervallgrenzen** sind ein Wahrheitswert „endlich“: `T` und der Wert, `F` allein = unendlich. In SAT heißt es `F Wert` bzw. `I` – nach SAT-Art gelesen verschob ein SAB-`F` alle folgenden Zahlen, jeder Zylinder wurde zum Kegel (Bleche einer DWG sahen zerknittert aus). `Cursor.bound()` unterscheidet nach `binary`.
+  - Die Körper-Transformation steht als **eine Zeichenkette in SAT-Form** da. Sie wird zerlegt; ohne das fehlt der Versatz, und ein Zylinder steht im Würfel.
+  - **Intervallgrenzen** sind ein Wahrheitswert „endlich“: `T` und der Wert, `F` allein = unendlich. In SAT heißt es `F Wert` bzw. `I` – nach SAT-Art gelesen verschiebt ein SAB-`F` alle folgenden Zahlen, jeder Zylinder wird zum Kegel (Bleche einer DWG sehen zerknittert aus). `Cursor.bound()` unterscheidet nach `binary`.
 
 **Feldfolgen:** nach der öffentlichen SAT-Beschreibung 7.0 (Kegel-Beispiel: Grundellipse, Kurvenintervall, Sinus, Kosinus, u-Maßstab, Umkehr, Flächenintervalle) und an einer öffentlichen Beispieldatei geprüft.
 
@@ -200,12 +200,12 @@ Das gemeinsame Modell für DXF und DWG:
   - exakt: direkt nach dem Namen, „full“ vorweg;
   - prozedural: die erste B-Spline-Fläche auf oberster Ebene (verschachtelte Unterdaten – Stützflächen, Profilkurven – zählen nicht). Geprüft an Loft (`skin_spl_sur`), Versatz (`off_spl_sur`), Rundung (`rb_blend_spl_sur`, auch mit einer Rundung als Stützfläche), Rotation (`rot_spl_sur`), Sweep (`sum_spl_sur`).
   - SAT speichert die Kontrollpunkte **u-schnell** (an einer Datei über Parameterkurven geprüft). Die Endvielfachheit ist dort = Grad, in STEP Grad + 1.
-  - **Gewichtete Splines** (`nurbs`) haben nach den Graden ein Wort für die gewichtete Richtung (`both`, `u`, `v`), erst dann Schluss und Singularität. Ohne das Wort verschob sich alles, die Fläche galt als unlesbar – jede gewichtete Fläche fehlte (eine Szene: 10 Rotationsflächen). Kurven ebenso (`skipRationalWord`).
-  - **Prozedural ohne Näherung** (Eckübergang `VBL_SURF` in neueren Dateien): `fillFace` baut einen Ersatz aus dem Rand der Fläche – Ecken, Bögen (8 Punkte) und Schnittkurven (8 Punkte ihrer Näherung); liegt er in einer Ebene → `PLANE`, sonst die quadratische Höhenfläche über der Ebene des Rands (Newell-Normale der Schleife = Außenseite, kleinste Quadrate; eine Kugelkappe ist genau so eine) als Bézier-Fläche 3 × 3 über dem Rand-Rechteck + 5 %. Das Netz behält die exakten Kanten (der Kern teilt ihre Punkte mit den Nachbarflächen), nur das Innere ist geschätzt. Passt keine Höhenfläche (Abweichung > ½ Höhe), fehlt die Fläche weiter. Zählt als `filled`, nicht im Hinweis. Vorher fehlten die Flächen, die Körper hatten Löcher (eine Szene: 2 Kappen, 160 offene Kanten).
+  - **Gewichtete Splines** (`nurbs`) haben nach den Graden ein Wort für die gewichtete Richtung (`both`, `u`, `v`), erst dann Schluss und Singularität. Ohne das Wort verschiebt sich alles, die Fläche gilt als unlesbar – jede gewichtete Fläche fehlt (eine Szene: 10 Rotationsflächen). Kurven ebenso (`skipRationalWord`).
+  - **Prozedural ohne Näherung** (Eckübergang `VBL_SURF` in neueren Dateien): `fillFace` baut einen Ersatz aus dem Rand der Fläche – Ecken, Bögen (8 Punkte) und Schnittkurven (8 Punkte ihrer Näherung); liegt er in einer Ebene → `PLANE`, sonst die quadratische Höhenfläche über der Ebene des Rands (Newell-Normale der Schleife = Außenseite, kleinste Quadrate; eine Kugelkappe ist genau so eine) als Bézier-Fläche 3 × 3 über dem Rand-Rechteck + 5 %. Das Netz behält die exakten Kanten (der Kern teilt ihre Punkte mit den Nachbarflächen), nur das Innere ist geschätzt. Passt keine Höhenfläche (Abweichung > ½ Höhe), fehlt die Fläche weiter. Zählt als `filled`, nicht im Hinweis. Ohne Ersatz fehlen die Flächen, die Körper haben Löcher (eine Szene: 2 Kappen, 160 offene Kanten).
 
 **Kurven:**
 - straight → `LINE`, ellipse → `CIRCLE`/`ELLIPSE`.
-- intcurve → B-Spline der bs3-Kurve; angenommen, wenn die Eckpunkte der Kante **auf** ihr liegen (2 % ihrer Größe; prozedurale Unterdaten enthalten auch andere Splines). Vorher mussten die Kurvenenden auf den Eckpunkten liegen: Teilstücke geschlossener Kurven und Näherungen, die 0,04–0,15 mm vor der Ecke enden, fielen durch – 21 Kanten in zwei Szenen fehlten, die Flächen daneben bekamen Risse.
+- intcurve → B-Spline der bs3-Kurve; angenommen, wenn die Eckpunkte der Kante **auf** ihr liegen (2 % ihrer Größe; prozedurale Unterdaten enthalten auch andere Splines). Fallstrick: verlangt man, dass die Kurvenenden auf den Eckpunkten liegen, fallen Teilstücke geschlossener Kurven und Näherungen, die 0,04–0,15 mm vor der Ecke enden, durch – 21 Kanten in zwei Szenen fehlen, die Flächen daneben bekommen Risse.
 - Sonst die Parameterkurve der Coedge (exppc) als `PCURVE` auf der B-Spline-Fläche, in eine zusammengesetzte Kurve gewickelt wie beim IGES-Weg.
 
 **Farben:** `rgb_color`-, `colour`- (ACI) und `truecolor`-Attribute von Fläche, Lump und Körper; bei Zeichnungen die Objektfarbe als Vorgabe.
@@ -217,19 +217,19 @@ Das gemeinsame Modell für DXF und DWG:
 
 **Seiten der Flächenmodelle** (`keepSkins`, step-importer.js):
 - Der Kern dreht offene Häute so, dass sie von der Körpermitte wegzeigen.
-- Bei Blechen, deren Außenseite zur Mitte zeigt (Rückwand eines Fahrerhauses, Kotflügel), war das falsch. Sie waren einseitig unsichtbar; 25 214 Flächen wurden gedreht.
-- SAT-Flächen haben eine eigene Außenseite. Bei Text vom eigenen Konverter (Kopf: Präprozessor „rindr SAT converter“) entfällt diese Regel. Die Vereinheitlichung entlang der Kanten bleibt; jetzt 1 264 Flächen.
+- Bei Blechen, deren Außenseite zur Mitte zeigt (Rückwand eines Fahrerhauses, Kotflügel), ist das falsch: sie werden einseitig unsichtbar (in einer Testdatei 25 214 gedrehte Flächen).
+- SAT-Flächen haben eine eigene Außenseite. Bei Text vom eigenen Konverter (Kopf: Präprozessor „rindr SAT converter“) entfällt diese Regel. Die Vereinheitlichung entlang der Kanten bleibt (dieselbe Testdatei: 1 264 gedrehte Flächen).
 
 **Hochachse:**
 - Einzelne SAT/SAB entscheiden wie STEP über das Programm im Kopf, unbekannte sind +Y. Eine Konverter-SAT eines Fahrzeugs stand auf y 0 … 170 Zoll; als Z-oben gedreht lag sie auf dem Kopf.
 - Körper in Zeichnungen sind immer +Z oben: Systemname „… +Z UP“, `Z_UP_SYSTEMS`.
 
 **Zeichnungen:**
-- Ein Produkt je Layer mit der Produkt-ID = Knoten-Schlüssel (`L:<LAYER>`). Der STEP-Kern gibt die Produkt-ID jetzt als `key` am Knoten weiter (`step/structure.js`).
+- Ein Produkt je Layer mit der Produkt-ID = Knoten-Schlüssel (`L:<LAYER>`). Der STEP-Kern gibt die Produkt-ID als `key` am Knoten weiter (`step/structure.js`).
 - Darüber ein Wurzelprodukt mit dem Namen der Zeichnung. Layer ohne Körper hängt `mergeCadExtras` unter diese Wurzel, dann zeigt der Scene Graph alle Layer auf einer Ebene.
 - Einfügungen werden in die Koordinaten gerechnet; Kopien findet der Kern selbst (B-Rep-Kopien).
 
-**Gemeinsamer STEP-Schreiber:** `step-text.js`, vom IGES-Übersetzer übernommen. Dessen Ausgabe ist byte-gleich (MD5 von drei Testdateien vorher/nachher).
+**Gemeinsamer STEP-Schreiber:** `step-text.js`, gemeinsam mit dem IGES-Übersetzer (aus ihm herausgelöst; dessen Ausgabe ist unverändert byte-gleich, MD5 von drei Testdateien).
 
 **Prüfung:**
 - **Öffentliche Beispieldatei** (SAT 7.0, Würfel mit Kugelmulden, Kantenrundungen): richtig in Raster und HQ, Farben aus Attributen.
@@ -238,9 +238,9 @@ Das gemeinsame Modell für DXF und DWG:
   - Maße 6 344 × 4 340 × 2 981 mm gegen .fbx 6 344 × 4 368 × 2 982 mm; das Bild entspricht der .fbx.
 - **DXF mit 3DSOLID:** R2000 (SAT-Text) und R2018 (SAB in ACDSDATA) ergeben dieselben 4 Körper und 44 Flächen. Würfel, Zylinder (mit Körper-Transformation), Block gedreht und skaliert liegen richtig, neben Linie und Text.
 - **DWG-Beispiele:** dieselbe Zeichnung in R14 … 2018 (SAT 1.06, SAT 4.0, SAB im Objekt, SAB im Datenspeicher) ergibt in jeder Version dieselben 3 Körper, 10 Flächen und Punkte. Eine 2007er Baugruppe aus 58 Blechteilen (Zylinder, Tori, ein elliptischer Zylinder) und eine Flächen-Datei (Extrusion, Loft, Rotation, Ellipsen-Scheibe) richtig in Raster und HQ.
-- **Visualisierungsszenen** (DWG 2010, 50 und 76 Körper, Prüfwerkzeug `tools/stepcheck` auf der Übersetzung, Stufe Mittel, vorher → nachher): offene Kanten 814 → 0 und 45 → 9, geflippte Normalen 3 209 → 78 und 13 → 3, umgeklappte Dreiecke 1 806 → 36, Flächenfehler 3 → 0; keine Fläche mehr ausgelassen. Ursachen: gewichtete Splines, Schnittkurven-Prüfung, Ersatzflächen (oben) und zwei Fehler im STEP-Kern (`docs/step-import.md` „Geschlossene B-Spline-Kurven, Nahtprüfung“).
+- **Visualisierungsszenen** (DWG 2010, 50 und 76 Körper, Prüfwerkzeug `tools/stepcheck` auf der Übersetzung, Stufe Mittel): offene Kanten 0 und 9, geflippte Normalen 78 und 3, umgeklappte Dreiecke 36, Flächenfehler 0; keine Fläche ausgelassen. Ohne gewichtete Splines, Schnittkurven-Prüfung und Ersatzflächen (oben) und ohne zwei Korrekturen im STEP-Kern (`docs/step-import.md` „Geschlossene B-Spline-Kurven, Nahtprüfung“) waren es offene Kanten 814 und 45, geflippte Normalen 3 209 und 13, umgeklappte Dreiecke 1 806, Flächenfehler 3.
 - **Noch nicht an echten Daten geprüft:** Kegel mit Öffnungswinkel, elliptische Kegel, Parameterkurven als Ersatz.
-- **STEP-Kern** (`step/structure.js`, Größe eines Körpers): Ellipsen zählen jetzt wie Kreise. Eine ebene Scheibe mit nur einer geschlossenen Ellipse als Rand hatte als Körpergröße ihren einzigen Eckpunkt – „larger than its solid“, die Fläche fehlte. Trifft auch gewöhnliche STEP-Dateien.
+- **STEP-Kern** (`step/structure.js`, Größe eines Körpers): Ellipsen zählen wie Kreise. Fallstrick: sonst hat eine ebene Scheibe mit nur einer geschlossenen Ellipse als Rand als Körpergröße ihren einzigen Eckpunkt – „larger than its solid“, die Fläche fehlt. Trifft auch gewöhnliche STEP-Dateien.
 
 ## DWG (`src/scripts/cad/dwg/`, Stufe 3)
 
@@ -260,7 +260,7 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 - Speicher: Nach dem Lesen eines Objekts fallen Bit-Leser und Rohdaten weg, nur das Ergebnis bleibt. MESH-Punkte und -Flächen in typisierten Arrays (flache Flächenliste: Eckenzahl, Indizes …) – auch im DXF-Leser.
 
 **Abweichungen von der Beschreibung bzw. Fallen** (alle an Dateien belegt):
-- **Tabelleneinträge ab 2007 ohne „xrefindex+1“ (BS)**: Name, 64-Bit, Xref-Abhängigkeit – die Bits der Layer und Block-Köpfe von 2004 und 2007 derselben Zeichnung zeigen es (2004: `1 10 0 …`, 2007: `1 0 …`). Vorher war alles danach verschoben: Layer galten als „aus“, ein Block-Kopf besaß „Millionen“ Objekte – 3 GB Speicher und 4,6 s beim Lesen statt 0,44 GB und 0,9 s.
+- **Tabelleneinträge ab 2007 ohne „xrefindex+1“ (BS)**: Name, 64-Bit, Xref-Abhängigkeit – die Bits der Layer und Block-Köpfe von 2004 und 2007 derselben Zeichnung zeigen es (2004: `1 10 0 …`, 2007: `1 0 …`). Mit dem BS gelesen ist alles danach verschoben: Layer gelten als „aus“, ein Block-Kopf besitzt „Millionen“ Objekte – 3 GB Speicher und 4,6 s beim Lesen statt 0,44 GB und 0,9 s.
 - **Ab 2004 kein „nolinks“-Bit** in den gemeinsamen Objektdaten.
 - **ENC** (Farbe der Objekte): Flags = Wert & 0xE000, Index = Wert & 0x1FFF – sonst wurde 256 (VONLAYER) zu 0.
 - **BLL** im Kopf ab 2013: Länge in 3 festen Bits.
@@ -268,13 +268,13 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 - **Layer aus**: Flag-Bit 2 (ab 2000), R14 ein eigenes Bit; ein negativer Farbindex heißt ebenfalls aus.
 - **Blocknamen** sind nicht eindeutig (anonyme heißen alle `*D`, `*U` …): Schlüssel `Name#HANDLE`.
 - **Bemaßungen**: Der Block ist der letzte Block-Kopf unter den bis zu 16 Handles am Ende (Bogen- und Radiusbemaßungen haben mehr Handles).
-- **SAT Version 2** liegt mitten im Bit-Strom, nicht auf einer Byte-Grenze (`bitBytes`) – ab dem abgerundeten Byte gelesen war die Datei Datenmüll, die Körper fehlten.
+- **SAT Version 2** liegt mitten im Bit-Strom, nicht auf einer Byte-Grenze (`bitBytes`) – ab dem abgerundeten Byte gelesen ist die Datei Datenmüll, die Körper fehlen.
 - **Datenspeicher** (2013+): Die Kopf-Einträge der Datensätze (Größe, 1, Handle, Versatz) stehen nach dem 48-Byte-Segmentkopf, die Daten direkt dahinter.
 - **Tabellen** (ACAD_TABLE): die Daten beginnen wie eine Einfügung (Punkt, Maßstab, Drehung, Extrusion, Attribute), der erste eigene Handle ist der Block – auch ab 2010 (dort wanderte nur der Zellinhalt in ein eigenes Objekt). Gezeichnet wird der Block `*T…`; 2007, 2010, 2013 und 2018 derselben Zeichnung gleich und wie die DXF.
-- **Einfügungen: Zahl der eigenen Objekte nur mit Attributen.** Die Formatbeschreibung führt das BL ab 2004 immer auf; tatsächlich steht es nur, wenn das Attribut-Bit gesetzt ist. Belegt an der Tabelle: ohne das BL lesen sich die Flags als 0x16 („hat Block“ + „nach unten“) und die Richtung als (1, 0, 0) – wie in der DXF. Bei einer Einfügung ohne Attribute folgt nichts mehr (der Fehler blieb unbemerkt), bei MINSERT wären Spalten und Zeilen verschoben gewesen. 61 Beispiel-DWGs: alle Einfügungen unverändert.
+- **Einfügungen: Zahl der eigenen Objekte nur mit Attributen.** Die Formatbeschreibung führt das BL ab 2004 immer auf; tatsächlich steht es nur, wenn das Attribut-Bit gesetzt ist. Belegt an der Tabelle: ohne das BL lesen sich die Flags als 0x16 („hat Block“ + „nach unten“) und die Richtung als (1, 0, 0) – wie in der DXF. Bei einer Einfügung ohne Attribute folgt nichts mehr (der Fehler fällt dort nicht auf), bei MINSERT wären Spalten und Zeilen verschoben. Geprüft an 61 Beispiel-DWGs (`inscmp.mjs`): alle übrigen Einfügungen unverändert.
 - **LIGHT**: Version (BL), Name, Art (BL: 1 entfernt, 2 Punkt, 3 Spot, 10 Web), an (B), eigene Farbe (CMC), Symbol (B), Stärke, Position, Ziel (BD/3BD), Abschwächung (BL, B, BD, BD), Hotspot und Abfall (BD, Radiant), Schatten (B, BL, BS, RC); danach der Name noch einmal als UTF-16 im Datenstrom (Länge BS, 16 Bit je Zeichen) – an 17 Lichtern ging die Bitzahl damit genau auf.
 - **Splines** nur mit Fit-Punkten: das CAD-Programm schreibt in DXF zusätzlich berechnete Kontrollpunkte, in DWG nicht; wir zeichnen durch die Fit-Punkte.
-- **Klassennamen** sind die DXF-Namen: die Multi-Führungslinie heißt „MULTILEADER“, nicht „MLEADER“. Unter dem falschen Namen galt sie als Nicht-Objekt und fehlte still, ohne Hinweis. Sie steckt auch in Dateien im 2000er/2004er Format (als Klassenobjekt, gleiche Feldfolge).
+- **Klassennamen** sind die DXF-Namen: die Multi-Führungslinie heißt „MULTILEADER“, nicht „MLEADER“. Unter dem falschen Namen gilt sie als Nicht-Objekt und fehlt still, ohne Hinweis. Sie steckt auch in Dateien im 2000er/2004er Format (als Klassenobjekt, gleiche Feldfolge).
 - **MULTILEADER** (Beschreibung: MLEADER + eingebetteter MLeaderAnnotContext): Der Kontext beginnt direkt mit der Zahl der Wurzeln (keine eigenen Kopf-Felder). Bruchinfos je Linie: Anzahl, dann je Info Segment-Index und Punktpaare. Bis 2007 eine Liste von Pfeilspitzen vor den Beschriftungen. Handle-Strom: je Linie (2010+) Linientyp und Pfeil, Textstil bzw. Block, dann Stil, Linientyp, Pfeil, Textstil, Block, Pfeilspitzen, Attributdefinitionen. Geprüft: dieselbe Hinweislinie in 2000/2004/2007/2010/2013/2018 gleich, DWG und DXF derselben Zeichnungen (zwei Dateien) gleich bis auf die letzte Stelle; Block-Inhalt in DWG nur nach Beschreibung (keine Datei damit).
 - **Bemaßungen**: die gemeinsamen Bemaßungsdaten bis zum Punkt „12“ (Textmitte, Höhe, Flags, Text, Drehungen, Maßstab und Drehung der Block-Einfügung, 2000+ Ausrichtung und Messwert, 2007+ drei Bits).
 - **Maßsystem** (`$MEASUREMENT`): im Abschnitt `AcDb:Template` – Länge der Beschreibung, Beschreibung (ab 2007 UTF-16, also 2 Bytes je Zeichen), dann der Wert.
@@ -294,8 +294,8 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 3. Vormultipliziert über das Bild.
 
 **Falle Tiefe in einer Ebene:**
-- Füllungen und Linien in derselben Ebene schrieben Tiefe. Linien und Texte wurden gestrichelt, Schraffuren in Ansichtsfenstern verschwanden.
-- Jetzt schreiben Annotationen keine Tiefe; sie testen nur gegen die Körper, in Zeichenreihenfolge.
+- Schreiben Füllungen und Linien in derselben Ebene Tiefe, werden Linien und Texte gestrichelt, Schraffuren in Ansichtsfenstern verschwinden.
+- Daher schreiben Annotationen keine Tiefe; sie testen nur gegen die Körper, in Zeichenreihenfolge.
 
 **Text-Material:** Abdeckung = smoothstep um 0,5 mit `fwidth`.
 
@@ -325,10 +325,9 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 - **DWG, öffentliche Beispiele** (47 Dateien R13–2018, darunter R2007): alle lesen und bauen ohne Fehler. Dieselbe Zeichnung in sieben Versionen gegen ihre DXF: Layer, Layouts, Blöcke und Objekte gleich bis auf Splines (s. o.) und Tabellen ab 2010.
 - **DWG 2018, Flächen-Baugruppe** (48 MB, 101 MESH, 1,25 Mio. Dreiecke – dieselbe Zahl wie die .fbx): lesen 0,9 s, aufbauen 1,1 s (Node), im Browser 4,8 s bis zum Bild, Raster und HQ richtig.
 - **DWG 2004** (23 MB, 94 Polyface-Netze, 619 000 Dreiecke): 4,6 s im Browser.
-- **Weitere Nutzer-Dateien** (lokal unter `tests/dwg/`, nicht im Repo): Dachziegel-Zeichnung als DWG und DXF (2 Multileader, Bemaßungen in Blöcken), 3D-Bett aus Polyface-Netzen, imperiale Beispiele (Grundriss, Maschinenbau, Tablett mit 3D-Flächen), Visualisierungsszenen mit 15–76 Volumenkörpern: alle lesen in < 0,1 s und öffnen in 1–2 s; seit der zweiten Runde ohne ausgelassene Flächen und Kanten, mit ihren Lichtern, und die Blätter zeigen die Körper als Kanten. Offen: die Sonne einer Szene. Eine `.dwf` (Plot-/Ansichtsformat, kein DWG) wird nicht gelesen.
+- **Weitere Testdateien** (lokal unter `tests/dwg/`, nicht im Repo): Dachziegel-Zeichnung als DWG und DXF (2 Multileader, Bemaßungen in Blöcken), 3D-Bett aus Polyface-Netzen, imperiale Beispiele (Grundriss, Maschinenbau, Tablett mit 3D-Flächen), Visualisierungsszenen mit 15–76 Volumenkörpern: alle lesen in < 0,1 s und öffnen in 1–2 s, ohne ausgelassene Flächen und Kanten, mit ihren Lichtern, und die Blätter zeigen die Körper als Kanten. Offen: die Sonne einer Szene. Eine `.dwf` (Plot-/Ansichtsformat, kein DWG) wird nicht gelesen.
 - **Multileader-Testdatei** (`cad/t/mlgen.py` mit dem Python-DXF-Werkzeug, Referenzbild per `ref.py`): Text mit Landung, zwei Wurzeln mit Spline-Linien und Punkt-Pfeilen, Positionsnummer als Block mit Attribut – deckungsgleich bis auf die Rundung der Splines.
 
-**Regression** (`run.js`/`compare.js`, alt gegen neu): Abweichungen nur im Starttext (DXF genannt) und im bekannten Rauschen.
-- Ein Schnittbild wich stabil ab (7,9 % der Pixel, Innenseite einer Kugel hinter dem Schnitt).
-- Eingegrenzt bis auf **eine Zeile im GLB-Export**, ein Modul, das erst beim Export geladen wird und im Szenario gar nicht läuft. Allein in den alten Stand gebaut, erzeugt sie dieselbe Abweichung: Bündel-Rauschen wie bei der Wolke (`docs/player.md`), keine echte Änderung.
-- **DWG-Stufe** (gegen den Stand von Stufe 1+2): wieder nur Starttext (DWG genannt; auch unscharf hinter dem Setup-Fenster) und Rauschen – Schnittbild 7,9 %, Splat-Kamera, Gras-IDs, Wolke. Eine Kernel-Übersetzung von 7,5 s statt 0,1 s kam vom neuen Port des Prüfservers: Chromes Shader-Cache gilt je Origin, ein neuer Port ist ein kalter Cache.
+**Regression** (`run.js`/`compare.js`, alter gegen neuen Stand): erwartete Abweichungen sind nur der Starttext (neu genannte Formate, auch unscharf hinter dem Setup-Fenster) und das bekannte Rauschen – Schnittbild, Splat-Kamera, Gras-IDs, Wolke.
+- Das Schnittbild weicht stabil ab (7,9 % der Pixel, Innenseite einer Kugel hinter dem Schnitt), ohne echte Änderung: eingegrenzt bis auf **eine Zeile im GLB-Export**, ein Modul, das erst beim Export geladen wird und im Szenario gar nicht läuft. Allein in den alten Stand gebaut, erzeugt sie dieselbe Abweichung: Bündel-Rauschen wie bei der Wolke (`docs/player.md`).
+- Fallstrick: eine Kernel-Übersetzung von 7,5 s statt 0,1 s kann vom neuen Port des Prüfservers kommen – der Shader-Cache des Browsers gilt je Origin, ein neuer Port ist ein kalter Cache.
