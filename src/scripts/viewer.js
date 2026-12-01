@@ -4727,7 +4727,7 @@ export async function createPlayer(options = {}) {
         openSettings: () => { setup?.show('ki'); setSetupOpen(true); },
         getEnvironment: () => {
             const env = captureState(sceneStateContext).environment;
-            const light = env.hdri ? t('viewer.ki.environment.lightHdri', { name: env.customName(env.hdri) ?? env.hdri.replace(/\.[^.]+$/, '') }) : t('viewer.ki.environment.lightStudio');
+            const light = env.hdri ? t('viewer.ki.environment.lightHdri', { name: environment.customName(env.hdri) ?? env.hdri.replace(/\.[^.]+$/, '') }) : t('viewer.ki.environment.lightStudio');
             const background = t(env.background ? 'viewer.ki.environment.backgroundHdri' : 'viewer.ki.environment.backgroundStudio');
             return t(env.ground ? 'viewer.ki.environment.sentenceGround' : 'viewer.ki.environment.sentence', { light, background });
         },
