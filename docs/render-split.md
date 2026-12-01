@@ -95,6 +95,16 @@ Engine), bekommt URLs über die Ereignisse von `material-thumbs.js`. Node-Editor
 **Stufe 3 – Zustand und Ereignisse.** Rückgängig/Wiederholen (Labels, möglich?), Status/Fortschritt, HQ-Phasen,
 Kamera-Drehung für den View-Cube als Ereignisse; Render-Loop ruft keine Oberfläche mehr.
 
+Stand Stufe 3: Statuszeile – was sie zeigt (Meldung: Text, Drop-Hinweis, ausgeblendet; Fortschritt: Text + Anteil;
+dunkle Schrift) samt den Timern kurzer Meldungen liegt in `engine/status.js`; jede Änderung geht mit dem geänderten Teil
+über `toUi.status(state, part)` an `ui/status-line.js` (zeichnet nur). Die Engine fragt ihren eigenen Zustand
+(`status.progressVisible()`/`progressLabel()` – HQ-Status, Gras/Haar-Fortschritt), nicht mehr die Seite. `toUi` entsteht
+früh (Statuszeile) und wird weiter unten um Darstellungsart, Einstellungen und Kamera ergänzt. Alle Meldungen der Engine
+an die Oberfläche laufen über `toUi` – die Liste dort ist das spätere Protokoll: `status`, `hq.*` (Pathtracing-/
+Verteilt-Status), `tree` (Scene-Graph-Zeilen neu), `panel` (Eintrag als reine Daten), `cameraValues`, `focusValues`,
+`viewState`, `environmentPreview`, `selectionMaterials`, `openMaterial`, `mode`, `settings`, `view`. Offen: Fenster mit
+eigener Logik (Asset-Fenster, HDRI-/IES-/Node-Editor, Dialoge/Hinweise) werden noch direkt aufgerufen.
+
 **Stufe 4 – Entferntes 3D-Fenster (Betriebsart 3).** Engine-Seite ohne Oberfläche (`?engine`), Oberflächen-Seite
 verbindet sich (Kopplung wie beim verteilten Rendern); Befehle/Zustand über den Datenkanal, 3D-Fenster als Video
 (WebCodecs H.264 über Datenkanal, Größe folgt dem 3D-Bereich der Oberfläche, Eingaben zurück – Erfahrungen aus
@@ -131,7 +141,9 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
   (Material-Panel: Markierung, Zuweisen, Rückgängig), `cube` (View-Cube: Klicks, Ziehen), `ies` (IES-Editor: Vorlage,
   Symmetrie, Rückgängig, Licht gelöscht), `thumbs` (Material-Vorschauen: Hash je Bild, Szene/Bibliothek/ohne Raster/Größe),
   `nodes` (Node-Editor mit Bildern aus der Datei), `envprev` (Umgebungs-Vorschau: Pixel-Hash), `hdri` (HDRI-Editor: neues HDRI,
-  Auflösung, gespiegelt – Textur-Daten-Hash). Zwei Läufe desselben Builds sind identisch (View-Cube: Drehung in der 4.
+  Auflösung, gespiegelt – Textur-Daten-Hash), `status` (Statuszeile: jede Änderung per MutationObserver mitgeschnitten –
+  Abtasten verpasste kurze Zustände –, Zahlen normalisiert; leer, Laden STEP/Beispielszene/HDRI, kurze Meldungen, helle
+  Hintergrundfarbe). Zwei Läufe desselben Builds sind identisch (View-Cube: Drehung in der 4.
   Stelle je nach Ende des Kameraflugs). Tests nacheinander starten – das Skript schließt beim Start andere Test-Tabs.
 - Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
   (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines

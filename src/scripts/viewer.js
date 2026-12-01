@@ -42,6 +42,7 @@ import { t, getLocale, getLanguage, setLanguage } from './i18n.js';
 import { imageStage, passRank } from './render-progress.js';
 import { createHqStatus } from './ui/hq-status.js';
 import { createStatusLine } from './ui/status-line.js';
+import { createStatus } from './engine/status.js';
 import { createDropArea } from './ui/drop.js';
 import { createEnvironment, CUSTOM_HDRI } from './engine/environment.js';
 import { createPanelParams } from './engine/panel-params.js';
@@ -218,14 +219,42 @@ export async function createPlayer(options = {}) {
     // OIDN weights (Apache 2.0, from RenderKit/oidn-weights)
     const DENOISE_WEIGHTS_URL = `${ASSET_BASE}oidn/rt_hdr_alb_nrm.tza`;
 
-    // status text in the middle and progress display at the bottom (ui/status-line.js – a view; wrapped here)
+    // status text in the middle and progress display at the bottom: what is shown is the engine's (engine/status.js),
+    // ui/status-line.js draws it
     const statusLine = createStatusLine(dom, { onOpenFile: () => modelFileInput.click() });
-    const showStatus = text => statusLine.show(text);
-    const hideStatus = () => statusLine.hide();
+    // engine → UI: what the engine reports to the UI – here direct calls into the panels; a remote engine would send the
+    // same messages (docs/render-split.md). More of it further down, where those panels are made.
+    const toUi = {
+        /** the status line changed (part: 'message' | 'progress' | 'dark') */
+        status: (state, part) => statusLine.render(state, part),
+        /** the HQ / render status (ui/hq-status.js): path tracing, distributed rendering, values outdated, distributed over */
+        hq: {
+            pathTracing: data => hqStatus.showPathTracing(data),
+            distributed: data => hqStatus.showDistributed(data),
+            invalidate: () => hqStatus.invalidate(),
+            endDistributed: () => hqStatus.endDistributed(),
+        },
+        /** the Scene Graph's entries changed (names, flags, the active camera …): its rows are drawn again */
+        tree: () => sceneGraph.render(),
+        /** the properties panel: the selected entry as plain data (panelItem) or null; then: values of the camera, the
+         *  focus, a camera's unsaved state ({ dirty }), the environment preview changed */
+        panel: item => properties?.show(item),
+        cameraValues: () => properties?.refreshCamera(),
+        focusValues: () => properties?.refreshFocus(),
+        viewState: state => properties?.refreshViewState(state),
+        environmentPreview: () => properties?.refreshEnvironmentPreview(),
+        /** the material panel: the selection's materials (ids) – select: the first one opened too (a new selection), else
+         *  only marked (after undo/redo); a material opened in a tab */
+        selectionMaterials: (ids, { select = true } = {}) => (select ? materialPanel?.setSelection(ids) : materialPanel?.refresh(ids)),
+        openMaterial: (id, tab) => materialPanel?.open(id, tab),
+    };
+    const status = createStatus((state, part) => toUi.status(state, part));
+    const showStatus = text => status.show(text);
+    const hideStatus = () => status.hide();
     // empty scene: drop hint + "open file" – a player without 'open': no invitation to drop files
     function showDropHint() {
         if (!has('open')) { hideStatus(); return; }
-        statusLine.dropHint();
+        status.dropHint();
     }
     // the preloader of the page (index.astro): complete the sweep from where its animation stands, fade out, remove
     let preloaderFrames = 0, preloaderStart = null, preloaderGone = false;
@@ -254,7 +283,7 @@ export async function createPlayer(options = {}) {
         setTimeout(() => { if (!rootGroup && !missingModels.length) showDropHint(); });
     }
     // short message, disappears by itself (unless it has been replaced in the meantime)
-    const flashStatus = (text, ms) => statusLine.flash(text, ms);
+    const flashStatus = (text, ms) => status.flash(text, ms);
 
     // Undo/redo (Ctrl+Z / Ctrl+Y), at most 50 steps
     const history = new History({ limit: 50 });
@@ -268,16 +297,16 @@ export async function createPlayer(options = {}) {
     function showProgress(text, fraction) {
         wake('progress');   // something is going on: a frozen player draws until it is done
         optimizeWait = null;   // another task takes over the display
-        emit('progress', { active: true, text, fraction: statusLine.showProgress(text, fraction) });
+        emit('progress', { active: true, text, fraction: status.showProgress(text, fraction) });
     }
     function hideProgress() {
         optimizeWait = null;
-        statusLine.hideProgress(() => emit('progress', { active: false, text: null, fraction: null }));
+        status.hideProgress(() => emit('progress', { active: false, text: null, fraction: null }));
     }
     // a finished task's result in the progress display (full bar) for a moment – unless another task takes it over
     function flashProgress(text, ms = 3000) {
         showProgress(text, 1);
-        statusLine.hideProgressLater(text, ms);
+        status.hideProgressLater(text, ms);
     }
     // After loading: the raster view still groups the meshes (render-batcher.js, after the fade-in + 500 ms, then
     // compiles shaders) – "Optimizing display…" stays in the progress display until that is done (render loop)
@@ -864,17 +893,17 @@ export async function createPlayer(options = {}) {
     let hairProgress = false;
     function hairProgressHook(fraction) {
         const label = t('status.growingHair');
-        if (fraction !== null && (statusLine.progressVisible() && statusLine.progressLabel() !== label)) return;
+        if (fraction !== null && (status.progressVisible() && status.progressLabel() !== label)) return;
         if (fraction !== null) { hairProgress = true; showProgress(label, fraction); }
-        else if (hairProgress) { hairProgress = false; if (statusLine.progressLabel() === label) hideProgress(); }
+        else if (hairProgress) { hairProgress = false; if (status.progressLabel() === label) hideProgress(); }
     }
     // growing blades (worker): progress bottom left – unless a load or another task already shows its own
     let grassProgress = false;
     function grassProgressHook(fraction) {
         const label = t('status.growingGrass');
-        if (fraction !== null && (statusLine.progressVisible() && statusLine.progressLabel() !== label)) return;
+        if (fraction !== null && (status.progressVisible() && status.progressLabel() !== label)) return;
         if (fraction !== null) { grassProgress = true; showProgress(label, fraction); }
-        else if (grassProgress) { grassProgress = false; if (statusLine.progressLabel() === label) hideProgress(); }
+        else if (grassProgress) { grassProgress = false; if (status.progressLabel() === label) hideProgress(); }
     }
 
     // HDRI editor (hdri/, docs/hdri-editor.md): own procedural HDRIs, rendered in a worker
@@ -893,7 +922,7 @@ export async function createPlayer(options = {}) {
         wake: why => wake(why),
         sceneHasModels: () => sceneHasModels(),
         backdropLook: () => backdropLook(),
-        onBackdrop: dark => statusLine.setDarkText(dark),
+        onBackdrop: dark => status.setDark(dark),
     });
     // The picked background (environment.backdrop): its colours look exactly as picked with the tone curve and exposure of
     // the moment they were picked (backdrop.look – tone-inverse.js turns them into scene values along the gradient); after
@@ -1134,6 +1163,11 @@ export async function createPlayer(options = {}) {
         if (kind === 'model' || kind === 'node') return resolveOne(object);
         return () => object;
     }
+    // an HDRI that could not be loaded (panel choice, undo/redo of a dropped one): a message
+    function hdriError(name, err) {
+        console.error(`HDRI ${name}: ${err.message}`);
+        flashStatus(t('sceneState.hdriError', { name: environment.customName(name) ?? name, message: err.message }), 6000);
+    }
     // values of the properties panel as plain data (engine/panel-params.js): lights, environment, camera, depth of field,
     // look, lens, section plane, explosion, transform
     const panelParams = createPanelParams({
@@ -1165,7 +1199,7 @@ export async function createPlayer(options = {}) {
             }
             controls.update();
             pathTracing.updateCamera();
-            properties?.refreshCamera();
+            toUi.cameraValues();
         },
         // image look: exposure (EV, renderer) and tone mapping curve; white balance etc. live in lens.look
         look: {
@@ -1235,7 +1269,7 @@ export async function createPlayer(options = {}) {
             joint: () => skeletonApi.joint(),
         },
         get hdriEditor() { return hdriApi; },   // defined further down
-        onHdriError: (name, err) => { console.error(`HDRI ${name}: ${err.message}`); flashStatus(t('sceneState.hdriError', { name: environment.customName(name) ?? name, message: err.message }), 6000); },
+        onHdriError: (name, err) => hdriError(name, err),
         missingModels: { relink: () => assetsWindow.show(), remove: key => removeMissingModel(panelEntry(key)) },
         record: step => history.record(step),
         isHidden: key => isHiddenEntry(panelEntry(key)),
@@ -1266,7 +1300,7 @@ export async function createPlayer(options = {}) {
     });
     /** the properties panel shows the selection: its entry as plain data (properties.js show) */
     function showProperties() {
-        properties?.show(selection && panelItem(selection));
+        toUi.panel(selection && panelItem(selection));
     }
     function panelItem(entry) {
         const view = entry.view && { id: entry.view.id, name: entry.view.name, free: !!entry.view.free, dirty: !!entry.view.dirty };
@@ -1299,7 +1333,7 @@ export async function createPlayer(options = {}) {
         restore: (entry, list) => linkedGroups(entry.object).forEach(g => uvMapper.restore(g, list)),
     };
     // environment changed (HDRI, HDRI editor rendering, intensity, light boost, rotation): preview in the panel
-    environment.onChange = () => properties?.refreshEnvironmentPreview();
+    environment.onChange = () => toUi.environmentPreview();
     const nodeOf = entry => Number(entry.key.slice(1));   // Scene Graph key 'n<index>'
 
     // --- Depth of field: set the focus plane (pivot, click into the model, autofocus) ---
@@ -1310,7 +1344,7 @@ export async function createPlayer(options = {}) {
             dof.focusSet = true;
             dof.apply();
             pathTracing.updateCamera();
-            properties?.refreshFocus();
+            toUi.focusValues();
         };
         apply(distance);
         if (record && before !== distance) history.record({ label, undo: () => apply(before), redo: () => apply(distance) });
@@ -1367,11 +1401,11 @@ export async function createPlayer(options = {}) {
         return { azimuth, elevation: THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(d.y, -1, 1))), mode: alongNormal ? 'normal' : 'highlight' };
     }
     controls.addEventListener('change', () => {
-        if (cameraSelected()) properties?.refreshCamera();   // live position/rotation in the panel
+        if (cameraSelected()) toUi.cameraValues();   // live position/rotation in the panel
         if (!dof.enabled || !dof.autoFocus) return;
         dof.focusDistance = dof.depthOf(controls.target);
         dof.apply();
-        properties?.refreshFocus();
+        toUi.focusValues();
     });
     // keyboard shortcuts (ui/keys.js maps keys to these commands; each checks here whether it applies)
     const keyCommands = {
@@ -2142,7 +2176,7 @@ export async function createPlayer(options = {}) {
         onAssignToSelection: id => {
             if (!isModelEntry(selection)) return;
             assignMaterial(selection.object, id);
-            materialPanel?.setSelection(selectionMaterials());
+            toUi.selectionMaterials(selectionMaterials());
         },
         onOpenNodeEditor: (id, nodeId) => openNodeEditor?.(id, nodeId),
         // an open node editor follows the material opened in the panel
@@ -2297,7 +2331,7 @@ export async function createPlayer(options = {}) {
             transformer?.attach(gizmoTarget(entry), entry?.kind ?? null);
             showProperties();
             updateSlicerHelper();
-            materialPanel?.setSelection(selectionMaterials());
+            toUi.selectionMaterials(selectionMaterials());
             updateHighlight();
             const told = hostApi?.describeSelection(entry) ?? null;   // the host page: { kind, name, path }
             if (JSON.stringify(told) !== lastSelect) { lastSelect = JSON.stringify(told); emit('select', told); }
@@ -2410,7 +2444,7 @@ export async function createPlayer(options = {}) {
         rename(light, name) {
             const before = light.name;
             if (!name || name === before) return;
-            const apply = n => { light.name = n; sceneGraph.render(); showProperties(); };
+            const apply = n => { light.name = n; toUi.tree(); showProperties(); };
             apply(name);
             history.record({ label: t('viewer.undo.renameLight'), undo: () => apply(before), redo: () => apply(name) });
         },
@@ -2572,7 +2606,7 @@ export async function createPlayer(options = {}) {
         activeView = view;
         const target = to ?? (view.free ? freePose : view);
         if (target) flyToView(target);
-        sceneGraph.render();
+        toUi.tree();
     }
     // two camera states alike (position/target within 1/10 000 of the scene size, angle, roll, depth of field – the focus
     // distance only without auto focus, which follows the camera; not for cameras saved without it, e.g. imported ones)
@@ -2598,9 +2632,9 @@ export async function createPlayer(options = {}) {
         const dirty = !samePose(captureView(), activeView);
         if (dirty === !!activeView.dirty) return;
         activeView.dirty = dirty;
-        sceneGraph.render();
+        toUi.tree();
         // only the hint and the Save/Reset buttons – rebuilding the panel broke a slider being dragged (focus distance)
-        if (selection?.kind === 'view' && selection.view === activeView) properties?.refreshViewState({ dirty: !!activeView.dirty });
+        if (selection?.kind === 'view' && selection.view === activeView) toUi.viewState({ dirty: !!activeView.dirty });
     }
     // a camera's state: pose, angle, roll, depth of field and its picture – exposure, tone curve, lens effects, colour
     // grading, style filter (user: "DOF, bloom etc. belong to the context of each camera")
@@ -2858,7 +2892,7 @@ export async function createPlayer(options = {}) {
         rename(view, name) {
             const before = view.name;
             if (name === before) return;
-            const apply = n => { view.name = n; sceneGraph.render(); showProperties(); };
+            const apply = n => { view.name = n; toUi.tree(); showProperties(); };
             apply(name);
             history.record({ label: t('viewer.undo.renameView'), undo: () => apply(before), redo: () => apply(name) });
         },
@@ -2870,7 +2904,7 @@ export async function createPlayer(options = {}) {
             const apply = state => {
                 Object.assign(view, state);
                 view.dirty = view === activeView ? !samePose(captureView(), view) : false;
-                sceneGraph.render();
+                toUi.tree();
                 if (selection?.kind === 'view' && selection.view === view) showProperties();
             };
             apply(after);
@@ -3426,10 +3460,10 @@ export async function createPlayer(options = {}) {
             const mat = materialFromDrop(e);
             if (!mat) return;
             assignMaterial(entry.object, mat.def.id);
-            materialPanel?.open(mat.def.id, 'scene');
+            toUi.openMaterial(mat.def.id, 'scene');
         });
-        if (selection) materialPanel?.setSelection(selectionMaterials());
-        sceneGraph.render();   // names/colours of the sub-surfaces
+        if (selection) toUi.selectionMaterials(selectionMaterials());
+        toUi.tree();   // names/colours of the sub-surfaces
     }
 
     // Assign a material to all meshes under object, remember the previous materials for undo
@@ -3501,7 +3535,7 @@ export async function createPlayer(options = {}) {
             }
         });
         if (materialPanel?.current && !materialManager.get(materialPanel.current)) materialPanel.current = null;
-        materialPanel?.refresh(selectionMaterials());
+        toUi.selectionMaterials(selectionMaterials(), { select: false });
         flashStatus(t('materials.merge.done', { count: merged }), 4000);
     }
 
@@ -3512,10 +3546,10 @@ export async function createPlayer(options = {}) {
         const label = redo ? history.redo() : history.undo();
         if (!label) { flashStatus(t(redo ? 'status.nothingToRedo' : 'status.nothingToUndo')); return; }
         // update the display to the restored state
-        sceneGraph.render();
+        toUi.tree();
         transformer?.sync();
         showProperties();
-        materialPanel?.refresh(selectionMaterials());
+        toUi.selectionMaterials(selectionMaterials(), { select: false });
         updateHighlight();
         flashStatus(t(redo ? 'status.redone' : 'status.undone', { label }));
     }
@@ -4450,16 +4484,15 @@ export async function createPlayer(options = {}) {
     let viewMode = ['default', 'hq'].includes(options.mode) ? options.mode : (pathTracing.enabled ? 'hq' : 'default');
     // bottom toolbar (view-mode.js): with any of its tools – each tool only with its feature, the mode picker with 'view-modes'
     const viewModeBar = uiModules.toolbarModule && new uiModules.toolbarModule.ViewModeBar(dom.getElementById('view-mode'), mode => setViewMode(mode));
-    // engine → UI: what the engine reports to the UI – here direct calls into the panels; a remote engine would send the
-    // same messages (docs/render-split.md)
-    const toUi = {
+    // engine → UI (continued, see toUi above)
+    Object.assign(toUi, {
         /** the view mode shown (toolbar; HQ greyed out without WebGPU) */
         mode: m => viewModeBar?.set(m, { unavailable: pathTracing.supported ? [] : ['hq'] }),
         /** settings changed from elsewhere (scene loaded, HQ on/off, import): the settings window reads them again */
         settings: () => setup?.refresh(),
         /** the camera of a frame: its view matrix (world → view, 16 numbers column-major) – the view cube turns with it */
         view: viewMatrix => viewCube?.update(viewMatrix),
-    };
+    });
     if (viewModeBar && !has('view-modes')) viewModeBar?.setHidden({ modes: true });
     // a tool the player does not have: a setter that does nothing, with a detached button (its icon/visibility calls go nowhere)
     const addTool = (on, opts) => (viewModeBar && on ? viewModeBar.addTool(opts) : Object.assign(() => {}, { button: document.createElement('button') }));
@@ -4529,7 +4562,7 @@ export async function createPlayer(options = {}) {
             // the settings' samples from the next restart on – the image shown keeps the render's (no accumulating on)
             if (pathTracing.maxSamples !== before) pathTracing.setMaxSamplesLater(before);
             renderJob = null;
-            hqStatus.invalidate();
+            toUi.hq.invalidate();
             if (done && transparent) {
                 if (keep) {
                     await nextFrame(); await nextFrame();   // the background is back in the path tracer (it restarted)
@@ -6457,7 +6490,7 @@ export async function createPlayer(options = {}) {
             setCameraViews(list.map(v => ({ ...v, id: v.id || ++cameraViewSeq })));
             // the camera that was active when saving (the scene's camera pose is that camera's – unsaved or not)
             const view = active != null && cameraViews.find(v => v.id === active);
-            if (view) { activeView = view; sceneGraph.render(); }
+            if (view) { activeView = view; toUi.tree(); }
         },
         retessellate: async () => { qualityController?.refresh(); await runLoad('reload'); },
         retessellateParts: () => runLoad('parts'),
@@ -6480,9 +6513,9 @@ export async function createPlayer(options = {}) {
             pathTracing.updateTransforms();
             pathTracing.updateLights();
             pathTracing.updateCamera();
-            sceneGraph.render();
+            toUi.tree();
             showProperties();
-            materialPanel?.setSelection(selectionMaterials());
+            toUi.selectionMaterials(selectionMaterials());
             updateHighlight();
         },
     };
@@ -6661,7 +6694,7 @@ export async function createPlayer(options = {}) {
         if (json?.format === SCENE_FORMAT) { sceneFileName = file.name; return json; }   // suggestion for "save as"
         if (json?.format === 'step-viewer-materials') {
             const entries = materialManager.fromJSON(json);
-            if (entries[0]) materialPanel?.open(entries[0].def.id, 'scene');
+            if (entries[0]) toUi.openMaterial(entries[0].def.id, 'scene');
             return null;
         }
         showStatus(t('status.notSceneOrMaterials', { name: file.name }));
@@ -6791,7 +6824,7 @@ export async function createPlayer(options = {}) {
         }
         if (res.defs.length) {
             const entries = res.defs.map(d => materialManager.create(d));
-            materialPanel?.open(entries[0].def.id, 'scene');
+            toUi.openMaterial(entries[0].def.id, 'scene');
             flashStatus(t('materials.mtlx.imported', { count: entries.length }), 4000);
         } else if (res.used.size) {
             showError(new Error(t('materials.mtlx.noMaterial')), { title: t('materials.mtlx.importError') });
@@ -6849,10 +6882,10 @@ export async function createPlayer(options = {}) {
         const load = (name, on, bg) => {
             environment.on = on;
             environment.background = bg;
-            return environment.select(name).catch(err => properties?.ctx.onHdriError(name, err));
+            return environment.select(name).catch(err => hdriError(name, err));
         };
         history.record({ label: t('properties.environment.undo.hdri'), undo: () => load(before, wasOn, bgBefore), redo: () => load(file.name, true, bgAfter) });
-        sceneGraph.render();
+        toUi.tree();
         if (selection?.kind === 'environment') showProperties();
         assetsWindow.render();
         updateAssetsTool();
@@ -6885,7 +6918,7 @@ export async function createPlayer(options = {}) {
             }
             environment.apply({ geometry: true });
         }
-        sceneGraph.render();
+        toUi.tree();
         if (selection?.kind === 'environment') showProperties();
         assetsWindow.render();
         updateAssetsTool();
@@ -7128,7 +7161,7 @@ export async function createPlayer(options = {}) {
         presets: () => MATERIAL_PRESETS, presetName, loadLibraryPresets,
         labels: { get assignMaterial() { return t('viewer.undo.assignMaterial'); } },
         assignMaterial,
-        afterMaterialChange: () => { materialPanel?.setSelection(selectionMaterials()); sceneGraph.render(); },
+        afterMaterialChange: () => { toUi.selectionMaterials(selectionMaterials()); toUi.tree(); },
         frame: groups => frameObject({ isMeshSet: true, members: groups ?? runtimeModels().map(rm => rm.root) }),
         errorMark: () => errorLog.count,
         errorSince: mark => (errorLog.count > mark ? errorLog.last : null),
@@ -7148,7 +7181,7 @@ export async function createPlayer(options = {}) {
             return environment.select(name);
         },
         views: () => cameraViews,
-        activateView: view => { activateCamera(view); sceneGraph.render(); },
+        activateView: view => { activateCamera(view); toUi.tree(); },
         flyTo: view => flyToView(view),
         viewModes: ['default', 'hq', ...Object.keys(ANALYSIS_MATERIALS)],
         setViewMode: mode => setViewMode(mode),
@@ -7220,16 +7253,16 @@ export async function createPlayer(options = {}) {
     function updatePathTracingStatus() {
         // a render job writing its file (helper passes, layers): not done before the download (user)
         const saving = distRender?.saving;
-        const status = prepare.shown ? { phase: 'bvh', progress: 0, samples: 0, maxSamples: 0 }
+        const ptStatus = prepare.shown ? { phase: 'bvh', progress: 0, samples: 0, maxSamples: 0 }
             : saving ? { phase: 'saving', progress: saving.p, samples: 0, maxSamples: 0 } : pathTracing.getStatus();
-        const p = status.passes;
-        hqStatus.showPathTracing({
-            status,
+        const p = ptStatus.passes;
+        toUi.hq.pathTracing({
+            status: ptStatus,
             saving: saving ? { text: saving.text } : null,
             passName: p?.index != null && pathTracing.lightMix ? pathTracing.lightMix.label(p.index) : null,
             renderJob: renderJob ? { text: renderJob.text, pass: renderJob.pass ?? null } : null,
             distPass: distPass ? { n: distPass.n, total: distPass.total, rendered: !!distPass.rendered } : null,
-            progressVisible: statusLine.progressVisible(),
+            progressVisible: status.progressVisible(),
             viewMode,
             modeBeforeHq,
         });
@@ -8126,7 +8159,7 @@ export async function createPlayer(options = {}) {
         distDisplay?.end();
         controls.enabled = true;
         loadRender.force = true;
-        hqStatus.endDistributed();   // the path tracing status takes the panel back
+        toUi.hq.endDistributed();   // the path tracing status takes the panel back
         distChanged();
     }
     // the round ✕ of the status bottom left: cancels the distributed job – once it is done, it closes its picture; a render
@@ -8141,7 +8174,7 @@ export async function createPlayer(options = {}) {
         const job = renderMaster?.job;
         if (!job) return;
         const running = renderMaster.running;
-        hqStatus.showDistributed({
+        toUi.hq.distributed({
             running,
             done: job.done,
             total: job.total,
