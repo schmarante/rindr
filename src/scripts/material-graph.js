@@ -404,7 +404,7 @@ export function graphDrivenParams(graph, importMaps = {}) {
  * (one texture for several maps, e.g. glTF metallicRoughness -> one node, B -> metalness, G -> roughness). Images the
  * file names but that are missing (render.missing) get their node too – shown with a warning and the way to load
  * them; until they are there the material's own values apply (evaluateGraph skips them).
- * @param {{ [mapKey]: THREE.Texture }} maps
+ * @param {{ [mapKey]: THREE.Texture | string }} maps  the texture or an id of it (only its identity counts)
  * @param {{ [mapKey]: { url: string } }} [missing]
  */
 export function createImportGraph(maps, missing = null, { reliefHeight = null } = {}) {

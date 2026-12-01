@@ -10,7 +10,7 @@
 import { eventTarget, focusedIn } from '../shadow-dom.js';
 import { t } from '../i18n.js';
 import { createPin, cloneHdri, RESOLUTIONS, direction, hdriToFile } from './hdri-model.js';
-import { LatestRender, makeEnvTexture } from './hdri-service.js';
+import { LatestRender } from './hdri-service.js';
 import { gradientEditor } from './gradient-editor.js';
 import { encodeHdr, encodeExr, saveFile } from './hdri-export.js';
 import { draggable, fmt, INPUT, SELECT, RANGE, CHECKBOX, colorField } from '../ui-controls.js';
@@ -36,7 +36,7 @@ const PIN_ICONS = {
 export class HdriEditor {
     /**
      * @param {HTMLElement} root
-     * @param {{ service, onApply: (texture, info: { final: boolean }) => void, onSave: (doc) => void,
+     * @param {{ service, onApply: (pixels: { half: Uint16Array, width, height }, info: { final: boolean, id }) => void, onSave: (doc) => void,
      *           onDuplicate: (doc) => void, onDelete: (doc) => void, onDrag?: (active: boolean) => void,
      *           onImport?: () => void, pickLight?: ({ onHit, onEnd }) => (() => void) | null,
      *           record?: (step) => void, onClose?: () => void }} hooks
@@ -93,11 +93,11 @@ export class HdriEditor {
         // renders: live (low resolution, canvas + scene), canvas preview after a change, full resolution for the scene
         this._live = new LatestRender(hooks.service, (r, job) => {
             if (job.doc.id === this.doc?.id) this._drawPixels(r);
-            if (r.half) hooks.onApply(makeEnvTexture(r.half, r.width, r.height), { final: false, id: job.doc.id });
+            if (r.half) hooks.onApply({ half: r.half, width: r.width, height: r.height }, { final: false, id: job.doc.id });
         });
         this._preview = new LatestRender(hooks.service, (r, job) => { if (job.doc.id === this.doc?.id) this._drawPixels(r); });
         this._final = new LatestRender(hooks.service, (r, job) => {
-            hooks.onApply(makeEnvTexture(r.half, r.width, r.height), { final: true, id: job.doc.id });
+            hooks.onApply({ half: r.half, width: r.width, height: r.height }, { final: true, id: job.doc.id });
             this._setStatus('');
         });
 

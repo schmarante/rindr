@@ -544,8 +544,8 @@ export class PropertiesPanel {
         return [this._row(t('properties.light.addLabel'), add), el('div', 'mt-1 text-white/40', t('properties.light.folderHint'))];
     }
 
-    // preview of the current HDRI over the panel width (canvas, drawn by environment.drawPreview with intensity,
-    // light boost and rotation – the viewer redraws it on every environment change, also live while the HDRI
+    // preview of the current HDRI over the panel width (canvas; the picture with intensity, light boost and rotation
+    // comes from the engine – params.environment.preview; the viewer redraws it on every environment change, also live while the HDRI
     // editor renders); own HDRIs: pencil at the top right opens the HDRI editor
     _hdriPreview(env) {
         const wrap = el('div', 'relative mb-1.5');
@@ -577,7 +577,14 @@ export class PropertiesPanel {
         const canvas = this.fields?.hdriPreview;
         if (!canvas?.isConnected) return;
         const params = this.ctx.params.environment;
-        params.drawPreview(canvas);
+        // in device pixels of its CSS size (sharp on HiDPI)
+        const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(w / 2));
+        const image = params.preview(w, h);
+        if (image) {
+            if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+            canvas.getContext('2d').putImageData(image, 0, 0);
+        }
         const badge = this.fields.hdriCredit, credit = params.get().credit;
         if (badge) {
             badge.hidden = !credit;

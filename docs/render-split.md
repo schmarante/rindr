@@ -86,6 +86,12 @@ Offen in Stufe 1: viewer.js selbst greift noch über Einträge auf den Scene Gra
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
 rendert die Engine und liefert Bilder; HDRI-Editor schickt Pixel statt Texturen.
 
+Stand Stufe 2: Material-Vorschauen – das Material-Panel fordert Bilder per Beschreibung an (`engine/material-previews.js`:
+Bibliotheks-Preset oder Szenen-Material per ID, `request(beschreibung)`; welches Material gerendert wird, entscheidet die
+Engine), bekommt URLs über die Ereignisse von `material-thumbs.js`. Node-Editor: Bilder aus der Datei als reine Daten
+(`engine/import-maps.js`: je Map-Schlüssel Textur-ID + Vorschaubild); Node-Vorschauen liefen schon über `preview()`
+(Pixel). Umgebungs-Vorschau: die Engine liefert die Pixel (`environment.preview(w, h)` → ImageData), das Panel zeichnet. HDRI-Editor: schickt Pixel (`onApply({ half, width, height })`), die Textur legt die Engine an. Material-Vorschauschlüssel in `material-thumb-key.js` (klein – `material-thumbs.js` lädt weiter erst mit dem Material-Panel).
+
 **Stufe 3 – Zustand und Ereignisse.** Rückgängig/Wiederholen (Labels, möglich?), Status/Fortschritt, HQ-Phasen,
 Kamera-Drehung für den View-Cube als Ereignisse; Render-Loop ruft keine Oberfläche mehr.
 
@@ -123,7 +129,9 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
   Modellen – Volumen (.vdb), Skelett/Posen und UV-Mapping (glTF mit Skelett), Mehrfachauswahl, Teil-Qualität (STEP),
   zwei Kameras zusammen löschen; Vergleich `props-compare.cjs A B props-extra.json`); weitere Suiten `mat`
   (Material-Panel: Markierung, Zuweisen, Rückgängig), `cube` (View-Cube: Klicks, Ziehen), `ies` (IES-Editor: Vorlage,
-  Symmetrie, Rückgängig, Licht gelöscht). Zwei Läufe desselben Builds sind identisch (View-Cube: Drehung in der 4.
+  Symmetrie, Rückgängig, Licht gelöscht), `thumbs` (Material-Vorschauen: Hash je Bild, Szene/Bibliothek/ohne Raster/Größe),
+  `nodes` (Node-Editor mit Bildern aus der Datei), `envprev` (Umgebungs-Vorschau: Pixel-Hash), `hdri` (HDRI-Editor: neues HDRI,
+  Auflösung, gespiegelt – Textur-Daten-Hash). Zwei Läufe desselben Builds sind identisch (View-Cube: Drehung in der 4.
   Stelle je nach Ende des Kameraflugs). Tests nacheinander starten – das Skript schließt beim Start andere Test-Tabs.
 - Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
   (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines

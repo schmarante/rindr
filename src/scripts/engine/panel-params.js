@@ -2,7 +2,7 @@
 // data (get) and changes as plain patches (set) – the panel touches no scene objects. Locally direct calls; a remote engine
 // answers the same calls (values mirrored on the UI side). Undo stays in the panel (it records get/set pairs).
 //   light        get(key) / set(key, patch)    a light of the Scene Graph by its key ('light-<n>')
-//   environment  get() / set(patch), select(hdri) (Promise), drawPreview(canvas)
+//   environment  get() / set(patch), select(hdri) (Promise), preview(width, height) → ImageData | null
 //   camera       get() / set({ position, rotation, fov })
 //   dof          get() / set(patch)             depth of field (showPlane only draws – no path tracing restart)
 //   look         get() / set(patch)             exposure, tone curve, white balance, contrast, saturation
@@ -91,7 +91,7 @@ export function createPanelParams(ctx) {
             ctx.onEnvironmentChange(full ? undefined : geometry ? { geometry: true, params: true } : { params: true });
         },
         select: name => env.select(name),
-        drawPreview: canvas => env.drawPreview?.(canvas),
+        preview: (width, height) => env.preview?.(width, height) ?? null,
     };
 
     const cameraParams = {

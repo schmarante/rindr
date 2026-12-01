@@ -12,9 +12,7 @@
 import { eventTarget, focusedIn } from './shadow-dom.js';
 import { messageDialog } from './dialog.js';
 import { materialDragData, libraryDragData } from './material-transfer.js';
-import { buildMaterial } from './material-manager.js';
-import { thumbKey } from './material-thumbs.js';
-import { shadingGraph, graphDrivenParams, NODE_TYPES, nodeLabel, paramLabel, optionLabel, portLabel } from './material-graph.js';
+import { graphDrivenParams, NODE_TYPES, nodeLabel, paramLabel, optionLabel, portLabel } from './material-graph.js';
 import { materialGroups, graphValue } from './material-groups.js';
 import { MATERIALS } from './config.js';
 import { MATERIAL_TYPES, materialType, typeAllowsGraph } from './material-types.js';
@@ -79,8 +77,8 @@ export class MaterialPanel {
     /**
      * @param {HTMLElement} root
      * @param {import('./material-manager.js').MaterialManager} manager
-     * @param {object} hooks  { hasSelection() (a part to assign to), onAssignToSelection(id), onOpenNodeEditor(id), thumbs,
-     *                          graphApplier (bakes the node graph of a preset for its thumbnail) }
+     * @param {object} hooks  { hasSelection() (a part to assign to), onAssignToSelection(id), onOpenNodeEditor(id),
+     *                          thumbs (the previews, engine/material-previews.js) }
      */
     constructor(root, manager, hooks = {}) {
         this.root = root;
@@ -92,7 +90,7 @@ export class MaterialPanel {
         this.current = null;        // material opened in the editor (ID)
         this.selectionIds = [];     // materials of the selection
         this.openGroups = new Set(['base']);
-        this.thumbs = hooks.thumbs || null;   // MaterialThumbs
+        this.thumbs = hooks.thumbs || null;   // the previews (engine/material-previews.js)
         this.lastThumb = new Map();           // material ID -> key of its last image (shown while the edited one renders)
         this.view = (() => { try { return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } })();
         this.category = (() => { try { return localStorage.getItem(CATEGORY_KEY) || ''; } catch { return ''; } })();
@@ -326,36 +324,16 @@ export class MaterialPanel {
 
     // --- Previews ---
 
-    // library preset: stored per browser; an unmodified scene copy shares its image. A preset with a node graph is
-    // baked first (preview tiling: one tile across the sphere), its maps are freed with the material
+    // a preview by its description (engine/material-previews.js – which material is rendered is decided there); a scene
+    // material's own image: the last one of it is shown while the new one renders
     _libraryThumb(preset) {
-        const applier = this.hooks.graphApplier;
-        return {
-            key: thumbKey(preset.graph ? { params: preset.params, graph: preset.graph } : { params: preset.params }),
-            group: `lib:${preset.libraryId}`, persist: true, dispose: true,
-            material: async () => {
-                const material = buildMaterial(preset.params);
-                if (preset.graph && applier) {
-                    await applier.applyNow({ material, preview: true, def: { id: `thumb:${preset.libraryId}`, params: preset.params, graph: preset.graph } });
-                }
-                return material;
-            },
-            release: material => applier?.release(material),
-        };
+        return this.thumbs?.library(preset.libraryId) ?? null;
     }
 
-    // scene material: the instance in the scene (node graph, textures); memory only, key unique to the material.
-    // Rendered once the maps of its node graph are baked (graph-apply.js settled) – otherwise the image showed the
-    // previous maps under the new key
     _sceneThumb(entry) {
-        const { def } = entry;
-        const preset = def.libraryId && !def.modified && MATERIAL_PRESETS.find(p => p.libraryId === def.libraryId);
-        const material = async () => { await this.hooks.graphApplier?.settled(def.id); return entry.material; };
-        if (preset) return { ...this._libraryThumb(preset), group: def.id, dispose: false, material };
-        return {
-            key: thumbKey({ id: def.id, params: def.params, graph: shadingGraph(def.graph), maps: Object.keys(def.render?.maps || {}) }),
-            group: def.id, persist: false, material, previous: this.thumbs?.url(this.lastThumb.get(def.id)),
-        };
+        if (!this.thumbs) return null;
+        const thumb = this.thumbs.scene(entry.def.id);
+        return thumb.persist ? thumb : { ...thumb, previous: this.thumbs.url(this.lastThumb.get(entry.def.id)) };
     }
 
     /** Current sphere image of a scene material (requested if there is none yet) – node editor's output node;
@@ -380,7 +358,7 @@ export class MaterialPanel {
     // render a preview – held back while a mouse button is down (then the previous image stays, see constructor)
     _requestThumb(thumb) {
         if (this.holdThumbs) { this.thumbsStale = true; return; }
-        this.thumbs.request(thumb.key, thumb.group, thumb.material, thumb);
+        this.thumbs.request(thumb);
     }
 
     // swatch of a material: rendered image when there; while it is made a spinner over the previous image (reload) or
@@ -415,7 +393,7 @@ export class MaterialPanel {
     // request the swatch's image once it is in view of the list (without IntersectionObserver: right away)
     _thumbWhenVisible(sw, thumb) {
         if (!this.thumbObserver) { this._requestThumb(thumb); return; }
-        if (thumb.material) sw.thumbRequest = thumb;   // a repaint after 'ready' passes only key + group
+        if (thumb.kind) sw.thumbRequest = thumb;   // a whole description (a repaint after 'ready' passes only key + group)
         if (sw.inView && sw.thumbRequest) this._requestThumb(sw.thumbRequest);
         else this.thumbObserver.observe(sw);
     }

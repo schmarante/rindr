@@ -46,7 +46,8 @@ export class NodeEditor {
      * @param {{ preview?: (def, nodeId, port, size) => Promise<{ size, pixels } | { color } | null>,
      *           materialThumb?: (id, size) => string|null, onThumbReady?: (cb) => void,
      *           downloadTexture?: (url) => void, linkFiles?: (files: { path, file }[]) => void,
-     *           replaceImportMap?: (materialId, key, file) => void }} [hooks]
+     *           replaceImportMap?: (materialId, key, file) => void,
+     *           importMaps?: (materialId, slots) => { [mapKey]: { id: string, thumb: string|null } } }} [hooks]
      *        preview: bake one node output (graph-apply.js); materialThumb: the material's sphere image (output node);
      *        downloadTexture / linkFiles: an image from the file that is missing – load it from its server / link a file;
      *        replaceImportMap: a new picture for an image from the file (dropped onto its node)
@@ -217,7 +218,7 @@ export class NodeEditor {
         this.materialId = materialId;
         const hasImport = Object.keys(this._importMaps()).length > 0 || Object.keys(this._missingMaps()).length > 0;
         this.graph = entry.def.graph ? structuredClone(entry.def.graph)
-            : hasImport ? createImportGraph(this._importMaps(), this._missingMaps(), { reliefHeight: entry.def.render?.reliefHeight ?? null }) : createGraph();
+            : hasImport ? createImportGraph(this._importTextures(), this._missingMaps(), { reliefHeight: entry.def.render?.reliefHeight ?? null }) : createGraph();
         // offer the image from the file only for materials with textures from the file
         this.root.querySelectorAll('[data-import-only]').forEach(b => { b.hidden = !hasImport; });
         this.title.textContent = t('nodeEditor.title', { name: entry.def.name });
@@ -244,10 +245,15 @@ export class NodeEditor {
         setTimeout(() => { el.style.outline = ''; el.style.outlineOffset = ''; }, 1500);
     }
 
-    // textures of the imported file addressable by the graph (map key -> texture)
+    // pictures of the imported file addressable by the graph (map key -> { id of its texture, thumb } – from the engine,
+    // engine/import-maps.js)
     _importMaps() {
-        const maps = this.manager.get(this.materialId)?.def.render?.maps || {};
-        return Object.fromEntries(Object.entries(maps).filter(([k]) => IMPORT_SLOTS[k]));
+        return this.hooks.importMaps?.(this.materialId, IMPORT_SLOTS) ?? {};
+    }
+
+    // the same as map key -> texture id (createImportGraph: one image node per texture)
+    _importTextures() {
+        return Object.fromEntries(Object.entries(this._importMaps()).map(([k, m]) => [k, m.id]));
     }
 
     // images the file names that are missing (map key -> { url, … })
@@ -650,7 +656,7 @@ export class NodeEditor {
             const s = document.createElement('select');
             s.className = 'min-w-0 flex-1 rounded bg-white/10 px-1 py-0.5 text-white outline-none';
             const seen = new Map();
-            for (const [k, tex] of Object.entries(maps)) {
+            for (const [k, { id: tex }] of Object.entries(maps)) {
                 if (seen.has(tex)) { seen.get(tex).text += ' / ' + mapLabel(k); continue; }
                 const o = new Option(mapLabel(k), k, false, k === value);
                 seen.set(tex, o);
@@ -664,12 +670,16 @@ export class NodeEditor {
             }
             if (!maps[value] && !missing[value]) s.append(new Option(t('nodeEditor.missingTexture'), value, false, true));
             // the chosen key can be a second map of the same texture
-            for (const [tex, o] of seen) if (maps[value] === tex || missing[value]?.url === tex) o.selected = true;
+            for (const [tex, o] of seen) if (maps[value]?.id === tex || missing[value]?.url === tex) o.selected = true;
             s.onchange = () => { set(s.value); this.render(); };
             s.title = t('nodeEditor.importTextureTitle');
             wrap.append(s);
-            const thumb = textureThumb(maps[value]);
-            if (thumb) wrap.append(thumb);
+            if (maps[value]?.thumb) {
+                const thumb = document.createElement('img');
+                thumb.src = maps[value].thumb;
+                thumb.className = 'size-8 shrink-0 rounded object-cover ring-1 ring-white/20';
+                wrap.append(thumb);
+            }
             // where the picture comes from (a row of its own below)
             const source = missing[value];
             const note = div('mt-1 flex w-full items-center gap-1 text-[11px] ' + (source ? 'text-amber-200' : 'text-white/45'));
@@ -885,8 +895,6 @@ function span(className, text) {
     return e;
 }
 
-// Thumbnail of a texture (ImageBitmap/image/canvas; compressed textures without preview)
-const thumbs = new WeakMap();
 // small icon button in a node (download / link an image)
 function iconButton(icon, title, onClick) {
     const b = document.createElement('button');
@@ -896,30 +904,6 @@ function iconButton(icon, title, onClick) {
     b.setAttribute('aria-label', title);
     b.onclick = onClick;
     return b;
-}
-
-function textureThumb(tex) {
-    const img = tex?.image;
-    if (!img || !(img.width > 0) || img.data) return null;
-    let url = thumbs.get(tex);
-    if (!url) {
-        try {
-            const c = document.createElement('canvas');
-            c.width = c.height = 48;
-            const ctx = c.getContext('2d');
-            // pictures flipped while decoding (USD): upright again for the eye
-            if (tex.userData?.flippedImage) { ctx.translate(0, 48); ctx.scale(1, -1); }
-            ctx.drawImage(img, 0, 0, 48, 48);
-            url = c.toDataURL();
-        } catch {
-            return null;
-        }
-        thumbs.set(tex, url);
-    }
-    const e = document.createElement('img');
-    e.src = url;
-    e.className = 'size-8 shrink-0 rounded object-cover ring-1 ring-white/20';
-    return e;
 }
 
 // Image downscaled (max. 1024 px) as data URL – keeps the material JSON small

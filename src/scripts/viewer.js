@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ContourPass } from './materials/contour.js';
 import { ScreenFade } from './screen-fade.js';
-import { HdriRenderService } from './hdri/hdri-service.js';
+import { HdriRenderService, makeEnvTexture } from './hdri/hdri-service.js';
 import { studioPreset, cloneHdri, hdriFromFile, normalizeHdri } from './hdri/hdri-model.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { TESS_PRESETS, normalizeQuality, ImportLimitError } from './step-shared.js';
@@ -45,6 +45,8 @@ import { createStatusLine } from './ui/status-line.js';
 import { createDropArea } from './ui/drop.js';
 import { createEnvironment, CUSTOM_HDRI } from './engine/environment.js';
 import { createPanelParams } from './engine/panel-params.js';
+import { createMaterialPreviews } from './engine/material-previews.js';
+import { importMaps } from './engine/import-maps.js';
 import { installKeys } from './ui/keys.js';
 import { Exploder } from './explode.js';
 import { PhysicalCamera } from 'three-gpu-pathtracer/src/objects/PhysicalCamera.js';
@@ -2116,6 +2118,21 @@ export async function createPlayer(options = {}) {
         }).catch(err => console.error('[SSS] distance field failed', err));
     }
     const isModelEntry = e => e && (e.kind === 'node' || e.kind === 'model' || e.kind === 'surface' || e.kind === 'selection');
+    // material previews (feature 'materials'): rendered under the current environment, as bright as in the scene
+    // (switched off: the studio)
+    const materialThumbs = uiModules.materialModules && new uiModules.materialModules[1].MaterialThumbs(renderer, () => {
+        const e = environment.on
+            ? { texture: environment.texture, intensity: environment.intensity * environment.lightBoost, rotation: scene.environmentRotation.y }
+            : { texture: studioTexture, intensity: 0.8, rotation: 0 };
+        // name + resolution (the small studio of the start is not the 4k one) + brightness + rotation
+        const name = environment.on ? environment.hdri || 'studio' : 'off';
+        return { ...e, id: `${name}|${e.texture?.image?.width ?? 0}|${e.intensity.toFixed(3)}|${e.rotation.toFixed(3)}` };
+    },
+    // the cloud material has no surface: its preview is a cloud volume around the sphere; wool: the sphere with fibres
+    specialPreview,
+    // previews wait for the HDRI being loaded / the 4k studio (the small one of the start lit them differently)
+    () => Promise.all([environment.pending, environment.on && environment.hdri ? null : upgradeStudio()]));
+    const materialPreviews = materialThumbs && createMaterialPreviews(materialThumbs, materialManager, graphApplier);
     // material list, library and editor (feature 'materials') – without it null: every call below is optional
     // ids of the selected part's materials (the material panel marks them)
     const selectionMaterials = () => (isModelEntry(selection) ? materialManager.materialsOf(selection.object) : []);
@@ -2134,20 +2151,7 @@ export async function createPlayer(options = {}) {
         // MaterialX (docs/material-format.md): a material as a package, .mtlx / packages into the scene
         onExportMaterial: id => exportMaterialX(id),
         onImportMaterials: () => materialFileInput.click(),
-        graphApplier,
-        // rendered previews under the current environment, as bright as in the scene (switched off: the studio)
-        thumbs: new uiModules.materialModules[1].MaterialThumbs(renderer, () => {
-            const e = environment.on
-                ? { texture: environment.texture, intensity: environment.intensity * environment.lightBoost, rotation: scene.environmentRotation.y }
-                : { texture: studioTexture, intensity: 0.8, rotation: 0 };
-            // name + resolution (the small studio of the start is not the 4k one) + brightness + rotation
-            const name = environment.on ? environment.hdri || 'studio' : 'off';
-            return { ...e, id: `${name}|${e.texture?.image?.width ?? 0}|${e.intensity.toFixed(3)}|${e.rotation.toFixed(3)}` };
-        },
-        // the cloud material has no surface: its preview is a cloud volume around the sphere; wool: the sphere with fibres
-        specialPreview,
-        // previews wait for the HDRI being loaded / the 4k studio (the small one of the start lit them differently)
-        () => Promise.all([environment.pending, environment.on && environment.hdri ? null : upgradeStudio()])),
+        thumbs: materialPreviews,   // sphere images by description (engine/material-previews.js)
         // select all meshes with this material (multi-selection, "assign" replaces it on all of them)
         onSelectUsers: id => {
             const entry = materialManager.get(id);
@@ -2159,11 +2163,13 @@ export async function createPlayer(options = {}) {
     });
     // HQ pauses (shows its picture, traces nothing) while material previews or node graph bakes use the GPU – their
     // readbacks waited behind the samples (user: "pathtracer anhalten wenn sich materials aktualisieren")
-    pathTracing.yieldTo = () => materialPanel?.thumbs?.busy || graphApplier.baking.size > 0 || graphApplier.previewing > 0;
+    pathTracing.yieldTo = () => materialThumbs?.busy || graphApplier.baking.size > 0 || graphApplier.previewing > 0;
     // node previews: one output baked small in the bake queue; output node = the material's sphere from the panel.
     // Loaded with its first opening (lazy).
     const nodeEditor = lazy(async () => new (await import('./node-editor.js')).NodeEditor(dom.getElementById('node-editor'), materialManager, {
         preview: (def, nodeId, port, size) => graphApplier.previewNode(def, nodeId, port, size),
+        // the pictures from the model file as plain data: texture id + preview image per map key (engine/import-maps.js)
+        importMaps: (id, slots) => importMaps(materialManager, id, slots),
         // the material list the editor window must not cover when it opens (float-window.js clearOf)
         clearOf: () => dom.getElementById('materials'),
         materialThumb: (id, size) => materialPanel?.thumbUrl(id, size),
@@ -2184,9 +2190,10 @@ export async function createPlayer(options = {}) {
     // --- HDRI editor (hdri/hdri-editor.js): own procedural HDRIs, free window – loaded with its first opening ---
     const hdriEditor = lazy(async () => new (await import('./hdri/hdri-editor.js')).HdriEditor(dom.getElementById('hdri-editor'), {
         service: hdriService,
-        // rendered image of a description: shown if that HDRI is (still) the environment
-        onApply: (texture, { final, id }) => {
-            if (environment.hdri !== CUSTOM_HDRI + id) { texture.dispose(); return; }
+        // rendered image of a description (RGBA half float pixels): shown if that HDRI is (still) the environment
+        onApply: ({ half, width, height }, { final, id }) => {
+            if (environment.hdri !== CUSTOM_HDRI + id) return;
+            let texture = makeEnvTexture(half, width, height);
             // mirrored like on choosing it (environment.select) – edits showed the HDRI unmirrored until it was chosen again
             if (environment.mirror) { const rendered = texture; texture = mirroredHdri(rendered); releaseEnvironment(rendered); }
             environment.useTexture(texture);
@@ -7170,7 +7177,7 @@ export async function createPlayer(options = {}) {
         host: hostApi,   // the public interface (the element's methods)
         // material node graphs: bake an input into a PNG / render a description on the thumbnail sphere (debug-graph.js)
         bakeGraph: (graph, opts) => import('./debug-graph.js').then(m => m.bakeGraphImage(graphApplier, graph, opts)),
-        previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialPanel?.thumbs, def)),
+        previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
         get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (scale = 1, samples = 64, transparent = false) => renderDistributedImage(scale, samples, transparent), renderLightPasses: (scale = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(scale, samples, distributed, format), cancelDistributed: () => cancelDistributed(), getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop };

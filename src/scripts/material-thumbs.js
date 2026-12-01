@@ -18,10 +18,12 @@
 import * as THREE from 'three/webgpu';
 import { compileAsync } from './shader-compile.js';
 import { uvCheckerTexture, sampleUvChecker } from './uv-checker.js';
+import { THUMB_VERSION, thumbKey } from './material-thumb-key.js';
+
+export { thumbKey };
 
 export const THUMB_SIZE = 64;               // output pixels of the material browser (tile sphere 56 CSS px; user's choice, was 96)
 // rendered at twice the output size, box-filtered down (anti-aliasing); a request may ask for another size
-const THUMB_VERSION = 28;                   // raise when the look changes (old images are not used any more)
 const RADIUS = 25;                          // scene units (mm for CAD) – subsurface radius, marble scale etc. fit
 const SOAP_PREVIEW_CELL = 0.5;              // soap film: swirl cell × radius (a few bands across the sphere)
 const FOV = 30;
@@ -33,20 +35,6 @@ const EXPOSURE = 1.0;
 const DB_NAME = 'rindr-thumbs';
 const CHECKER_KEY = 'rindr.materials.checker';
 const DB_LIMIT = 256;                       // stored images (presets only, ~2–3 KB each); the oldest are removed beyond that
-
-/** Short hash of a material description (part of the image key) */
-export function thumbKey(description) {
-    const str = JSON.stringify(description);
-    let h1 = 0xdeadbeef ^ THUMB_VERSION, h2 = 0x41c6ce57 ^ THUMB_VERSION;
-    for (let i = 0; i < str.length; i++) {
-        const c = str.charCodeAt(i);
-        h1 = Math.imul(h1 ^ c, 2654435761);
-        h2 = Math.imul(h2 ^ c, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return `v${THUMB_VERSION}-${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
-}
 
 export class MaterialThumbs extends EventTarget {
     /**

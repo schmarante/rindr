@@ -1,10 +1,10 @@
 // Preview of the environment (environment panel, engine side): picture of an HDRI texture's data, × exposure, turned –
-// the engine draws it (it holds the texture data); a UI elsewhere would get the picture.
+// the engine makes the pixels (it holds the texture data), the panel puts them into its canvas.
 import * as THREE from 'three/webgpu';
 
 // Preview of the environment for the environment panel. Per texture once a linear RGB copy (up to 1024 × 512,
-// box-filtered from the half float data – point samples looked blocky, cached); per draw bilinear into the canvas
-// at device pixels, × exposure (intensity × light boost), shifted by the rotation (world azimuth a shows texture
+// box-filtered from the half float data – point samples looked blocky, cached); per picture bilinear at the size asked
+// for (the panel: its canvas in device pixels), × exposure (intensity × light boost), shifted by the rotation (world azimuth a shows texture
 // azimuth a + rotation – three.js looks up rotationᵀ · direction), ACES + sRGB like the HDRI editor's canvas →
 // a few ms, live while dragging the sliders.
 const envPreviewBase = new WeakMap();
@@ -57,14 +57,11 @@ const toneMapped = (v, dither) => {
     const i = Math.min(PREVIEW_LUT_SIZE - 1, (Math.sqrt(Math.max(v, 0) / 64) * (PREVIEW_LUT_SIZE - 1)) | 0);
     return PREVIEW_LUT[i] + dither;
 };
-export function drawEnvironmentPreview(canvas, tex, exposure, rotation) {
+/** the picture w × h (ImageData) – null without texture data */
+export function environmentPreview(tex, exposure, rotation, w, h) {
     const base = previewBase(tex);
-    if (!base) return;
-    // canvas in device pixels of its CSS size (sharp on HiDPI)
-    const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(w / 2));
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    const ctx = canvas.getContext('2d'), out = ctx.createImageData(w, h);
+    if (!base) return null;
+    const out = new ImageData(w, h);
     const { W, H, rgb } = base;
     const shift = rotation / (2 * Math.PI) * W;
     const px = [0, 0, 0];
@@ -86,5 +83,5 @@ export function drawEnvironmentPreview(canvas, tex, exposure, rotation) {
             out.data[o + 3] = 255;
         }
     }
-    ctx.putImageData(out, 0, 0);
+    return out;
 }

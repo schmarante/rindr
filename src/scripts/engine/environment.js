@@ -10,7 +10,7 @@ import { loadHdri, listHdris, mirroredHdri, releaseEnvironment } from '../enviro
 import { lightBehindText } from '../player/backdrop-css.js';
 import { GROUND_SURFACE } from '../ground-reflection.js';
 import { t } from '../i18n.js';
-import { drawEnvironmentPreview } from './env-preview.js';
+import { environmentPreview } from './env-preview.js';
 
 // own HDRIs of the HDRI editor (hdri/, docs/hdri-editor.md) are named 'editor:<id>'
 export const CUSTOM_HDRI = 'editor:';
@@ -65,9 +65,10 @@ export function createEnvironment(ctx) {
             this.apply();
             if (previous !== studio() && previous !== texture) releaseEnvironment(previous);   // (shared: other players keep it)
         },
-        /** draw the current HDRI into `canvas` (environment panel): × intensity × light boost, turned like the light */
-        drawPreview(canvas) {
-            drawEnvironmentPreview(canvas, this.texture, this.intensity * this.lightBoost, scene.environmentRotation.y);
+        /** picture of the current HDRI, width × height (environment panel): × intensity × light boost, turned like the
+         *  light – ImageData, null while there is no texture data */
+        preview(width, height) {
+            return environmentPreview(this.texture, this.intensity * this.lightBoost, scene.environmentRotation.y, width, height);
         },
         _loadId: 0,
         /**
