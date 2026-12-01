@@ -811,14 +811,17 @@ export class PropertiesPanel {
             button('delete', t('properties.view.delete'), t('properties.view.deleteTitle'), () => api.remove(view.id), ' ml-auto hover:text-red-300'));
         const state = el('div');
         Object.assign(this.fields, { viewState: state, viewSave: save, viewReset: reset });
-        this.refreshViewState(view);
+        this._paintViewState(view);   // (not connected yet – refreshViewState would skip it)
         return [this._row(t('properties.view.name'), name), state, buttons, ...settings];
     }
 
     /** a camera became unsaved / saved again ({ dirty }): hint and Save/Reset buttons (the rest of the panel stays) */
     refreshViewState(view) {
+        if (this.fields.viewState?.isConnected) this._paintViewState(view);
+    }
+
+    _paintViewState(view) {
         const { viewState: state, viewSave: save, viewReset: reset } = this.fields;
-        if (!state?.isConnected) return;
         state.className = view.dirty ? 'text-amber-300/90' : 'text-white/40';
         state.textContent = t(view.dirty ? 'properties.view.unsavedHint' : 'properties.view.hint');
         for (const b of [save, reset]) {
