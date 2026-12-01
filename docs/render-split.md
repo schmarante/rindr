@@ -55,6 +55,13 @@ multi.js, api.js …) und Bildvergleichen vorher/nachher.
 Oberflächen-Verdrahtung (`ui/…`) aufteilen; ein Engine-Objekt mit expliziter Schnittstelle; Inline-Oberfläche
 (Status/Fortschritt, HQ-Status, Drop-Overlay, Distributed-Status, Tastenbelegung → Befehle) in eigene Module.
 
+Stand Stufe 0: Oberflächen-Module `ui/hq-status.js`, `ui/status-line.js`, `ui/drop.js`, `ui/setup-gui.js`
+(Pathtracer-Einstellungen per Name, `PT_OPTIONS` in viewer.js), `ui/keys.js` (Taste → Befehlsname, `keyCommands`);
+Engine-Module `engine/environment.js` (Umgebungs-Objekt, meldet die Statustext-Farbe per `onBackdrop`),
+`engine/env-preview.js`; Port Engine → Oberfläche `toUi` in viewer.js (Darstellungsart, Einstellungen neu lesen,
+Kamera für den View-Cube). Offen für später: die übrigen direkten Aufrufe der Engine in die Oberfläche hängen fast alle
+an Scene Graph (≈ 80) und Eigenschaften-Panel (≈ 55) – Stufe 1.
+
 **Stufe 1 – IDs statt Objekte.** Einträge, Lichter, Kameras über stabile IDs (Pfade/Schlüssel wie `part-paths.js`
 und scene-state); Scene Graph als reine Ansicht eines Baum-Schnappschusses (Sichtbarkeit, Sperren, Gelöscht in der
 Engine); Auswahl per ID; Properties über Parameter-Objekte je Bereich (Licht, Kamera, Umgebung, Schnittebene, DOF,

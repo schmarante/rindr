@@ -17,7 +17,6 @@ import { BasicView } from './basic-view.js';
 import { setPlainView } from './materials/override-hide.js';
 import { MATERIAL_PRESETS, presetName, loadLibraryPresets } from './material-presets.js';
 import { createHostApi, parseBackground } from './player/host-api.js';
-import { lightBehindText } from './player/backdrop-css.js';
 import { requestField, clearFields } from './materials/sss-field.js';
 import { MATERIAL_MIME } from './material-mime.js';
 import { initMaterialTransfer, materialFromTransfer } from './material-transfer.js';
@@ -30,7 +29,7 @@ import { EdgeSystem } from './materials/edges.js';
 import { GraphApplier } from './graph-apply.js';
 import { uvLengthHistogram, UvMetric } from './uv-metric.js';
 import { isUvMode } from './material-graph.js';
-import { createStudioEnvironment, renderStudioEnvironment, loadHdri, listHdris, VignetteBackground, mirroredHdri, releaseEnvironment } from './environment.js';
+import { createStudioEnvironment, renderStudioEnvironment, VignetteBackground, mirroredHdri, releaseEnvironment } from './environment.js';
 import { backgroundRamp } from './tone-inverse.js';
 import { PathTracingView } from './pathtracer.js';
 import { SceneGraph } from './scene-graph.js';
@@ -44,6 +43,7 @@ import { imageStage, passRank } from './render-progress.js';
 import { createHqStatus } from './ui/hq-status.js';
 import { createStatusLine } from './ui/status-line.js';
 import { createDropArea } from './ui/drop.js';
+import { createEnvironment, CUSTOM_HDRI } from './engine/environment.js';
 import { installKeys } from './ui/keys.js';
 import { Exploder } from './explode.js';
 import { PhysicalCamera } from 'three-gpu-pathtracer/src/objects/PhysicalCamera.js';
@@ -62,7 +62,6 @@ import { SplatOpacity } from './splat/splat-opacity.js';
 import { SplatEnvironment } from './splat/splat-environment.js';
 import { SplatVolume } from './splat/splat-volume.js';
 import { GroundProjection } from './ground.js';
-import { GROUND_SURFACE } from './ground-reflection.js';
 import { BackgroundDome } from './background-dome.js';
 import { CodeBackground, CodePass } from './code-look.js';
 import { ContactShadow } from './contact-shadow.js';
@@ -697,93 +696,6 @@ export async function createPlayer(options = {}) {
         if (inst) return !currentPlan.solids[inst.solid]?.surface;
         return isClosedGeometry(mesh.geometry);
     };
-    // Preview of the environment for the environment panel. Per texture once a linear RGB copy (up to 1024 × 512,
-    // box-filtered from the half float data – point samples looked blocky, cached); per draw bilinear into the canvas
-    // at device pixels, × exposure (intensity × light boost), shifted by the rotation (world azimuth a shows texture
-    // azimuth a + rotation – three.js looks up rotationᵀ · direction), ACES + sRGB like the HDRI editor's canvas →
-    // a few ms, live while dragging the sliders.
-    const envPreviewBase = new WeakMap();
-    function previewBase(tex) {
-        const img = tex?.image;
-        if (!img?.data || !img.width) return null;
-        let base = envPreviewBase.get(tex);
-        if (base) return base;
-        const { data, width, height } = img;
-        const W = Math.min(1024, width), H = Math.max(1, W >> 1);
-        const ch = Math.round(data.length / (width * height));
-        const value = data instanceof Uint16Array ? i => THREE.DataUtils.fromHalfFloat(data[i]) : i => data[i];
-        const rgb = new Float32Array(W * H * 3);
-        const fx = width / W, fy = height / H;
-        for (let y = 0; y < H; y++) {
-            // canvas row 0 = top, texture row 0 = bottom
-            const y0 = Math.floor((H - 1 - y) * fy), y1 = Math.max(y0 + 1, Math.floor((H - y) * fy));
-            for (let x = 0; x < W; x++) {
-                const x0 = Math.floor(x * fx), x1 = Math.max(x0 + 1, Math.floor((x + 1) * fx));
-                let r = 0, g = 0, b = 0, n = 0;
-                for (let sy = y0; sy < y1; sy++) {
-                    for (let sx = x0; sx < x1; sx++) {
-                        const i = (sy * width + sx) * ch;
-                        r += value(i); g += value(i + 1); b += value(i + 2); n++;
-                    }
-                }
-                const o = (y * W + x) * 3;
-                rgb[o] = r / n; rgb[o + 1] = g / n; rgb[o + 2] = b / n;
-            }
-        }
-        base = { W, H, rgb };
-        envPreviewBase.set(tex, base);
-        return base;
-    }
-    // tone mapping (ACES fit + sRGB, 0…255 as float) indexed by √(x / 64): fine steps in the darks – a linear 4096-step
-    // table spanned several 8-bit levels per step there (gradients showed bands)
-    const PREVIEW_LUT_SIZE = 16384;
-    const PREVIEW_LUT = (() => {
-        const lut = new Float32Array(PREVIEW_LUT_SIZE);
-        for (let i = 0; i < PREVIEW_LUT_SIZE; i++) {
-            const q = i / (PREVIEW_LUT_SIZE - 1), x = 64 * q * q;
-            const a = Math.max(0, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-            lut[i] = Math.min(1, a <= 0.0031308 ? 12.92 * a : 1.055 * Math.pow(a, 1 / 2.4) - 0.055) * 255;
-        }
-        return lut;
-    })();
-    // 4 × 4 ordered dither (−0.5…0.5 of an 8-bit step): no visible steps left in soft gradients
-    const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16 - 0.5);
-    const toneMapped = (v, dither) => {
-        const i = Math.min(PREVIEW_LUT_SIZE - 1, (Math.sqrt(Math.max(v, 0) / 64) * (PREVIEW_LUT_SIZE - 1)) | 0);
-        return PREVIEW_LUT[i] + dither;
-    };
-    function drawEnvironmentPreview(canvas, tex, exposure, rotation) {
-        const base = previewBase(tex);
-        if (!base) return;
-        // canvas in device pixels of its CSS size (sharp on HiDPI)
-        const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-        const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(w / 2));
-        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-        const ctx = canvas.getContext('2d'), out = ctx.createImageData(w, h);
-        const { W, H, rgb } = base;
-        const shift = rotation / (2 * Math.PI) * W;
-        const px = [0, 0, 0];
-        for (let y = 0; y < h; y++) {
-            // bilinear: rows clamped, columns wrap around (equirect)
-            const fy = Math.min(Math.max((y + 0.5) / h * H - 0.5, 0), H - 1), y0 = Math.floor(fy), y1 = Math.min(y0 + 1, H - 1), ty = fy - y0;
-            for (let x = 0; x < w; x++) {
-                let fx = ((x + 0.5) / w * W - 0.5 + shift) % W;
-                if (fx < 0) fx += W;
-                const x0 = Math.floor(fx), x1 = (x0 + 1) % W, tx = fx - x0;
-                const a = (y0 * W + x0) * 3, b = (y0 * W + x1) * 3, c = (y1 * W + x0) * 3, d = (y1 * W + x1) * 3;
-                for (let ch = 0; ch < 3; ch++) {
-                    px[ch] = (rgb[a + ch] * (1 - tx) + rgb[b + ch] * tx) * (1 - ty) + (rgb[c + ch] * (1 - tx) + rgb[d + ch] * tx) * ty;
-                }
-                const o = (y * w + x) * 4, dither = DITHER[(y & 3) * 4 + (x & 3)];
-                out.data[o] = toneMapped(px[0] * exposure, dither);   // Uint8ClampedArray rounds + clamps
-                out.data[o + 1] = toneMapped(px[1] * exposure, dither);
-                out.data[o + 2] = toneMapped(px[2] * exposure, dither);
-                out.data[o + 3] = 255;
-            }
-        }
-        ctx.putImageData(out, 0, 0);
-    }
-
     // Special systems that only matter when the scene uses them – cloud and grass materials, voxel volumes: loaded with
     // the first such material or volume (docs/player.md "schlank"). Until then a stand-in answers the same calls with
     // nothing; each keeps its place in the scene (an empty group now, the real system's group hangs in it later – the
@@ -962,181 +874,23 @@ export async function createPlayer(options = {}) {
     }
 
     // HDRI editor (hdri/, docs/hdri-editor.md): own procedural HDRIs, rendered in a worker
-    const CUSTOM_HDRI = 'editor:';
     const hdriService = new HdriRenderService();
-    const environment = {
-        on: true,
-        background: false,
-        ground: false,
-        // ground shadow disc – "size"/"softness" in the panel
-        groundRadius: 3,     // soft edge of the ground shadow: ends at this distance from the centre (× model size)
-        groundSoftness: 0.6, // share of the radius used for the transition (0 = hard edge)
-        groundBounce: 1,     // colour bleeding: light of the model onto the ground (HQ only), 0 = off, 1 = matte ground
-        // ground reflection + bad weather (ground-reflection.js, path tracer only) – on the same disc, also without the shadow
-        reflection: false,
-        reflectionStrength: 0.5,
-        reflectionBlur: 0.2,
-        wet: false,          // bad weather: procedural puddles
-        puddles: 0.4,        // share of the ground covered by puddles
-        puddleSize: 0.5,     // puddle pattern size (× model size)
-        dome: true,          // "flatten ground": HDRI background as a dome with flat floor instead of infinitely far away
-        intensity: 0.5,      // brightness of the HDRI (visible background and base of the light; calibrated with the lights)
-        lightBoost: 1,       // factor on the intensity: light and visible background (like the panel preview)
-        domeShift: 0,        // "HDRI height": HDRI pushed up (share of 90°) – sphere and projected floor
-        groundHeight: 1,     // "floor height": projection point above the ground (× model size) – floor distortion
-        domeRadius: 10,      // "sphere size": radius of the background sphere (× model size) – parallax when zooming
-        modelSize: 1,        // size of the whole scene (all models) – floor, dome, ground shadow scale with it
-        groundY: 0,
-        centerX: 0,          // middle of the scene's footprint (several models side by side)
-        centerZ: 0,
-        texture: studioTexture,
-        mirror: false,       // HDRI mirrored left ↔ right (setMirror – panoramas of renderers that read them the other way round)
-        hdris: listHdris(),  // files in public/hdr
-        hdri: '',            // '' = procedural studio, 'editor:<id>' = own HDRI of the HDRI editor
-        // background when the HDRI is not shown: null = the built-in dark vignette, otherwise { type: 'radial' | 'linear' |
-        // 'solid', colors: [hex, hex], look: { curve, exposure } } – shown as picked with the look of the moment it was
-        // picked, afterwards part of the scene (backdropLook)
-        backdrop: null,
-        custom: new Map(),   // HDRI editor (hdri/): id -> description (hdri-model.js), rendered in a worker
-        /** display name of an own HDRI ('editor:<id>'), otherwise null */
-        customName(name) {
-            return name?.startsWith(CUSTOM_HDRI) ? this.custom.get(name.slice(CUSTOM_HDRI.length))?.name ?? null : null;
-        },
-        /** HDRI editor while editing: show `texture` (the name stays) */
-        useTexture(texture) {
-            const previous = this.texture;
-            this.texture = texture;
-            ground.setEnvironment(texture);
-            this.apply();
-            if (previous !== studioTexture && previous !== texture) releaseEnvironment(previous);   // (shared: other players keep it)
-        },
-        /** draw the current HDRI into `canvas` (environment panel): × intensity × light boost, turned like the light */
-        drawPreview(canvas) {
-            drawEnvironmentPreview(canvas, this.texture, this.intensity * this.lightBoost, scene.environmentRotation.y);
-        },
-        _loadId: 0,
-        /**
-         * Choose an HDRI ('' = studio). Loads in a worker; when switching quickly the last choice wins.
-         * @param {string} name
-         * @param {(p: object) => void} [onProgress]
-         */
-        hdriUrls: {},   // HDRIs loaded from files (asset window): name -> blob URL
-        /** HDRI from a file (asset window, relink): becomes selectable under its name */
-        selectFile(file, onProgress) {
-            this.hdriUrls[file.name] ??= URL.createObjectURL(file);
-            if (!this.hdris.includes(file.name)) this.hdris.push(file.name);
-            return this.select(file.name, onProgress);
-        },
-        pending: null,   // the latest select() until its HDRI is in place (material previews wait for it)
-        select(name, onProgress) {
-            const run = this._select(name, onProgress);
-            this.pending = run.catch(() => false);
-            return run;
-        },
-        // Progress (loading, decoding, rendering an own HDRI) in the status monitor bottom left – not in the panel;
-        // hidden afterwards unless a model is loading (that one owns the display then)
-        async _select(name, onProgress) {
-            const id = ++this._loadId;
-            this.hdri = name;
-            if (!name) upgradeStudio();
-            let texture = studioTexture;
-            const progress = p => {
-                onProgress?.(p);
-                if (id === this._loadId) showProgress(t(p.decoding ? 'status.decodingHdri' : 'status.loadingHdri'), p.total ? p.loaded / p.total : undefined);
-            };
-            try {
-                if (name?.startsWith(CUSTOM_HDRI)) {
-                    // own HDRI: rendered from its description in the worker
-                    const doc = this.custom.get(name.slice(CUSTOM_HDRI.length));
-                    if (!doc) throw new Error(t('hdriEditor.missing'));
-                    showProgress(t('status.renderingHdri'));
-                    texture = await hdriService.texture(doc);
-                    if (this.mirror) { const rendered = texture; texture = mirroredHdri(rendered); releaseEnvironment(rendered); }
-                    if (id === this._loadId) await pathTracing.prepareEnvironment(texture);
-                    if (id !== this._loadId) { releaseEnvironment(texture); return false; }
-                } else if (name) {
-                    // relinked HDRI (asset window): blob URL of the dropped file, otherwise public/hdr
-                    progress({});
-                    texture = await loadHdri(this.hdriUrls[name] || `${ASSET_BASE}hdr/${encodeURIComponent(name)}`, progress);
-                    if (this.mirror) { const loaded = texture; texture = mirroredHdri(loaded); releaseEnvironment(loaded); }
-                    // path tracer's importance-sampling table in a worker first: raster and HQ switch together
-                    if (id === this._loadId) await pathTracing.prepareEnvironment(texture);
-                    if (id !== this._loadId) { releaseEnvironment(texture); return false; }
-                }
-            } finally {
-                if (id === this._loadId && !loading) hideProgress();
-            }
-            // soft transition now that the new HDRI is there (the change is recorded at the selection – loading and
-            // decoding take ~1 s, the transition started then was long over and the HDRI jumped in)
-            smoothChange();
-            const previous = this.texture;
-            this.texture = texture;
-            ground.setEnvironment(texture);
-            this.apply();
-            if (previous !== studioTexture && previous !== texture) releaseEnvironment(previous);   // (shared: other players keep it)
-            return true;
-        },
-        /** mirror the HDRI left ↔ right (not the procedural studio – it follows the camera); the choice stays for later HDRIs */
-        async setMirror(on) {
-            this.mirror = !!on;
-            const texture = this.texture;
-            if (!this.hdri || texture === studioTexture || !texture?.image?.data || !!texture.userData.mirrored === this.mirror) return;
-            const id = ++this._loadId;   // a selection meanwhile wins
-            const copy = mirroredHdri(texture);
-            await pathTracing.prepareEnvironment(copy);
-            if (id !== this._loadId || this.texture !== texture) { copy.dispose(); return; }
-            smoothChange();
-            this.texture = copy;
-            ground.setEnvironment(copy);
-            this.apply();
-            releaseEnvironment(texture);   // (a shared HDRI: other players keep it)
-        },
-        // Transfer state to scene + path tracer. params: only intensity/rotation changed (fast)
-        matte: null,         // image export: plain background colour instead of HDRI/vignette (light unchanged)
-        apply({ geometry = false, params = false } = {}) {
-            usePlayer(player);   // ground, dome and shadow catcher write the page's uniforms: this player's values
-            wake('environment');
-            this.onChange?.();   // preview in the environment panel (texture, intensity, light boost, rotation)
-            scene.environment = this.on ? this.texture : null;
-            clouds.setEnvironment(this.on ? this.texture : studioTexture, this.on ? this.intensity * this.lightBoost : 0.8, this.on ? scene.environmentRotation.y : 0);
-            const showHdri = this.on && this.background && !this.matte;
-            scene.background = this.matte || (showHdri ? this.texture : vignette.texture);
-            // light and visible HDRI = intensity × boost (user: the background should look like the panel preview)
-            scene.environmentIntensity = this.intensity * this.lightBoost;
-            scene.backgroundIntensity = showHdri ? this.intensity * this.lightBoost : 1;
-            if (showHdri) scene.backgroundRotation.copy(scene.environmentRotation);
-            else if (!this.matte) vignette.update(camera, scene, backdropLook());
-            // the status text (start, drop hint …) dark on a light picked background
-            statusLine.setDarkText(!showHdri && lightBehindText(this.backdrop));
-            pathTracing.backgroundFollowsCamera = !showHdri && !this.matte;
-            contactShadow.markDirty();
-            splatOpacity.markDirty();   // ground shadow of the splats (height, on/off)
-            const groundWas = ground.enabled;
-            ground.enabled = this.on && (this.ground || this.reflection || this.wet);
-            ground.shadow = this.ground;
-            ground.bounce = this.groundBounce;
-            GROUND_SURFACE.params.value.set(this.reflection ? this.reflectionStrength : 0, this.reflectionBlur, this.wet ? 1 : 0, this.puddles);
-            GROUND_SURFACE.params2.value.set(Math.max(this.puddleSize * this.modelSize, 1e-6), this.centerX, this.centerZ, showHdri ? 1 : 0);
-            // ground disc: ring spacing relative to the model size (pure tessellation, no projection any more)
-            const fadeEnd = this.groundRadius * this.modelSize;
-            GROUND_SURFACE.params3.value.set(fadeEnd * (1 - this.groundSoftness), fadeEnd, 0, 0);   // reflection/puddles edge
-            ground.place(this.groundY, this.modelSize, fadeEnd * (1 - this.groundSoftness), fadeEnd, this.centerX, this.centerZ);
-            // one surface (flat floor → rounded edge → sphere) seen from the projection point above the ground centre
-            const floorHeight = this.groundHeight * this.modelSize;
-            dome.set(scene, {
-                // no model yet: the plain panorama (the dome is sized by the models)
-                enabled: showHdri && this.dome && !this.matte && sceneHasModels(), texture: this.texture, center: new THREE.Vector3(this.centerX, this.groundY + floorHeight, this.centerZ),
-                radius: this.domeRadius * this.modelSize, floor: floorHeight,
-                shift: this.domeShift,   // edge between floor and sphere: fixed rounding (background-dome.js default)
-            });
-            dome.update(camera);
-            ground.update(scene);
-            if (params) pathTracing.updateEnvironmentParams(); else pathTracing.updateEnvironment();
-            pathTracing.updateMaterials();
-            // ground pattern rotates with the HDRI -> update the ground disc's placement in the path tracer
-            if (geometry || groundWas !== ground.enabled || (params && ground.enabled)) pathTracing.updateTransforms();
-        },
-    };
+    // the environment (engine/environment.js): HDRI, background, ground disc – applied to the scene and the path tracer
+    const environment = createEnvironment({
+        scene, camera, ground, dome, vignette, contactShadow, splatOpacity, pathTracing, hdriService, assetBase: ASSET_BASE,
+        studio: () => studioTexture,
+        clouds: () => clouds,
+        isLoading: () => !!loading,
+        upgradeStudio: () => upgradeStudio(),
+        smoothChange: () => smoothChange(),
+        showProgress: (text, fraction) => showProgress(text, fraction),
+        hideProgress: () => hideProgress(),
+        usePlayer: () => usePlayer(player),
+        wake: why => wake(why),
+        sceneHasModels: () => sceneHasModels(),
+        backdropLook: () => backdropLook(),
+        onBackdrop: dark => statusLine.setDarkText(dark),
+    });
     // The picked background (environment.backdrop): its colours look exactly as picked with the tone curve and exposure of
     // the moment they were picked (backdrop.look – tone-inverse.js turns them into scene values along the gradient); after
     // that they are part of the scene like the model: another curve or exposure changes the background too (user, Nov. 2026:
@@ -4627,6 +4381,16 @@ export async function createPlayer(options = {}) {
     let viewMode = ['default', 'hq'].includes(options.mode) ? options.mode : (pathTracing.enabled ? 'hq' : 'default');
     // bottom toolbar (view-mode.js): with any of its tools – each tool only with its feature, the mode picker with 'view-modes'
     const viewModeBar = uiModules.toolbarModule && new uiModules.toolbarModule.ViewModeBar(dom.getElementById('view-mode'), mode => setViewMode(mode));
+    // engine → UI: what the engine reports to the UI – here direct calls into the panels; a remote engine would send the
+    // same messages (docs/render-split.md)
+    const toUi = {
+        /** the view mode shown (toolbar; HQ greyed out without WebGPU) */
+        mode: m => viewModeBar?.set(m, { unavailable: pathTracing.supported ? [] : ['hq'] }),
+        /** settings changed from elsewhere (scene loaded, HQ on/off, import): the settings window reads them again */
+        settings: () => setup?.refresh(),
+        /** the camera of a frame (view cube) */
+        view: cam => viewCube?.update(cam),
+    };
     if (viewModeBar && !has('view-modes')) viewModeBar?.setHidden({ modes: true });
     // a tool the player does not have: a setter that does nothing, with a detached button (its icon/visibility calls go nowhere)
     const addTool = (on, opts) => (viewModeBar && on ? viewModeBar.addTool(opts) : Object.assign(() => {}, { button: document.createElement('button') }));
@@ -5364,8 +5128,8 @@ export async function createPlayer(options = {}) {
         pathTracing.setEnabled(mode === 'hq');
         if (mode === 'hq') checkPathTracingScene();
         updatePathTracingScene();
-        viewModeBar?.set(mode, { unavailable: pathTracing.supported ? [] : ['hq'] });
-        setup?.refresh();   // "Active" checkbox in the path tracing folder
+        toUi.mode(mode);
+        toUi.settings();   // "Active" checkbox in the path tracing folder
         loadRender.force = true;
         // first Basic/Default with these batches: compiles their shader variants → "taking over scene" first
         const variant = `${mode}:${batcher.generation}`;
@@ -5507,7 +5271,7 @@ export async function createPlayer(options = {}) {
             if (toneMappingBeforeSplats !== null && tone.toneMapping === splatToneSet) tone.toneMapping = toneMappingBeforeSplats;
             toneMappingBeforeSplats = splatToneSet = null;
             applySplatUi();
-            viewModeBar?.set(viewMode, { unavailable: pathTracing.supported ? [] : ['hq'] });   // HQ possible again
+            toUi.mode(viewMode);   // HQ possible again
         }
         if (!rootGroup) return;
         invalidatePathTracing();
@@ -6643,7 +6407,7 @@ export async function createPlayer(options = {}) {
                 const doc = environment.custom.get(hdriEditor.now.docId);
                 if (doc) hdriEditor.now.setDoc(doc); else hdriEditor.now.close();
             }
-            setup?.refresh();
+            toUi.settings();
             pathTracing.updateTransforms();
             pathTracing.updateLights();
             pathTracing.updateCamera();
@@ -7063,7 +6827,7 @@ export async function createPlayer(options = {}) {
     function applyImportedRender(render) {
         if (render.glassShadow) pathTracing.setGlassShadow({ mode: render.glassShadow });
         if (render.refractionBounces > pathTracing.refractionBounces) pathTracing.setRefractionBounces(render.refractionBounces);
-        setup?.refresh();
+        toUi.settings();
     }
 
     // models in the scene (main, added, splat scene)?
@@ -7497,7 +7261,7 @@ export async function createPlayer(options = {}) {
         updateOrthoView();
         controls.update();
         applyCameraRoll();
-        viewCube?.update(camera);
+        toUi.view(camera);
         syncViewDependents();
         // distributed rendering: a render client draws nothing (its page is the status) – except while a model loads (the
         // import streams through the render loop); the master shows the assembled image with the labelled buckets
