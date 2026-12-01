@@ -1,0 +1,99 @@
+# Aufteilung Oberfläche / Rendering / Bucket-Rendering (Plan, Branch `render-split`)
+
+Ziel: RINDR läuft in drei Teilen, die im selben Browser oder auf verschiedenen Rechnern laufen können.
+
+| Teil | Inhalt |
+|---|---|
+| **Oberfläche** | alle Panels, Menüs, Dialoge, Leiste, Scene Graph, Eigenschaften, Material-Panel, Node-/HDRI-/IES-Editor, Setup, Status/Fortschritt, Drop-Fläche, Tasten, View-Cube (CSS) |
+| **Rendering (Engine)** | Szene, Import, alle Darstellungsarten (Basic, Standard, UV, Draht, HQ) samt Übergabe Raster → HQ, Kamera, Picking, Gizmo, Hervorhebung/Outline, Explosion, Schnittebene, Rückgängig, Szenen-Zustand, Vorschaubilder (Material-Kugeln, Umgebung, Node-Vorschau), Bild-Export |
+| **Bucket-Rendering** | `src/scripts/distributed/` – Master verteilt Buckets, Clients rendern Regionen (`pathTracing.renderRegion`) |
+
+Betriebsarten (alle aus demselben Code):
+
+1. **Alles lokal** – wie heute.
+2. **Lokale Vorschau + entfernte Buckets** – Oberfläche und Engine lokal, Endbilder (EXR/PSD/PNG) über Render-Clients.
+3. **Lokale Oberfläche + entferntes 3D-Fenster** – die Engine läuft auf dem Render-Rechner (alle Darstellungsarten),
+   das 3D-Fenster kommt als Video, die Oberfläche bleibt lokal und scharf; keine GPU auf dem Gerät nötig.
+
+Grundsatz: Die Oberfläche spricht **immer** über eine Engine-Schnittstelle (Befehle hin, Zustand/Ereignisse zurück).
+Lokal sind das direkte Aufrufe (kein Serialisieren, kein Tempoverlust), entfernt dieselben Aufrufe über einen Kanal –
+keine zweite Version der Oberfläche.
+
+## Ist-Stand (Analyse)
+
+- `viewer.js` `createPlayer` (≈ 9000 Zeilen, ≈ 400 innere Funktionen) ist eine Closure ohne Schicht zwischen
+  Oberfläche und Engine. Abschnitte: Engine (Szene, Renderer, Batcher, Schatten, Pathtracer, Umgebung, Materialien,
+  Import, `setViewMode`, Render-Loop), Oberfläche (Status/Fortschritt, HQ-Status `#pt-status*`, Drop-Overlay, Setup,
+  Werkzeugleiste, Dialoge), gemischt (Properties-Kontext, Szenen-Graph, Picking + Quad-Menü, Tasten, Distributed).
+- **Hauptblocker** (in dieser Reihenfolge):
+  1. Auswahl und Scene-Graph-Einträge halten lebende `THREE.Object3D` (`entry.object`); fast jedes Oberflächen-Modul
+     nimmt oder liefert solche Objekte.
+  2. `SceneGraph` ist keine reine Ansicht: schaltet `object.visible`, läuft über `parent/children`, hält Sperren,
+     Gelöscht/Versteckt-Zustand (den scene-state.js und host-api lesen).
+  3. `PropertiesPanel` verändert Lichter, Kamera, Umgebung, Schnittebene, DOF, Objektiv-Effekte direkt am Objekt.
+  4. GPU-Arbeit in Oberflächen-Modulen: `MaterialThumbs` (Kugel mit dem echten Renderer + Readback),
+     Bibliotheks-Vorschau (`graphApplier.applyNow`), Node-Vorschau (`previewNode`), HDRI-Editor erzeugt `DataTexture`,
+     Umgebungs-Vorschau liest `texture.image.data`.
+  5. `history.js`: Schritte sind Closures – Rückgängig bleibt in der Engine, die Oberfläche bekommt nur Labels.
+  6. Render-Loop ruft Oberfläche (`viewCube.update(camera)`, HQ-Status) direkt.
+- **Vorhandene Ansätze für das Protokoll:** `player/host-api.js` (Teile per Pfad aus `part-paths.js`, Methoden +
+  Ereignisse), `player/frame.js`/`frame-proxy.js` (funktionierendes RPC über postMessage: Aufruf/Antwort/Ereignis,
+  Whitelist, Blobs), `scene-state.js` (`captureState`/`applyState` = kompletter Zustand als JSON), Setup-Bindungen
+  (`get`/`set` auf `pathTracing.*` – fast 1:1 `getOption`/`setOption`), die API-Objekte `lightApi`, `cameraViewApi`,
+  `morphApi`, `skeletonApi`, `hdriApi`, `uvMapping`, `volumes`, `partQuality` (schon befehlsförmig, nur mit Objekten
+  statt IDs), `distributed/protocol.js` (Transporte: BroadcastChannel, WebRTC-Datenkanal mit Binärteilen, Hub).
+- **Bucket-Client** ist heute die ganze App mit `?render-client`; `loadScene` → `openSceneFile`, `renderRegion` →
+  `ensurePathTracer` → `setViewMode('hq')`. Szenen-Wiederherstellung und HQ-Aufbau müssen aus `viewer.js` heraus,
+  damit eine Engine ohne Oberfläche Buckets rendern kann.
+
+## Stufen
+
+Jede Stufe auf dem Branch in kleinen Schritten, Verhalten unverändert, geprüft mit `tools/player-check` (run.js,
+multi.js, api.js …) und Bildvergleichen vorher/nachher.
+
+**Stufe 0 – Engine-Kern herauslösen (ohne Verhaltensänderung).** `viewer.js` in Engine (`engine/…`) und
+Oberflächen-Verdrahtung (`ui/…`) aufteilen; ein Engine-Objekt mit expliziter Schnittstelle; Inline-Oberfläche
+(Status/Fortschritt, HQ-Status, Drop-Overlay, Distributed-Status, Tastenbelegung → Befehle) in eigene Module.
+
+**Stufe 1 – IDs statt Objekte.** Einträge, Lichter, Kameras über stabile IDs (Pfade/Schlüssel wie `part-paths.js`
+und scene-state); Scene Graph als reine Ansicht eines Baum-Schnappschusses (Sichtbarkeit, Sperren, Gelöscht in der
+Engine); Auswahl per ID; Properties über Parameter-Objekte je Bereich (Licht, Kamera, Umgebung, Schnittebene, DOF,
+Objektiv, Explosion, Transform).
+
+**Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
+rendert die Engine und liefert Bilder; HDRI-Editor schickt Pixel statt Texturen.
+
+**Stufe 3 – Zustand und Ereignisse.** Rückgängig/Wiederholen (Labels, möglich?), Status/Fortschritt, HQ-Phasen,
+Kamera-Drehung für den View-Cube als Ereignisse; Render-Loop ruft keine Oberfläche mehr.
+
+**Stufe 4 – Entferntes 3D-Fenster (Betriebsart 3).** Engine-Seite ohne Oberfläche (`?engine`), Oberflächen-Seite
+verbindet sich (Kopplung wie beim verteilten Rendern); Befehle/Zustand über den Datenkanal, 3D-Fenster als Video
+(WebCodecs H.264 über Datenkanal, Größe folgt dem 3D-Bereich der Oberfläche, Eingaben zurück – Erfahrungen aus
+`tests/render-server/remote`); Dateien hochladen, Exporte zurück.
+
+**Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
+Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).
+
+**Stufe 6 – Render-Rechner als Programm.** Paket wie der Test (Chrome/Edge im Hintergrund + Starter), später native
+Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
+
+## Messwerte und Grenzen aus den Tests (`tests/render-server`)
+
+- Eingabe → Bild im LAN-Test ≈ 80 ms (WebCodecs H.264, Software-Decoder); WebRTC-Videospur 117–175 ms
+  (Abspielpuffer); Hardware-H.264-Decoder hält ≈ 4 Bilder (65 ms) zurück.
+- Chromes Hardware-Encoder (WebCodecs) nimmt höchstens 1920 × 1080 (hochkant 1080 × 1920); Bitrate beim Drehen
+  ≈ 10 Mbit/s, im Stand ≈ 0.
+- Eigene Permissions-Policy verbietet `display-capture` – in Betriebsart 3 nimmt die Engine ihre Leinwand direkt auf
+  (kein Tab-Capture nötig, da die Oberfläche lokal ist).
+
+## Prüfweg
+
+- A/B mit `tools/player-check` (README dort): Build A = Stand vor dem Schritt, B = danach, je ein eigener Server
+  (`server.js`, Ports 8401/8402, Modell-Links in `tests/render-split/models`), `run.js` (19 Szenarien), `compare.js A1 B
+  --ref A2`. Dazu Lint: `eslint --no-eslintrc -c tools/player-check/eslintrc.json` (no-undef über alle Skripte – fängt
+  beim Verschieben fehlende Variablen) und ein unabhängiges Review je Schritt (altes gegen neues Verhalten).
+- Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
+  (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines
+  Rauschmuster, kein Versatz. Eine Abweichung zählt erst, wenn sie in keinem von mehreren A-Läufen vorkommt.
+- `npm i` im Ordner `tools/player-check` braucht dort ein eigenes `package.json` – sonst installiert npm ins Projekt
+  (ändert `package.json`/`package-lock.json`).

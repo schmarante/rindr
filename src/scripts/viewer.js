@@ -40,6 +40,11 @@ import { History } from './history.js';
 import { DepthOfField } from './dof.js';
 import { LensEffects } from './lens-effects.js';
 import { t, getLocale, getLanguage, setLanguage } from './i18n.js';
+import { imageStage, passRank } from './render-progress.js';
+import { createHqStatus } from './ui/hq-status.js';
+import { createStatusLine } from './ui/status-line.js';
+import { createDropArea } from './ui/drop.js';
+import { installKeys } from './ui/keys.js';
 import { Exploder } from './explode.js';
 import { PhysicalCamera } from 'three-gpu-pathtracer/src/objects/PhysicalCamera.js';
 import { captureState, applyState, matchesModel, sceneModels, SCENE_FORMAT } from './scene-state.js';
@@ -211,35 +216,14 @@ export async function createPlayer(options = {}) {
     // OIDN weights (Apache 2.0, from RenderKit/oidn-weights)
     const DENOISE_WEIGHTS_URL = `${ASSET_BASE}oidn/rt_hdr_alb_nrm.tza`;
 
-    const loadingEl = dom.getElementById('loading');
-    function showStatus(text) {
-        loadingEl.textContent = text;
-        loadingEl.style.opacity = '1';
-        loadingEl.inert = false;
-    }
-    // Empty scene: headline "drop a file into the window" + the supported formats below it
-    // empty scene: drop hint, the formats (narrow – the long list ran across the window) and "open file" below
-    const ICON_OPEN_FILE = icon('open', 'size-4');
+    // status text in the middle and progress display at the bottom (ui/status-line.js – a view; wrapped here)
+    const statusLine = createStatusLine(dom, { onOpenFile: () => modelFileInput.click() });
+    const showStatus = text => statusLine.show(text);
+    const hideStatus = () => statusLine.hide();
+    // empty scene: drop hint + "open file" – a player without 'open': no invitation to drop files
     function showDropHint() {
-        if (!has('open')) { hideStatus(); return; }   // a player without 'open': no invitation to drop files
-        const title = document.createElement('div');
-        title.textContent = t('status.dropHint');
-        const formats = document.createElement('div');
-        formats.className = 'mx-auto mt-1 max-w-md text-sm text-white/60';
-        // a format never breaks inside (e.g. ".usd/.usdz"), only between the entries
-        t('status.dropFormats').split(' · ').forEach((f, i) => {
-            if (i) formats.append(' · ');
-            formats.append(Object.assign(document.createElement('span'), { className: 'whitespace-nowrap', textContent: f }));
-        });
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 'pointer-events-auto mt-4 inline-flex items-center gap-1.5 rounded bg-white/10 px-3 py-1.5 text-sm text-white/90 transition-colors hover:bg-white/20';
-        open.innerHTML = ICON_OPEN_FILE;
-        open.append(t('status.openFile'));
-        open.onclick = () => modelFileInput.click();
-        loadingEl.replaceChildren(title, formats, open);
-        loadingEl.style.opacity = '1';
-        loadingEl.inert = false;
+        if (!has('open')) { hideStatus(); return; }
+        statusLine.dropHint();
     }
     // the preloader of the page (index.astro): complete the sweep from where its animation stands, fade out, remove
     let preloaderFrames = 0, preloaderStart = null, preloaderGone = false;
@@ -256,12 +240,6 @@ export async function createPlayer(options = {}) {
         setTimeout(() => { el.style.opacity = '0'; }, 300);
         setTimeout(() => el.remove(), 900);
     }
-    // hidden = inert as well: only faded out, the drop hint's "open file" button stayed clickable in the middle of the
-    // window – a drag to orbit (while a model loads and after) opened the file dialog instead
-    function hideStatus() {
-        loadingEl.style.opacity = '0';
-        loadingEl.inert = true;
-    }
     // errors as a notice card at the top (like the other notices) instead of the status line; the empty scene gets its
     // drop hint back once the failed model is cleared away
     function showError(err, { name = '', title = '' } = {}) {
@@ -274,12 +252,7 @@ export async function createPlayer(options = {}) {
         setTimeout(() => { if (!rootGroup && !missingModels.length) showDropHint(); });
     }
     // short message, disappears by itself (unless it has been replaced in the meantime)
-    let flashTimer = 0;
-    function flashStatus(text, ms = 1500) {
-        showStatus(text);
-        clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => { if (loadingEl.textContent === text) hideStatus(); }, ms);
-    }
+    const flashStatus = (text, ms) => statusLine.flash(text, ms);
 
     // Undo/redo (Ctrl+Z / Ctrl+Y), at most 50 steps
     const history = new History({ limit: 50 });
@@ -289,33 +262,20 @@ export async function createPlayer(options = {}) {
         wake('change');   // (a change made without input in the player – the host page's methods, keys – redraws a frozen one)
         emit('change', { ...e.detail });
     });
-    // Loading progress (bottom): phase + bar; fraction undefined = indeterminate
-    const progressEl = dom.getElementById('progress');
-    const progressLabel = progressEl.querySelector('[data-label]');
-    const progressBar = progressEl.querySelector('[data-bar]');
+    // Loading progress (bottom): phase + bar; fraction undefined = indeterminate – shown, and reported to the host page
     function showProgress(text, fraction) {
         wake('progress');   // something is going on: a frozen player draws until it is done
         optimizeWait = null;   // another task takes over the display
-        progressEl.hidden = false;
-        progressLabel.textContent = text;
-        const known = Number.isFinite(fraction);
-        progressBar.style.width = known ? `${Math.round(Math.min(Math.max(fraction, 0), 1) * 100)}%` : '100%';
-        progressBar.classList.toggle('animate-pulse', !known);
-        progressBar.classList.toggle('opacity-50', !known);
-        emit('progress', { active: true, text, fraction: known ? Math.min(Math.max(fraction, 0), 1) : null });
+        emit('progress', { active: true, text, fraction: statusLine.showProgress(text, fraction) });
     }
     function hideProgress() {
         optimizeWait = null;
-        clearTimeout(progressFlash);
-        if (!progressEl.hidden) emit('progress', { active: false, text: null, fraction: null });
-        progressEl.hidden = true;
+        statusLine.hideProgress(() => emit('progress', { active: false, text: null, fraction: null }));
     }
     // a finished task's result in the progress display (full bar) for a moment – unless another task takes it over
-    let progressFlash = null;
     function flashProgress(text, ms = 3000) {
         showProgress(text, 1);
-        clearTimeout(progressFlash);
-        progressFlash = setTimeout(() => { if (progressLabel.textContent === text) progressEl.hidden = true; }, ms);
+        statusLine.hideProgressLater(text, ms);
     }
     // After loading: the raster view still groups the meshes (render-batcher.js, after the fade-in + 500 ms, then
     // compiles shaders) – "Optimizing display…" stays in the progress display until that is done (render loop)
@@ -364,7 +324,7 @@ export async function createPlayer(options = {}) {
     const uiLoading = Promise.all([
         has('properties') ? import('./properties.js') : null,
         has('materials') ? Promise.all([import('./material-panel.js'), import('./material-thumbs.js')]) : null,
-        has('setup') ? Promise.all([import('./setup-menu.js'), import('./about.js'), import('./ki-gemini.js'), import('./float-window.js')]).then(m => Object.assign({}, ...m)) : null,
+        has('setup') ? Promise.all([import('./setup-menu.js'), import('./about.js'), import('./ki-gemini.js'), import('./float-window.js'), import('./ui/setup-gui.js')]).then(m => Object.assign({}, ...m)) : null,
         toolbarWanted ? import('./view-mode.js') : null,
         has('view-cube') ? import('./view-cube.js') : null,
         has('transform') ? Promise.all([import('./transform.js'), import('./quad-menu.js')]).then(m => Object.assign({}, ...m)) : null,
@@ -988,17 +948,17 @@ export async function createPlayer(options = {}) {
     let hairProgress = false;
     function hairProgressHook(fraction) {
         const label = t('status.growingHair');
-        if (fraction !== null && (!progressEl.hidden && progressLabel.textContent !== label)) return;
+        if (fraction !== null && (statusLine.progressVisible() && statusLine.progressLabel() !== label)) return;
         if (fraction !== null) { hairProgress = true; showProgress(label, fraction); }
-        else if (hairProgress) { hairProgress = false; if (progressLabel.textContent === label) hideProgress(); }
+        else if (hairProgress) { hairProgress = false; if (statusLine.progressLabel() === label) hideProgress(); }
     }
     // growing blades (worker): progress bottom left – unless a load or another task already shows its own
     let grassProgress = false;
     function grassProgressHook(fraction) {
         const label = t('status.growingGrass');
-        if (fraction !== null && (!progressEl.hidden && progressLabel.textContent !== label)) return;
+        if (fraction !== null && (statusLine.progressVisible() && statusLine.progressLabel() !== label)) return;
         if (fraction !== null) { grassProgress = true; showProgress(label, fraction); }
-        else if (grassProgress) { grassProgress = false; if (progressLabel.textContent === label) hideProgress(); }
+        else if (grassProgress) { grassProgress = false; if (statusLine.progressLabel() === label) hideProgress(); }
     }
 
     // HDRI editor (hdri/, docs/hdri-editor.md): own procedural HDRIs, rendered in a worker
@@ -1147,7 +1107,7 @@ export async function createPlayer(options = {}) {
             if (showHdri) scene.backgroundRotation.copy(scene.environmentRotation);
             else if (!this.matte) vignette.update(camera, scene, backdropLook());
             // the status text (start, drop hint …) dark on a light picked background
-            loadingEl.style.color = !showHdri && lightBehindText(this.backdrop) ? '#262626' : '';
+            statusLine.setDarkText(!showHdri && lightBehindText(this.backdrop));
             pathTracing.backgroundFollowsCamera = !showHdri && !this.matte;
             contactShadow.markDirty();
             splatOpacity.markDirty();   // ground shadow of the splats (height, on/off)
@@ -1623,80 +1583,63 @@ export async function createPlayer(options = {}) {
         dof.apply();
         properties?.refreshFocus();
     });
-    // view keys (view cube directions)
-    const VIEW_KEYS = { t: [0, 1, 0], f: [0, 0, 1], b: [0, 0, -1], d: [0, -1, 0], l: [-1, 0, 0], r: [1, 0, 0] };
-    // text fields keep their own Ctrl+Z (sliders, colour pickers, checkboxes do not)
-    const isTextField = el => !!el.closest?.('textarea, select, input:not([type=range]):not([type=color]):not([type=checkbox]):not([type=button])');
-    window.addEventListener('keydown', e => {
-        if (!ownsEvent(e)) return;
-        const key = e.key.toLowerCase();
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
-            if (!editing || isTextField(eventTarget(e))) return;   // without an editing feature nothing to undo
-            e.preventDefault();
-            undoRedo(key === 'y' || e.shiftKey);
-            return;
-        }
-        if (eventTarget(e).closest?.('input, textarea, select')) return;
-        // Ctrl+A (Cmd+A): select all visible parts (in text fields it stays select-all text)
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && key === 'a') {
-            if (!selecting) return;
-            e.preventDefault();
-            if (rootGroup) sceneGraph.selectAllParts();
-            return;
-        }
-        // 1: the analysis views (grey/UV/wire – already in one: the next), 2: standard, 3: High Quality
-        if (!e.ctrlKey && !e.metaKey && !e.altKey && ['1', '2', '3'].includes(e.key) && !splatMesh) {
-            if (e.key === '1') setViewMode(ANALYSIS_KEYS[(ANALYSIS_KEYS.indexOf(viewMode) + 1) % ANALYSIS_KEYS.length]);
-            else setViewMode(e.key === '2' ? 'default' : 'hq');
-        }
-        if (key === 'u' && !e.ctrlKey && !e.metaKey && !e.altKey && panels) toggleUi();
-        // C: the next saved camera view (file cameras included) – like clicking it in the Scene Graph; P: back to the
-        // perspective of 45°, the whole model framed from the current direction (user: after T the camera stayed far away
-        // – only the angle changed; now like a double click on the model) – the angle blends, a file camera's clip start ends
-        if (key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && cameraViews.length && has('views')) {
+    // keyboard shortcuts (ui/keys.js maps keys to these commands; each checks here whether it applies)
+    const keyCommands = {
+        undo: () => undoRedo(false),
+        redo: () => undoRedo(true),
+        selectAll: () => { if (rootGroup) sceneGraph.selectAllParts(); },
+        viewModeKey: k => {
+            if (splatMesh) return;
+            if (k === '1') setViewMode(ANALYSIS_KEYS[(ANALYSIS_KEYS.indexOf(viewMode) + 1) % ANALYSIS_KEYS.length]);
+            else setViewMode(k === '2' ? 'default' : 'hq');
+        },
+        toggleUi: () => toggleUi(),
+        // the next saved camera view (file cameras included) – like clicking it in the Scene Graph
+        nextView: () => {
+            if (!cameraViews.length || !has('views')) return;
             const at = selection?.kind === 'view' ? cameraViews.indexOf(selection.view) : -1;
             sceneGraph.select(viewEntry(cameraViews[(at + 1) % cameraViews.length]));
-        }
-        if (key === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        },
+        // back to the perspective of 45°, the whole model framed from the current direction (user: after T the camera stayed
+        // far away – only the angle changed; now like a double click on the model) – the angle blends, a file camera's clip
+        // start ends
+        perspective: () => {
             const fit = rootGroup && frameFit(extraModels.length ? slicer.group : rootGroup, DEFAULT_VIEW_ANGLE);
             flyToView({ position: (fit ? fit.position : camera.position).toArray(), target: (fit ? fit.target : controls.target).toArray(), fov: DEFAULT_VIEW_ANGLE, roll: 0 });
             if (fit && flight) flight.fit = fit;   // clipping planes for the framed model once there (the far plane of the
                                                    // far-away top view stayed otherwise – poor depth precision)
-        }
-        // a selected joint (skeleton view): its gizmo (W/E/S: feature 'transform')
-        if (has('transform')) {
-            if ((e.key === 'w' || e.key === 'W') && skeletonView.selected >= 0) skeletonView.setMode('translate');
-            else if (e.key === 'w' || e.key === 'W') { transformer?.setMode('translate'); properties?.show(selection); }
-            if ((e.key === 'e' || e.key === 'E') && skeletonView.selected >= 0) skeletonView.setMode('rotate');
-            else if (e.key === 'e' || e.key === 'E') { transformer?.setMode('rotate'); properties?.show(selection); }
-            // S: scale (was R – R is the right view now, user's choice)
-            if (key === 's' && !e.ctrlKey && !e.metaKey && !e.altKey) { transformer?.setMode('scale'); properties?.show(selection); }
-        }
-        // views like the view cube: T top, F front, B back, D bottom (down), L left, R right
-        const view = !e.ctrlKey && !e.metaKey && !e.altKey && VIEW_KEYS[key];
-        if (view) flyToDirection(new THREE.Vector3(...view));
-        if (key === 'x' && !e.ctrlKey && !e.metaKey && !e.altKey && !splatMesh && has('explode')) toggleExplode();
-        if (e.key === 'Escape') {
+        },
+        // gizmo mode (feature 'transform'); a selected joint (skeleton view) gets its own for move/rotate
+        gizmo: mode => {
+            if (!has('transform')) return;
+            if (mode !== 'scale' && skeletonView.selected >= 0) skeletonView.setMode(mode);
+            else { transformer?.setMode(mode); properties?.show(selection); }
+        },
+        flyTo: dir => flyToDirection(new THREE.Vector3(...dir)),
+        explode: () => { if (!splatMesh && has('explode')) toggleExplode(); },
+        escape: () => {
             if (skeletonView.selected >= 0) selectBone(-1);
             if (lightPick) endLightPick();
             else if (focusPick) endFocusPick();
             else if (nodeEditor.now?.isOpen) nodeEditor.now.close(); else sceneGraph.select(null);
-        }
-        // A: frame the camera on the selection (was F – F is the front view now), H: hide the selection
-        if (key === 'a' && !e.ctrlKey && !e.metaKey && !e.altKey && isModelEntry(selection)) frameObject(selection.object);
-        // Z: centre the camera on the whole (visible) model and zoom in
-        if (key === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey && rootGroup) frameObject(extraModels.length ? slicer.group : rootGroup);
-        if (key === 'h' && isModelEntry(selection) && has('transform')) hideSelection();
-        // Space: play/pause the animation
-        if (e.key === ' ' && clipAnims().length && !e.ctrlKey && !e.metaKey && has('animation')) { e.preventDefault(); setAnimPlaying(!animPlaying); }
-        // Del: delete the selection (parts, models, saved camera views) – with an editing feature
-        if (!editing) return;
-        if ((e.key === 'Delete' || e.key === 'Del') && selection?.kind === 'light') lightApi.remove(selection.object);
-        else if ((e.key === 'Delete' || e.key === 'Del') && selection?.kind === 'view') cameraViewApi.remove(selection.view);
-        else if ((e.key === 'Delete' || e.key === 'Del') && selection?.kind === 'views') cameraViewApi.removeMany(selection.entries.map(v => v.view));
-        else if ((e.key === 'Delete' || e.key === 'Del') && isModelEntry(selection)) deleteSelection();
-        else if ((e.key === 'Delete' || e.key === 'Del') && selection?.kind === 'missing') removeMissingModel(selection);
-    });
+        },
+        frameSelection: () => { if (isModelEntry(selection)) frameObject(selection.object); },
+        frameAll: () => { if (rootGroup) frameObject(extraModels.length ? slicer.group : rootGroup); },
+        hideSelection: () => { if (isModelEntry(selection) && has('transform')) hideSelection(); },
+        playPause: () => {
+            if (!clipAnims().length || !has('animation')) return false;
+            setAnimPlaying(!animPlaying);
+            return true;
+        },
+        delete: () => {
+            if (selection?.kind === 'light') lightApi.remove(selection.object);
+            else if (selection?.kind === 'view') cameraViewApi.remove(selection.view);
+            else if (selection?.kind === 'views') cameraViewApi.removeMany(selection.entries.map(v => v.view));
+            else if (isModelEntry(selection)) deleteSelection();
+            else if (selection?.kind === 'missing') removeMissingModel(selection);
+        },
+    };
+    installKeys({ owns: ownsEvent, targetOf: eventTarget, editing, selecting, panels, run: (name, arg) => keyCommands[name](arg) });
 
     // --- Scenes with several models + asset tracking (scene-state.js, assets.js) ---
     // All loaded models in one list (main model first); sceneIndex = position in the opened scene file
@@ -4753,7 +4696,7 @@ export async function createPlayer(options = {}) {
             // the settings' samples from the next restart on – the image shown keeps the render's (no accumulating on)
             if (pathTracing.maxSamples !== before) pathTracing.setMaxSamplesLater(before);
             renderJob = null;
-            ptStatus.last = '';
+            hqStatus.invalidate();
             if (done && transparent) {
                 if (keep) {
                     await nextFrame(); await nextFrame();   // the background is back in the path tracer (it restarted)
@@ -4909,11 +4852,6 @@ export async function createPlayer(options = {}) {
     }
     // current view: Default/Basic immediately, HQ only once the image is finished (denoised); isOpen: the
     // asking window is still open (otherwise cancelled)
-    // stage of the path tracer's picture for the pass segments: rendering (samples), denoising, done
-    const imageStage = st => (st.phase === 'done' ? { stage: 'done', p: 1 }
-        : st.phase === 'denoising' ? { stage: 'denoise', p: st.progress }
-        : st.phase === 'denoise-loading' ? { stage: 'denoise', p: 0 }
-        : { stage: 'render', p: st.progress });
     const waitForImage = (onProgress, isOpen) => new Promise((resolve, reject) => {
             if (!rootGroup) return reject(new Error(t('viewer.ki.noModel')));
             if (viewMode !== 'hq') return resolve();
@@ -6281,155 +6219,82 @@ export async function createPlayer(options = {}) {
     }
 
     // --- GUI (set up once) ---
+    // the path tracer's settings by name – the settings window binds to these (ui/setup-gui.js); the same names would go
+    // to a remote engine
+    const PT_OPTIONS = {
+        bounces: [() => pathTracing.bounces, v => pathTracing.setBounces(v)],
+        refractionBounces: [() => pathTracing.refractionBounces, v => pathTracing.setRefractionBounces(v)],
+        renderScale: [() => pathTracing.renderScale, v => { pathTracing.renderScale = v; }],
+        hidpi: [() => pathTracing.hidpi, v => { pathTracing.hidpi = v; }],
+        maxSamples: [() => pathTracing.maxSamples, v => { pathTracing.maxSamples = v; }],
+        'adaptive.enabled': [() => pathTracing.adaptive.enabled, v => pathTracing.setAdaptive({ enabled: v })],
+        'adaptive.threshold': [() => pathTracing.adaptive.threshold, v => pathTracing.setAdaptive({ threshold: v })],
+        noiseMap: [() => pathTracing.noiseMap, v => { pathTracing.noiseMap = v; }],
+        filterGlossyFactor: [() => pathTracing.filterGlossyFactor, v => { pathTracing.filterGlossyFactor = v; }],
+        fireflyClamp: [() => pathTracing.fireflyClamp, v => pathTracing.setFireflyClamp(v)],
+        textureLod: [() => pathTracing.textureLod, v => pathTracing.setTextureLod(v)],
+        'glassShadow.mode': [() => pathTracing.glassShadow.mode, v => pathTracing.setGlassShadow({ mode: v })],
+        'glassShadow.fringe': [() => pathTracing.glassShadow.fringe, v => pathTracing.setGlassShadow({ fringe: v })],
+        'glassShadow.range': [() => pathTracing.glassShadow.range, v => pathTracing.setGlassShadow({ range: v })],
+        'glassShadow.photons': [() => pathTracing.glassShadow.photons, v => pathTracing.setGlassShadow({ photons: v })],
+        glassSplit: [() => pathTracing.glassSplit, v => pathTracing.setGlassSplit(v)],
+        denoise: [() => pathTracing.denoiseEnabled, v => pathTracing.setDenoise(v)],
+        upscale: [() => pathTracing.upscaleEnabled, v => pathTracing.setUpscale(v)],
+        sharpness: [() => pathTracing.sharpness, v => { pathTracing.sharpness = v; }],
+        'motion.enabled': [() => pathTracing.motion.enabled, v => { pathTracing.motion.enabled = v; }],
+        'motion.renderScale': [() => pathTracing.motion.renderScale, v => { pathTracing.motion.renderScale = v; }],
+        'motion.bounces': [() => pathTracing.motion.bounces, v => { pathTracing.motion.bounces = v; }],
+        'motion.samples': [() => pathTracing.motion.samples, v => { pathTracing.motion.samples = v; }],
+        'motion.filter': [() => pathTracing.motion.filter, v => { pathTracing.motion.filter = v; pathTracing.reset(); }],
+        'motion.temporal': [() => pathTracing.motion.temporal, v => { pathTracing.motion.temporal = v; }],
+        'motion.taau': [() => pathTracing.motion.taau, v => { pathTracing.motion.taau = v; }],
+    };
+    const renderOptions = {
+        get: name => PT_OPTIONS[name][0](),
+        set: (name, v) => PT_OPTIONS[name][1](v),
+    };
+    // ?bench: benchmark of different path tracer variants (samples/s on the real GPU)
+    async function runPathTracingBenchmark() {
+        if (!pathTracing.ready) { showStatus(t('viewer.benchmark.needsModel')); return; }
+        controls.enabled = false;
+        try {
+            const { runBenchmark, showBenchmarkResult } = await import('./benchmark.js');
+            showBenchmarkResult(await runBenchmark(pathTracing, { renderer, onProgress: showProgress }));
+            hideProgress();
+        } catch (err) {
+            console.error(err);
+            hideProgress();
+            showStatus(t('viewer.benchmark.error', { message: err.message }));
+        } finally {
+            controls.enabled = true;
+        }
+    }
     let qualityController = null;
     function setupGUI() {
-        if (!setup) return;
-        const { buildAbout, kiSettings } = uiModules.setupModules;
-        if (qualityController) return;
-        const pt = setup.addSection('pathtracing', t('setup.pathtracing'));
-        pt.toggle(pathTracing.supported ? t('setup.active') : t('setup.activeNoWebGpu'),
-            () => pathTracing.enabled, v => setViewMode(v ? 'hq' : viewMode === 'hq' ? 'default' : viewMode))
-            .enable(pathTracing.supported);
-        if (pathTracing.supported) {
-            // bounces of reflections (diffuse, glossy) and – on top of them – of refractions through glass (pt-motion.js)
-            pt.range(t('setup.bouncesReflection'), () => pathTracing.bounces, v => pathTracing.setBounces(v), 1, 20, 1);
-            pt.range(t('setup.bouncesRefraction'), () => pathTracing.refractionBounces, v => pathTracing.setRefractionBounces(v), 0, 20, 1);
-            pt.range(t('setup.resolution'), () => pathTracing.renderScale, v => { pathTracing.renderScale = v; }, 0.25, 1, 0.05);
-            // HiDPI screens: by default traced at the CSS pixel size and upscaled (pathtracer.js sizeFactor)
-            pt.toggle(t('setup.hidpi'), () => pathTracing.hidpi, v => { pathTracing.hidpi = v; });
-            pt.range(t('setup.maxSamples'), () => pathTracing.maxSamples, v => { pathTracing.maxSamples = v; }, 1, 256, 1);
-            // adaptive sampling (adaptive-sampling.js): pixels stop below the noise threshold – max. samples is the limit then;
-            // the noise map shows where the samples went (megakernel only)
-            let thresholdControl = null, noiseMapControl = null;
-            const adaptiveControl = pt.toggle(t('setup.adaptive'), () => pathTracing.adaptive.enabled, v => {
-                pathTracing.setAdaptive({ enabled: v });
-                thresholdControl.enable(v);
-                noiseMapControl.enable(v);
-            });
-            thresholdControl = pt.range(t('setup.adaptiveThreshold'), () => pathTracing.adaptive.threshold, v => pathTracing.setAdaptive({ threshold: v }), 0.01, 0.3, 0.005);
-            noiseMapControl = pt.toggle(t('setup.noiseMap'), () => pathTracing.noiseMap, v => { pathTracing.noiseMap = v; });
-            adaptiveControl.enable(pathTracing.adaptiveSupported);
-            thresholdControl.enable(pathTracing.adaptiveSupported && pathTracing.adaptive.enabled);
-            noiseMapControl.enable(pathTracing.adaptiveSupported && pathTracing.adaptive.enabled);
-            pt.range(t('setup.glossyFilter'), () => pathTracing.filterGlossyFactor, v => { pathTracing.filterGlossyFactor = v; }, 0, 1, 0.01);
-            // firefly clamp of indirect light (firefly-clamp.js): from the scene's light, the library's fixed value, or off
-            pt.select(t('setup.fireflyClamp'), [
-                { label: t('setup.fireflyClampAuto'), value: 'auto' },
-                { label: t('setup.fireflyClampFixed'), value: 'fixed' },
-                { label: t('setup.fireflyClampOff'), value: 'off' },
-            ], () => pathTracing.fireflyClamp, v => pathTracing.setFireflyClamp(v));
-            // texture filtering by ray cones (texture-lod.js)
-            pt.toggle(t('setup.textureLod'), () => pathTracing.textureLod, v => pathTracing.setTextureLod(v));
-            // shadows of glass (glass-shadow.js): transparent with an optional colour fringe, opaque, or caustics (caustics.js)
-            // with their photons per picture (millions)
-            const fringeControls = [];
-            let photonControl = null;
-            const glassShadowMode = mode => {
-                fringeControls.forEach(c => c.enable(mode === 'transparent'));
-                photonControl.enable(mode === 'caustics');
-            };
-            pt.select(t('setup.glassShadow'), [
-                { label: t('setup.glassShadowTransparent'), value: 'transparent' },
-                { label: t('setup.glassShadowOpaque'), value: 'opaque' },
-                { label: t('setup.glassShadowCaustics'), value: 'caustics' },
-            ], () => pathTracing.glassShadow.mode, v => { pathTracing.setGlassShadow({ mode: v }); glassShadowMode(v); });
-            fringeControls.push(
-                pt.range(t('setup.glassFringe'), () => pathTracing.glassShadow.fringe, v => pathTracing.setGlassShadow({ fringe: v }), 0, 1, 0.01),
-                pt.range(t('setup.glassFringeRange'), () => pathTracing.glassShadow.range, v => pathTracing.setGlassShadow({ range: v }), 0.05, 2, 0.05));
-            photonControl = pt.range(t('setup.causticPhotons'), () => pathTracing.glassShadow.photons, v => pathTracing.setGlassShadow({ photons: v }), 10, 1000, 10);
-            glassShadowMode(pathTracing.glassShadow.mode);
-            // the mode set from elsewhere (a loaded scene, a pbrt import): photons / fringe enabled to match on refresh
-            setup.controls.push({ refresh: () => glassShadowMode(pathTracing.glassShadow.mode), enable() {} });
-            pt.toggle(t('setup.glassSplit'), () => pathTracing.glassSplit, v => pathTracing.setGlassSplit(v));
-            pt.toggle(t('setup.denoise'), () => pathTracing.denoiseEnabled, v => pathTracing.setDenoise(v));
-            pt.toggle(t('setup.upscale'), () => pathTracing.upscaleEnabled, v => pathTracing.setUpscale(v));
-            pt.range(t('setup.fsrSharpness'), () => pathTracing.sharpness, v => { pathTracing.sharpness = v; }, 0, 2, 0.01);
-            // ?bench: benchmark of different path tracer variants (samples/s on the real GPU)
-            if (new URLSearchParams(location.search).has('bench')) {
-                const benchButton = pt.button(t('viewer.benchmark.start'), async () => {
-                    if (!pathTracing.ready) { showStatus(t('viewer.benchmark.needsModel')); return; }
-                    benchButton.enable(false);
-                    controls.enabled = false;
-                    try {
-                        const { runBenchmark, showBenchmarkResult } = await import('./benchmark.js');
-                        showBenchmarkResult(await runBenchmark(pathTracing, { renderer, onProgress: showProgress }));
-                        hideProgress();
-                    } catch (err) {
-                        console.error(err);
-                        hideProgress();
-                        showStatus(t('viewer.benchmark.error', { message: err.message }));
-                    } finally {
-                        controls.enabled = true;
-                        benchButton.enable(true);
-                    }
+        if (!setup || qualityController) return;
+        const { buildAbout, kiSettings, buildSetupSections } = uiModules.setupModules;
+        buildSetupSections(setup, {
+            hq: {
+                supported: pathTracing.supported,
+                adaptiveSupported: pathTracing.adaptiveSupported,
+                get on() { return pathTracing.enabled; },
+                set: v => setViewMode(v ? 'hq' : viewMode === 'hq' ? 'default' : viewMode),
+            },
+            options: renderOptions,
+            benchmark: new URLSearchParams(location.search).has('bench') ? runPathTracingBenchmark : null,
+            tessellation: { presets: Object.keys(TESS_PRESETS), get: () => settings.meshQuality, set: q => { settings.meshQuality = q; reloadModel(); }, built: c => { qualityController = c; } },
+            ki: { settings: kiSettings, config: KI },
+            bim: { author: bcfAuthor },
+            distributed: renderMaster ? section => {
+                distSection = dist.buildDistributedSection(section, {
+                    master: renderMaster, settings: distSettings, save: saveDistSettings, cancel: cancelDistributed,
+                    openClient: () => window.open(`${location.pathname}?render-client`, '_blank'),
+                    addPeer: channel => distHub.add(dist.channelTransport(channel)),
+                    get lastResult() { return distLastResult; },
                 });
-            }
-
-            // keep path tracing at reduced quality while orbiting/zooming (otherwise raster preview)
-            const motion = setup.addSection('motion', t('setup.motion'));
-            motion.toggle(t('setup.motionEnabled'), () => pathTracing.motion.enabled, v => { pathTracing.motion.enabled = v; });
-            motion.range(t('setup.resolution'), () => pathTracing.motion.renderScale, v => { pathTracing.motion.renderScale = v; }, 0.1, 1, 0.05);
-            motion.range(t('setup.bounces'), () => pathTracing.motion.bounces, v => { pathTracing.motion.bounces = v; }, 1, 8, 1);
-            motion.range(t('setup.samplesPerFrame'), () => pathTracing.motion.samples, v => { pathTracing.motion.samples = v; }, 1, 4, 1);
-            // image filter while orbiting and while the image refines: Kuwahara (kuwahara.js, painterly) or edge-aware
-            // denoiser (motion-denoise.js), optionally with history over several frames (config.js)
-            // and upscaling with history (motion-upscale.js)
-            let temporalToggle = null, taauToggle = null;
-            motion.select(t('setup.motionFilter'), [
-                { label: t('setup.motionFilterOff'), value: 'off' },
-                { label: t('setup.kuwahara'), value: 'kuwahara' },
-                { label: t('setup.motionDenoise'), value: 'denoise' },
-            ], () => pathTracing.motion.filter, v => { pathTracing.motion.filter = v; temporalToggle?.enable(v === 'denoise'); taauToggle?.enable(v === 'denoise'); pathTracing.reset(); });
-            temporalToggle = motion.toggle(t('setup.motionTemporal'), () => pathTracing.motion.temporal, v => { pathTracing.motion.temporal = v; });
-            taauToggle = motion.toggle(t('setup.motionUpscale'), () => pathTracing.motion.taau, v => { pathTracing.motion.taau = v; });
-            temporalToggle.enable(pathTracing.motion.filter === 'denoise');
-            taauToggle.enable(pathTracing.motion.filter === 'denoise');
-        }
-
-        // changing the quality -> re-tessellate automatically, path tracing restarts afterwards
-        // (STEP only – glTF/.fbx bring their own triangles)
-        const tess = setup.addSection('tessellation', t('setup.tessellation'));
-        qualityController = tess.select(t('setup.quality'), Object.keys(TESS_PRESETS).map(q => ({ label: t(`tessellation.quality.${q}`), value: q })),
-            () => settings.meshQuality, q => { settings.meshQuality = q; reloadModel(); });
-
-        // AI rendering: own Gemini API key (localStorage, shown masked), model, resolution
-        const ki = setup.addSection('ki', t('setup.ki.title'));
-        const keyField = ki.text(t('setup.ki.apiKey'), () => kiSettings.apiKey, v => { kiSettings.apiKey = v; removeKey.enable(!!v); },
-            { placeholder: t('setup.ki.apiKeyPlaceholder'), mask: () => kiSettings.masked });
-        const removeKey = ki.button(t('setup.ki.removeKey'), () => { kiSettings.apiKey = ''; keyField.refresh(); removeKey.enable(false); });
-        removeKey.enable(!!kiSettings.apiKey);
-        ki.text(t('setup.ki.model'), () => kiSettings.model, v => { kiSettings.model = v || KI.model; }, { placeholder: KI.model });
-        ki.select(t('setup.ki.size'), KI.sizes.map(v => ({ label: v, value: v })), () => kiSettings.size, v => { kiSettings.size = v; });
-        const note = document.createElement('div');
-        note.className = 'mt-2 text-white/40';
-        note.textContent = t('setup.ki.hint') + ' ';
-        const link = document.createElement('a');
-        Object.assign(link, { href: KI.keyUrl, target: '_blank', rel: 'noopener', textContent: t('setup.ki.getKey') });
-        link.className = 'text-sky-300 hover:underline';
-        note.append(link);
-        ki.append(note);
-
-        // BIM: author of BCF issues/comments
-        const bim = setup.addSection('bim', t('setup.bim.title'));
-        bim.text(t('setup.bim.author'), () => bcfAuthor.get(), v => bcfAuthor.set(v.trim()), { placeholder: t('setup.bim.authorPlaceholder') });
-        const bimNote = document.createElement('div');
-        bimNote.className = 'mt-2 text-white/40';
-        bimNote.textContent = t('setup.bim.authorHint');
-        bim.append(bimNote);
-
-        // distributed rendering: render clients, own computer, start/cancel (docs/distributed.md)
-        if (renderMaster) {
-            distSection = dist.buildDistributedSection(setup.addSection('distributed', t('setup.distributed.title')), {
-                master: renderMaster, settings: distSettings, save: saveDistSettings, cancel: cancelDistributed,
-                openClient: () => window.open(`${location.pathname}?render-client`, '_blank'),
-                addPeer: channel => distHub.add(dist.channelTransport(channel)),
-                get lastResult() { return distLastResult; },
-            });
-        }
-
-        setup.addSection('about', t('about.title')).append(buildAbout({ gpu: adapter ? gpuLabel(adapter.info) : t('about.gpuNone'), onLanguage: APP_MODE ? switchLanguage : null }));
-
-        // save/load scene and undo/redo live in the bar at the bottom
+            } : null,
+            about: { build: buildAbout, gpu: adapter ? gpuLabel(adapter.info) : t('about.gpuNone'), onLanguage: APP_MODE ? switchLanguage : null },
+        });
     }
 
     // Load/re-tessellate one after another: if an operation is already running, restart exactly once
@@ -7048,125 +6913,18 @@ export async function createPlayer(options = {}) {
         };
     }
 
-    // Collect dropped files + folders (recursively)
-    async function droppedFiles(dataTransfer) {
-        const entries = [...dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
-        if (!entries.length) return [...dataTransfer.files].map(file => ({ path: file.name, file }));
-        const out = [];
-        const walk = async (entry, prefix) => {
-            if (entry.isFile) {
-                const file = await new Promise((res, rej) => entry.file(res, rej));
-                out.push({ path: prefix + file.name, file });
-            } else if (entry.isDirectory) {
-                const reader = entry.createReader();
-                for (;;) {
-                    const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-                    if (!batch.length) break;
-                    for (const e of batch) await walk(e, prefix + entry.name + '/');
-                }
-            }
-        };
-        for (const e of entries) await walk(e, '');
-        return out;
-    }
-
-    const dropOverlay = dom.getElementById('drop-overlay');
-    // While the drop area is shown, the status text behind it (e.g. the drop hint) is hidden – no two texts on
-    // top of each other. With a model loaded the area is split: left "replace models", right "add to the scene";
-    // the half under the pointer is highlighted and decides on drop (dropSide).
-    const dropZones = { replace: dropOverlay.querySelector('[data-drop-zone="replace"]'), add: dropOverlay.querySelector('[data-drop-zone="add"]') };
-    let dropSide = 'add';
-    // Gaussian splat scene loaded: only "replace" (one zone) – splats are never combined with other models
-    function setDropOverlay(visible, mode = rootGroup ? 'split' : 'single') {
-        dropOverlay.hidden = !visible;
-        loadingEl.style.visibility = visible ? 'hidden' : '';
-        if (!visible) return;
-        dropMode = mode;
-        dropZones.add.hidden = mode !== 'split';
-        dropOverlay.querySelector('[data-drop-single]').hidden = mode !== 'single';
-        dropOverlay.querySelector('[data-drop-split]').hidden = mode !== 'split' && mode !== 'replace';
-        dropOverlay.querySelector('[data-drop-relink]').hidden = mode !== 'relink';
-        dropOverlay.querySelector('[data-drop-hdri]').hidden = mode !== 'hdri';
-        if (mode !== 'split') highlightDropZone(mode === 'relink' || mode === 'replace' || mode === 'hdri' ? 'replace' : null);
-    }
-    let dropMode = 'single';
-    // Only pictures dragged (textures – no 3D data): with missing files of the scene they are linked (one zone
-    // "link missing files"), otherwise there is nothing to do (no drop plane). The browser tells the MIME types
-    // during the drag, not the names – folders/unknown types count as possibly 3D.
-    const isAssetDrag = e => {
-        const items = [...(e.dataTransfer?.items || [])];
-        return items.length > 0 && items.every(i => i.kind === 'file' && /^image\//.test(i.type) && !HDRI_MIME.test(i.type));
-    };
-    // Only HDRIs dragged (when the system tells their type – often it does not, then the usual zones show and the drop
-    // still sets the environment): one zone "use as environment"
-    const HDRI_MIME = /^(image\/(vnd\.radiance|x-hdr|x-exr|aces)|application\/x-exr)$/i;
-    const isHdriDrag = e => {
-        const items = [...(e.dataTransfer?.items || [])];
-        return items.length > 0 && items.every(i => i.kind === 'file' && HDRI_MIME.test(i.type));
-    };
-    const hasMissingAssets = () => assetRows().some(r => r.status === 'missing');
-    function highlightDropZone(side) {
-        dropSide = side || 'add';
-        for (const [key, zone] of Object.entries(dropZones)) {
-            const active = side === key;
-            zone.classList.toggle('bg-sky-500/25', active);
-            zone.classList.toggle('border-solid', active);
-            zone.classList.toggle('bg-black/55', !active);
-            zone.classList.toggle('border-dashed', !active);
-        }
-    }
-    // Only real files from outside the page (Explorer/Finder/file manager: 'Files' without 'text/html').
-    // Images/links dragged within the page also report 'Files' but carry 'text/html'; material drags carry
-    // MATERIAL_MIME. Stateless on purpose: a dragstart/dragend flag got stuck when the dragged element was
-    // removed during the drag (material panel re-renders on assignment -> dragend never reached the
-    // document -> every later file drop was ignored and the browser opened the file itself).
-    const isFileDrag = e => {
-        const types = e.dataTransfer?.types;
-        return !!types && types.includes('Files') && !types.includes('text/html') && !types.includes(MATERIAL_MIME);
-    };
-    let dragDepth = 0;
-    // left half of the view = replace, right half = add (measured from the view's own left edge)
-    const leftHalf = e => e.clientX - viewportEl.getBoundingClientRect().left < viewSize().width / 2;
-    window.addEventListener('dragenter', e => {
-        if (!ownsEvent(e) || !has('open') || !isFileDrag(e)) return;
-        dragDepth++;
-        // asset window open: it is the drop target (relink) – no replace/add plane behind it
-        if (assetsWindow.isOpen) assetsWindow.setDragActive(true);
-        else if (isHdriDrag(e)) setDropOverlay(true, 'hdri');
-        else if (isAssetDrag(e)) { if (hasMissingAssets()) setDropOverlay(true, 'relink'); }
-        else setDropOverlay(true);
-    });
-    window.addEventListener('dragleave', e => {
-        if (!ownsEvent(e) || !has('open') || !isFileDrag(e)) return;
-        if (--dragDepth <= 0) { dragDepth = 0; setDropOverlay(false); assetsWindow.setDragActive(false); }
-    });
-    // anything carrying files that we do not accept: still prevent the browser from opening it itself
-    // (navigating away from the viewer) – the drop is simply ignored
-    const hasFiles = e => !!e.dataTransfer?.types.includes('Files');
-    window.addEventListener('dragover', e => {
-        if (!ownsEvent(e) || !has('open')) return;   // embedded: drags elsewhere on the page are none of the player's business
-        if (!isFileDrag(e)) {
-            if (hasFiles(e) && !isMaterialDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }
-            return;
-        }
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-        if (isAssetDrag(e) && !hasMissingAssets() && !assetsWindow.isOpen) { e.dataTransfer.dropEffect = 'none'; return; }
-        if (rootGroup && !assetsWindow.isOpen && dropMode === 'split') highlightDropZone(leftHalf(e) ? 'replace' : 'add');
-    });
-    window.addEventListener('drop', async e => {
-        if (!ownsEvent(e) || !has('open')) return;
-        if (!isFileDrag(e)) {
-            if (hasFiles(e) && !isMaterialDrag(e)) e.preventDefault();
-            return;
-        }
-        e.preventDefault();
-        dragDepth = 0;
-        const side = rootGroup ? (leftHalf(e) ? 'replace' : 'add') : 'add';
-        setDropOverlay(false);
-        const relink = assetsWindow.isOpen;
-        assetsWindow.setDragActive(false);
-        openFiles(await droppedFiles(e.dataTransfer), { side, relink });
+    // files dragged into the window (ui/drop.js): drop area, then openFiles – left half replaces, right half adds
+    createDropArea(dom, {
+        owns: ownsEvent,
+        enabled: () => has('open'),
+        hasModel: () => !!rootGroup,
+        assets: { get isOpen() { return assetsWindow.isOpen; }, setDragActive: on => assetsWindow.setDragActive(on) },
+        hasMissingAssets: () => assetRows().some(r => r.status === 'missing'),
+        isMaterialDrag,
+        viewport: viewportEl,
+        viewWidth: () => viewSize().width,
+        onCover: covered => statusLine.setCovered(covered),
+        onFiles: (files, how) => openFiles(files, how),
     });
     // "open file" (drop hint): the same way as dropped files – several at once (model with its textures / .bin, scene
     // file, BCF); nothing loaded → added as the first model
@@ -7624,204 +7382,23 @@ export async function createPlayer(options = {}) {
         pathTracing.updateCamera();
     });
 
-    // --- Path tracing status display ---
-    const ptStatus = {
-        root: dom.getElementById('pt-status'),
-        dot: dom.getElementById('pt-status-dot'),
-        label: dom.getElementById('pt-status-label'),
-        value: dom.getElementById('pt-status-value'),
-        bar: dom.getElementById('pt-status-bar'),
-        detail: dom.getElementById('pt-status-detail'),
-        last: '',
-    };
-    // label: i18n key, translated when the status is shown
-    const PT_PHASES = {
-        unsupported:       { label: 'pathtracing.phases.unsupported',    color: 'bg-neutral-400' },
-        waiting:           { label: 'pathtracing.phases.waiting',        color: 'bg-neutral-400' },
-        queued:            { label: 'pathtracing.phases.queued',         color: 'bg-neutral-400' },   // another player has the engine
-        bvh:               { label: 'pathtracing.phases.bvh',            color: 'bg-amber-400' },
-        compiling:         { label: 'pathtracing.phases.compiling',      color: 'bg-amber-400' },
-        preview:           { label: 'pathtracing.phases.preview',        color: 'bg-violet-400' },
-        motion:            { label: 'pathtracing.phases.motion',         color: 'bg-violet-400' },
-        error:             { label: 'pathtracing.phases.error',          color: 'bg-red-400' },
-        suspended:         { label: 'pathtracing.phases.suspended',      color: 'bg-orange-400' },
-        rendering:         { label: 'pathtracing.phases.rendering',      color: 'bg-sky-400' },
-        'denoise-loading': { label: 'pathtracing.phases.denoiseLoading', color: 'bg-fuchsia-400' },
-        denoising:         { label: 'pathtracing.phases.denoising',      color: 'bg-fuchsia-400' },
-        done:              { label: 'pathtracing.phases.done',           color: 'bg-emerald-400' },
-        saving:            { label: 'pathtracing.phases.saving',         color: 'bg-teal-400' },   // render job: file being written
-    };
-    const STATIC_PHASES = new Set(['done', 'waiting', 'queued', 'unsupported', 'error', 'suspended']);
-    const FULL_BAR_PHASES = new Set(['preview', 'bvh', 'compiling', 'denoise-loading', 'suspended']);   // motion: its resolution
-    // render time of the last image: from the moment the path tracer renders at full quality until "done" (denoising
-    // included) – scene build, BVH, shader compiling and the reduced frames while orbiting do not count; a restart (camera,
-    // material …) starts the clock again
-    const ptTimer = { start: null, samples: 0, ms: null };
-    const RENDER_PHASES = new Set(['rendering', 'denoise-loading', 'denoising']);
-    function trackRenderTime(s) {
-        const now = performance.now();
-        if (RENDER_PHASES.has(s.phase)) {
-            if (ptTimer.start === null || s.samples < ptTimer.samples) { ptTimer.start = now; ptTimer.ms = null; }
-            ptTimer.samples = s.samples;
-        } else if (s.phase === 'done') {
-            if (ptTimer.start !== null && ptTimer.ms === null) ptTimer.ms = now - ptTimer.start;
-        } else {
-            ptTimer.start = null;
-        }
-    }
-    // 12.4 s / 2:05 min (number format of the language)
-    function formatRenderTime(ms) {
-        const s = ms / 1000;
-        if (s < 60) return t('pathtracing.seconds', { value: s.toLocaleString(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) });
-        return t('pathtracing.minutes', { minutes: Math.floor(s / 60), seconds: String(Math.floor(s % 60)).padStart(2, '0') });
-    }
+    // --- HQ / render status (ui/hq-status.js – a view of the status assembled here) ---
+    const hqStatus = createHqStatus(dom, { onCancel: () => statusCancel() });
     function updatePathTracingStatus() {
         // a render job writing its file (helper passes, layers): not done before the download (user)
         const saving = distRender?.saving;
-        const s = prepare.shown ? { phase: 'bvh', progress: 0, samples: 0, maxSamples: 0 }
+        const status = prepare.shown ? { phase: 'bvh', progress: 0, samples: 0, maxSamples: 0 }
             : saving ? { phase: 'saving', progress: saving.p, samples: 0, maxSamples: 0 } : pathTracing.getStatus();
-        if (!saving) trackRenderTime(s);
-        const phase = PT_PHASES[s.phase];
-        const pct = Math.floor(s.progress * 100);
-        let samples = t(s.adaptive ? 'pathtracing.samplesAdaptive' : 'pathtracing.samples', { samples: Math.floor(s.samples), maxSamples: s.maxSamples });
-        // caustics: their photons so far (millions)
-        if (s.photons > 0) samples += ' · ' + t('pathtracing.photons', { value: (s.photons / 1e6).toLocaleString(getLocale(), { maximumFractionDigits: 0 }) });
-        let value = '';
-        let detail = '';
-        switch (s.phase) {
-            case 'unsupported':
-                detail = t('pathtracing.detail.unsupported');
-                break;
-            case 'error':
-                detail = s.error.includes('maximum storage buffer binding size') || s.error.includes('maxBufferSize')
-                    ? t('pathtracing.detail.bufferTooSmall')
-                    : t('pathtracing.detail.gpuError');
-                break;
-            case 'suspended':
-                detail = t('pathtracing.detail.suspended');
-                break;
-            case 'preview':
-                detail = t('pathtracing.detail.preview');
-                break;
-            case 'motion':
-                // orbit preview: its samples while the camera rests (mouse still pressed) as bar, resolution in the text
-                value = t('pathtracing.percent', { value: Math.floor(s.progress * 100) });
-                detail = t('pathtracing.detail.motionSamples', { samples, value: Math.round(s.resolution * 100) });
-                break;
-            case 'rendering':
-                value = t('pathtracing.percent', { value: pct });
-                detail = s.denoise ? t('pathtracing.detail.renderingDenoise', { samples }) : samples;
-                break;
-            case 'denoise-loading':
-                detail = t('pathtracing.detail.denoiseLoading');
-                break;
-            case 'saving':
-                value = t('pathtracing.percent', { value: pct });
-                detail = saving.text;
-                break;
-            case 'compiling': {
-                // the shaders compiling now (the kernel with its size) – each one compile without progress of its own, the
-                // time so far (user: see what happens in the background)
-                const jobs = s.jobs?.length ? s.jobs : [{ key: 'kernel', bytes: 0 }];
-                const list = jobs.map(j => (j.bytes ? t(`pathtracing.compile.${j.key}Size`, { size: Math.round(j.bytes / 1024) }) : t(`pathtracing.compile.${j.key}`)));
-                detail = t('pathtracing.detail.compiling', { list: list.join(' · '), time: t('pathtracing.seconds', { value: Math.floor(s.compileMs / 1000) }) });
-                break;
-            }
-            case 'denoising': {
-                value = t('pathtracing.percent', { value: pct });
-                // light passes: one after the other, by name
-                const p = s.passes, n = p && Math.min(p.done + 1, p.total);
-                detail = !p ? samples : p.index != null && pathTracing.lightMix
-                    ? t('lightMix.status.denoisingPass', { name: pathTracing.lightMix.label(p.index), n, total: p.total })
-                    : t('lightMix.status.denoising', { n, total: p.total });
-                break;
-            }
-            case 'done':
-                value = t('pathtracing.percent', { value: 100 });
-                detail = s.denoise ? t('pathtracing.detail.doneDenoised', { samples }) : samples;
-                if (ptTimer.ms !== null) detail += ' · ' + formatRenderTime(ptTimer.ms);
-                break;
-        }
-        // a render job of the render window: its own label, the pass text of a transparent export
-        if (renderJob?.text) detail = renderJob.text;
-        // transparent distributed image between its passes (this computer denoises the injected pass): its segments stay and
-        // show the denoising (user: "a status update of the two pass indicators")
-        const distSeg = distPass && { pass: distPass.n, total: distPass.total,
-            ...(distPass.rendered && ['done', 'denoising', 'denoise-loading'].includes(s.phase) ? imageStage(s)
-                : { stage: 'render', p: distPass.rendered ? 1 : 0 }) };
-        if (distSeg) detail = `${t(`imageExport.passBackground.${distPass.n === 0 ? 'black' : 'grey'}`)} · ${detail}`;
-        const jobPass = renderJob?.pass ?? distSeg;
-        const key = `${s.phase}|${value}|${detail}|${progressEl.hidden}|${!!renderJob}|${viewMode}|${jobPass ? `${jobPass.pass}:${jobPass.stage}:${jobPass.p.toFixed(3)}` : ''}`;
-        if (key === ptStatus.last) return;
-        ptStatus.last = key;
-        // while loading, the progress display shows the state at the same place
-        ptStatus.root.classList.toggle('hidden', !phase || !progressEl.hidden);
-        // ✕: cancel the render job, or stop path tracing (back to the mode before HQ)
-        distStatusCancel.hidden = viewMode !== 'hq';
-        distStatusCancel.title = renderJob ? t('render.cancel') : t('render.stopHq', { mode: t(`viewMode.${modeBeforeHq}.label`) });
-        if (!phase) return;
-        ptStatus.label.textContent = renderJob?.pass ? t('render.runningPass', { n: renderJob.pass.pass + 1, total: renderJob.pass.total })
-            : distSeg ? t('setup.distributed.titlePass', { n: distSeg.pass + 1, total: distSeg.total })
-            : renderJob ? t('render.running') : t(phase.label);
-        // render job with several passes (transparent PNG: in front of black, then grey): one segment per pass, side by side –
-        // the bar shows from the start that another pass follows (showPassSegments)
-        const pass = jobPass;
-        showPassSegments(pass);
-        if (pass) {
-            value = t('pathtracing.percent', { value: Math.floor(passOverall(pass) * 100) });
-            ptStatus.value.textContent = value;
-            ptStatus.detail.textContent = detail;
-            ptStatus.dot.className = `inline-block size-2 rounded-full ${PASS_STAGE_COLORS[pass.stage]} animate-pulse`;
-            return;
-        }
-        ptStatus.value.textContent = value;
-        ptStatus.detail.textContent = detail;
-        ptStatus.dot.className = `inline-block size-2 rounded-full ${phase.color}`
-            + (STATIC_PHASES.has(s.phase) ? '' : ' animate-pulse');
-        ptStatus.bar.className = `h-full rounded ${phase.color}`;
-        ptStatus.bar.style.width = FULL_BAR_PHASES.has(s.phase) ? '100%' : `${s.progress * 100}%`;
-    }
-
-    // Segments of the status bar for a render job with several passes (transparent PNG – local and distributed), user's
-    // scheme: a pass still to come dark grey; the current one fills blue while rendering, then purple over it while denoising,
-    // green once done – then the next pass the same way. pass = { pass: index, total, stage: 'render' | 'denoise' | 'done', p }
-    const PASS_STAGE_COLORS = { render: 'bg-sky-400', denoise: 'bg-violet-400', done: 'bg-emerald-400' };
-    const PASS_STAGES = ['render', 'denoise', 'done'];
-    // order within a pass (progress only forward) and share of the whole job (rendering 90 % of a pass, denoising the rest)
-    const passRank = pass => PASS_STAGES.indexOf(pass.stage) + Math.min(pass.p, 1);
-    const passOverall = pass => (pass.pass + (pass.stage === 'done' ? 1 : pass.stage === 'denoise' ? 0.9 + 0.1 * pass.p : 0.9 * pass.p)) / pass.total;
-    function showPassSegments(pass) {
-        const track = ptStatus.bar.parentElement;
-        if (!pass) {
-            if (ptStatus.segments) { ptStatus.segments.hidden = true; track.hidden = false; }
-            return;
-        }
-        if (!ptStatus.segments || ptStatus.segments.children.length !== pass.total) {
-            ptStatus.segments?.remove();
-            const box = document.createElement('div');
-            box.className = 'flex h-1 gap-0.5';
-            for (let i = 0; i < pass.total; i++) {
-                const seg = document.createElement('div');
-                seg.className = 'relative h-full flex-1 overflow-hidden rounded bg-neutral-700';
-                const base = document.createElement('div');     // rendering (blue) / done (green)
-                const over = document.createElement('div');     // denoising (purple) over the rendered blue
-                base.className = 'absolute inset-y-0 left-0 w-0 rounded';
-                over.className = `absolute inset-y-0 left-0 w-0 rounded ${PASS_STAGE_COLORS.denoise}`;
-                seg.append(base, over);
-                box.append(seg);
-            }
-            track.after(box);
-            ptStatus.segments = box;
-        }
-        track.hidden = true;
-        ptStatus.segments.hidden = false;
-        [...ptStatus.segments.children].forEach((seg, i) => {
-            const [base, over] = seg.children;
-            const stage = i < pass.pass ? 'done' : i === pass.pass ? pass.stage : null;
-            const p = Math.min(Math.max(pass.p, 0), 1);
-            base.className = `absolute inset-y-0 left-0 rounded ${PASS_STAGE_COLORS[stage === 'done' ? 'done' : 'render']}`;
-            base.style.width = !stage ? '0%' : stage === 'render' ? `${p * 100}%` : '100%';
-            over.style.width = stage === 'denoise' ? `${p * 100}%` : '0%';
+        const p = status.passes;
+        hqStatus.showPathTracing({
+            status,
+            saving: saving ? { text: saving.text } : null,
+            passName: p?.index != null && pathTracing.lightMix ? pathTracing.lightMix.label(p.index) : null,
+            renderJob: renderJob ? { text: renderJob.text, pass: renderJob.pass ?? null } : null,
+            distPass: distPass ? { n: distPass.n, total: distPass.total, rendered: !!distPass.rendered } : null,
+            progressVisible: statusLine.progressVisible(),
+            viewMode,
+            modeBeforeHq,
         });
     }
 
@@ -8715,93 +8292,32 @@ export async function createPlayer(options = {}) {
         distDisplay?.end();
         controls.enabled = true;
         loadRender.force = true;
-        ptStatus.last = '';   // the path tracing status takes the panel back
-        showTransfers([]);
-        distStatusCancel.hidden = true;
+        hqStatus.endDistributed();   // the path tracing status takes the panel back
         distChanged();
     }
-    // status bottom left while distributed rendering shows its picture (instead of the path tracer's): buckets, clients,
-    // time; the round ✕ cancels the job – once it is done, it closes the picture
-    const distStatusCancel = dom.getElementById('pt-status-cancel');
-    distStatusCancel?.addEventListener('click', () => {
+    // the round ✕ of the status bottom left: cancels the distributed job – once it is done, it closes its picture; a render
+    // job of the render window; otherwise path tracing (back to the view before)
+    function statusCancel() {
         if (renderMaster?.running) cancelDistributed();
         else if (distDisplay?.active) endDistributedView();
         else if (distRender || renderJob) cancelRendering();          // render window (distributed between its jobs, local): cancel (mode back)
         else if (viewMode === 'hq') setViewMode(modeBeforeHq);         // path tracing: stop, back to the view before
-    });
-    function showTransfers(rows) {
-        let box = ptStatus.transfers;
-        // display, not the hidden attribute/class: Tailwind's flex would override them
-        if (!rows.length) { if (box) box.style.display = 'none'; return; }
-        if (!box) {
-            box = ptStatus.transfers = document.createElement('div');
-            box.className = 'mt-2 flex flex-col gap-1.5';
-            ptStatus.detail.after(box);
-        }
-        box.style.display = '';
-        box.replaceChildren(...rows.map(r => {
-            const row = document.createElement('div');
-            const head = document.createElement('div');
-            head.className = 'flex items-baseline justify-between gap-2';
-            const name = document.createElement('span');
-            name.className = 'truncate text-white/80';
-            name.textContent = r.name;
-            const text = document.createElement('span');
-            text.className = 'shrink-0 tabular-nums text-white/50';
-            text.textContent = r.text;
-            head.append(name, text);
-            const track = document.createElement('div');
-            track.className = 'mt-0.5 h-1 overflow-hidden rounded bg-white/15';
-            const fill = document.createElement('div');
-            fill.className = `h-full rounded${r.loading ? ' animate-pulse' : ''}`;
-            fill.style.cssText = `width:${r.p * 100}%;background:${r.color}`;
-            track.append(fill);
-            row.append(head, track);
-            return row;
-        }));
     }
     function updateDistStatus() {
         const job = renderMaster?.job;
         if (!job) return;
         const running = renderMaster.running;
-        const workers = new Set([...job.pending.values()].map(p => p.client)).size;
-        const elapsed = ((running ? performance.now() : job.t0 + (job.ms || 0)) - job.t0) / 1000;
-        // only this computer (light passes without distributing): no "distributed" in the status
-        let detail = running
-            ? job.localOnly ? t('setup.distributed.statusRunningLocal', { done: job.done, total: job.total, time: formatRenderTime(elapsed * 1000) })
-                : t('setup.distributed.statusRunning', { done: job.done, total: job.total, workers, time: formatRenderTime(elapsed * 1000) })
-            : distLastResult || '';
-        if (distPass && running) detail = `${t(`imageExport.passBackground.${distPass.n === 0 ? 'black' : 'grey'}`)} · ${detail}`;
-        const label = distPass ? t('setup.distributed.titlePass', { n: distPass.n + 1, total: distPass.total })
-            : job.localOnly ? t('render.running') : t('setup.distributed.title');
-        const value = t('pathtracing.percent', { value: Math.floor(job.done / job.total * 100) });
-        // the scene on its way to each client: one bar per client in its colour – bytes sent (computers in the network), then
-        // loading until it reports ready (tabs of this browser get the files at once)
-        const transfers = running ? renderMaster.list().filter(c => c.transfer).map(c => {
-            const { sent, total } = c.transfer;
-            const sending = total > 0 && sent < total;
-            const p = sending ? sent / total : 1;
-            const locale = getLocale();
-            return { name: c.name, color: c.color, p, loading: !sending,
-                text: sending ? t('setup.distributed.sending', { percent: Math.floor(p * 100), sent: dist.formatSize(sent, locale), total: dist.formatSize(total, locale) })
-                    : t('setup.distributed.loadingScene') };
-        }) : [];
-        const key = `dist|${label}|${running}|${value}|${detail}|${transfers.map(r => `${r.name}:${r.text}`).join('|')}`;
-        if (key === ptStatus.last) return;
-        ptStatus.last = key;
-        showTransfers(transfers);
-        ptStatus.root.classList.remove('hidden');
-        // transparent image: one segment per pass like the local render – the buckets fill it blue (showPassSegments)
-        const segPass = distPass && { pass: distPass.n, total: distPass.total, stage: 'render', p: running ? job.done / job.total : 1 };
-        showPassSegments(segPass);
-        ptStatus.label.textContent = label;
-        ptStatus.value.textContent = segPass ? t('pathtracing.percent', { value: Math.floor(passOverall(segPass) * 100) }) : value;
-        ptStatus.detail.textContent = detail;
-        ptStatus.dot.className = `inline-block size-2 rounded-full bg-amber-400${running ? ' animate-pulse' : ''}`;
-        ptStatus.bar.className = 'h-full rounded bg-amber-400';
-        ptStatus.bar.style.width = `${(job.done / job.total) * 100}%`;
-        distStatusCancel.hidden = false;
-        distStatusCancel.title = t(running ? 'setup.distributed.cancel' : 'setup.distributed.close');
+        hqStatus.showDistributed({
+            running,
+            done: job.done,
+            total: job.total,
+            workers: new Set([...job.pending.values()].map(p => p.client)).size,
+            elapsedMs: (running ? performance.now() : job.t0 + (job.ms || 0)) - job.t0,
+            localOnly: !!job.localOnly,
+            lastResult: distLastResult || '',
+            distPass: distPass ? { n: distPass.n, total: distPass.total } : null,
+            transfers: running ? renderMaster.list().filter(c => c.transfer).map(c => ({ name: c.name, color: c.color, sent: c.transfer.sent, total: c.transfer.total })) : [],
+        });
     }
 
     // --- Instances (duplicate.js): Shift + gizmo drag (move, rotate, scale) copies the part/assembly as an instance and
