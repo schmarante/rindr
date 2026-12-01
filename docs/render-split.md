@@ -80,6 +80,7 @@ Bereiche fragt es per Schlüssel bzw. Kamera-ID: Licht-Befehle (`panelLights`), 
 UV-Mapping, Instanzen (`byKey` – Schnittstellen, die einen Eintrag nehmen, über `panelEntry(key)`: die Auswahl selbst,
 wenn ihr Schlüssel passt – Mehrfachauswahl, mehrere Kameras –, sonst der Scene Graph), Volumen (Liste `{ name, look }`,
 Ändern per Index), Sperren, Ausgeblendet, fehlende Modelle, BIM, Splats.
+Material-Panel: bekommt die Material-IDs der Auswahl (`selectionMaterials()` in viewer.js; `setSelection(ids)`, `refresh(ids)`, `hasSelection()`), kein 3D-Objekt. View-Cube: View-Matrix als Zahlen (`toUi.view`), Klick liefert die Richtung als Array.
 Offen in Stufe 1: viewer.js selbst greift noch über Einträge auf den Scene Graph zu (Auswahl, Sichtbarkeit, Sperren).
 
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau

@@ -79,7 +79,7 @@ export class MaterialPanel {
     /**
      * @param {HTMLElement} root
      * @param {import('./material-manager.js').MaterialManager} manager
-     * @param {object} hooks  { getSelectionObject(), onAssignToSelection(id), onOpenNodeEditor(id), thumbs,
+     * @param {object} hooks  { hasSelection() (a part to assign to), onAssignToSelection(id), onOpenNodeEditor(id), thumbs,
      *                          graphApplier (bakes the node graph of a preset for its thumbnail) }
      */
     constructor(root, manager, hooks = {}) {
@@ -192,16 +192,16 @@ export class MaterialPanel {
         this.render();
     }
 
-    /** Selection in the scene graph changed */
-    setSelection(object) {
-        this.selectionIds = object ? this.manager.materialsOf(object) : [];
+    /** Selection in the scene graph changed: the ids of its materials (none: nothing or no part selected) */
+    setSelection(ids) {
+        this.selectionIds = ids;
         if (this.selectionIds.length && this.tab === 'scene') this._setCurrent(this.selectionIds[0]);
         this.render();
     }
 
-    /** After undo/redo: determine the selection's materials anew, the opened material stays */
-    refresh(object) {
-        this.selectionIds = object ? this.manager.materialsOf(object) : [];
+    /** After undo/redo: the selection's materials anew (ids), the opened material stays */
+    refresh(ids) {
+        this.selectionIds = ids;
         if (this.current && !this.manager.get(this.current)) this.current = null;
         this.render();
     }
@@ -503,7 +503,7 @@ export class MaterialPanel {
         const users = action('select-users', 'select', t('materials.panel.selectObjects'), t('materials.panel.selectObjectsTitle'), ' ml-auto');
         users.disabled = this.manager.usage(def.id) === 0;
         const assign = action('assign', 'assign', t('materials.panel.assignSelection'));
-        assign.disabled = !this.hooks.getSelectionObject?.();
+        assign.disabled = !this.hooks.hasSelection?.();
         info.append(users);
         const nodes = action('nodes', 'nodes', t('materials.panel.nodes'));
         const dup = action('duplicate', 'copy', t('materials.panel.duplicate'));

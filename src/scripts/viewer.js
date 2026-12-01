@@ -2117,13 +2117,15 @@ export async function createPlayer(options = {}) {
     }
     const isModelEntry = e => e && (e.kind === 'node' || e.kind === 'model' || e.kind === 'surface' || e.kind === 'selection');
     // material list, library and editor (feature 'materials') – without it null: every call below is optional
+    // ids of the selected part's materials (the material panel marks them)
+    const selectionMaterials = () => (isModelEntry(selection) ? materialManager.materialsOf(selection.object) : []);
     const materialPanel = uiModules.materialModules && new uiModules.materialModules[0].MaterialPanel(dom.getElementById('materials'), materialManager, {
         editing: has('material-editor'),   // parameters, node editor, new/copy (player feature)
-        getSelectionObject: () => (isModelEntry(selection) ? selection.object : null),
+        hasSelection: () => isModelEntry(selection),
         onAssignToSelection: id => {
             if (!isModelEntry(selection)) return;
             assignMaterial(selection.object, id);
-            materialPanel?.setSelection(selection.object);
+            materialPanel?.setSelection(selectionMaterials());
         },
         onOpenNodeEditor: (id, nodeId) => openNodeEditor?.(id, nodeId),
         // an open node editor follows the material opened in the panel
@@ -2288,7 +2290,7 @@ export async function createPlayer(options = {}) {
             transformer?.attach(gizmoTarget(entry), entry?.kind ?? null);
             showProperties();
             updateSlicerHelper();
-            materialPanel?.setSelection(isModelEntry(entry) ? entry.object : null);
+            materialPanel?.setSelection(selectionMaterials());
             updateHighlight();
             const told = hostApi?.describeSelection(entry) ?? null;   // the host page: { kind, name, path }
             if (JSON.stringify(told) !== lastSelect) { lastSelect = JSON.stringify(told); emit('select', told); }
@@ -3413,7 +3415,7 @@ export async function createPlayer(options = {}) {
             assignMaterial(entry.object, mat.def.id);
             materialPanel?.open(mat.def.id, 'scene');
         });
-        if (selection) materialPanel?.setSelection(isModelEntry(selection) ? selection.object : null);
+        if (selection) materialPanel?.setSelection(selectionMaterials());
         sceneGraph.render();   // names/colours of the sub-surfaces
     }
 
@@ -3486,7 +3488,7 @@ export async function createPlayer(options = {}) {
             }
         });
         if (materialPanel?.current && !materialManager.get(materialPanel.current)) materialPanel.current = null;
-        materialPanel?.refresh(isModelEntry(selection) ? selection.object : null);
+        materialPanel?.refresh(selectionMaterials());
         flashStatus(t('materials.merge.done', { count: merged }), 4000);
     }
 
@@ -3500,7 +3502,7 @@ export async function createPlayer(options = {}) {
         sceneGraph.render();
         transformer?.sync();
         showProperties();
-        materialPanel?.refresh(isModelEntry(selection) ? selection.object : null);
+        materialPanel?.refresh(selectionMaterials());
         updateHighlight();
         flashStatus(t(redo ? 'status.redone' : 'status.undone', { label }));
     }
@@ -3776,7 +3778,7 @@ export async function createPlayer(options = {}) {
     }
     // view cube (feature 'view-cube'); the view keys T/F/B/D/L/R work without it
     const viewCube = uiModules.viewCubeModule && new uiModules.viewCubeModule.ViewCube(dom.getElementById('view-cube'), {
-        onSelect: dir => flyToDirection(dir),
+        onSelect: dir => flyToDirection(new THREE.Vector3(...dir)),
         onOrbitStart: () => { cancelFlight(); controls.dispatchEvent({ type: 'start' }); },
         onOrbit: orbitCamera,
         onOrbitEnd: () => controls.dispatchEvent({ type: 'end' }),
@@ -4442,8 +4444,8 @@ export async function createPlayer(options = {}) {
         mode: m => viewModeBar?.set(m, { unavailable: pathTracing.supported ? [] : ['hq'] }),
         /** settings changed from elsewhere (scene loaded, HQ on/off, import): the settings window reads them again */
         settings: () => setup?.refresh(),
-        /** the camera of a frame (view cube) */
-        view: cam => viewCube?.update(cam),
+        /** the camera of a frame: its view matrix (world → view, 16 numbers column-major) – the view cube turns with it */
+        view: viewMatrix => viewCube?.update(viewMatrix),
     };
     if (viewModeBar && !has('view-modes')) viewModeBar?.setHidden({ modes: true });
     // a tool the player does not have: a setter that does nothing, with a detached button (its icon/visibility calls go nowhere)
@@ -6467,7 +6469,7 @@ export async function createPlayer(options = {}) {
             pathTracing.updateCamera();
             sceneGraph.render();
             showProperties();
-            materialPanel?.setSelection(isModelEntry(selection) ? selection.object : null);
+            materialPanel?.setSelection(selectionMaterials());
             updateHighlight();
         },
     };
@@ -7113,7 +7115,7 @@ export async function createPlayer(options = {}) {
         presets: () => MATERIAL_PRESETS, presetName, loadLibraryPresets,
         labels: { get assignMaterial() { return t('viewer.undo.assignMaterial'); } },
         assignMaterial,
-        afterMaterialChange: () => { materialPanel?.setSelection(isModelEntry(selection) ? selection.object : null); sceneGraph.render(); },
+        afterMaterialChange: () => { materialPanel?.setSelection(selectionMaterials()); sceneGraph.render(); },
         frame: groups => frameObject({ isMeshSet: true, members: groups ?? runtimeModels().map(rm => rm.root) }),
         errorMark: () => errorLog.count,
         errorSince: mark => (errorLog.count > mark ? errorLog.last : null),
@@ -7315,7 +7317,8 @@ export async function createPlayer(options = {}) {
         updateOrthoView();
         controls.update();
         applyCameraRoll();
-        toUi.view(camera);
+        camera.updateMatrixWorld();   // (render does it too)
+        toUi.view(camera.matrixWorldInverse.elements);
         syncViewDependents();
         // distributed rendering: a render client draws nothing (its page is the status) – except while a model loads (the
         // import streams through the render loop); the master shows the assembled image with the labelled buckets

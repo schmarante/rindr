@@ -35,7 +35,7 @@ const _view = new THREE.Matrix4();
 export class ViewCube {
     /**
      * @param {HTMLElement} root
-     * @param {{ onSelect: (dir: THREE.Vector3) => void, onOrbit: (dx: number, dy: number) => void,
+     * @param {{ onSelect: (dir: number[]) => void, onOrbit: (dx: number, dy: number) => void,
      *           onOrbitStart?: () => void, onOrbitEnd?: () => void }} handlers
      */
     constructor(root, handlers) {
@@ -123,17 +123,17 @@ export class ViewCube {
         const end = () => {
             if (!start) return;
             if (start.dragging) this.handlers.onOrbitEnd?.();
-            else if (start.cell) this.handlers.onSelect(new THREE.Vector3(...start.cell.dataset.dir.split(',').map(Number)).normalize());
+            else if (start.cell) this.handlers.onSelect(new THREE.Vector3(...start.cell.dataset.dir.split(',').map(Number)).normalize().toArray());   // unit direction
             start = null;
         };
         this.root.addEventListener('pointerup', end);
         this.root.addEventListener('pointercancel', () => { if (start?.dragging) this.handlers.onOrbitEnd?.(); start = null; });
     }
 
-    /** Turn the cube like the world seen by `camera` (call per frame; cheap when nothing changed) */
-    update(camera) {
-        camera.updateMatrixWorld();
-        const e = _view.multiplyMatrices(camera.matrixWorldInverse, TILT).elements;   // column-major, upper 3×3 = world → view rotation
+    /** Turn the cube like the world seen through `viewMatrix` (the camera's world → view matrix, 16 numbers column-major;
+     *  call per frame – cheap when nothing changed) */
+    update(viewMatrix) {
+        const e = _view.fromArray(viewMatrix).multiply(TILT).elements;   // column-major, upper 3×3 = world → view rotation
         const key = [e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]].map(v => v.toFixed(4)).join();
         if (key === this._key) return;
         this._key = key;
