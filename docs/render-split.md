@@ -74,9 +74,13 @@ Schnittstelle. Eigenschaften-Panel über `engine/panel-params.js`: je Bereich `g
 (Änderung als Patch) – Licht per Scene-Graph-Schlüssel (`lightByKey` in viewer.js, auch für ein gelöschtes Licht, das
 die Rückgängig-Liste noch hält), Umgebung (welche Schlüssel die ganze Umgebung neu anwenden, welche nur Parameter/Geometrie,
 steht im Modul), Kamera, Schärfentiefe, Bild-Look, Objektiv samt Stil-Filter, Schnittebene, Explosion, Transform
-(Gizmo), Größe eines Teils. Rückgängig bleibt im Panel (get/set-Paare). Licht-Befehle per Schlüssel (`panelLights`).
-Offen in Stufe 1: die übrigen Bereiche des Panels (Morph, Skelett, UV-Mapping, Volumen, Teil-Qualität, Instanzen,
-BIM, Splat-Look) nehmen noch Einträge statt Schlüssel; viewer.js greift noch über Einträge auf den Scene Graph zu.
+(Gizmo), Größe eines Teils. Rückgängig bleibt im Panel (get/set-Paare). Das Panel bekommt den ausgewählten Eintrag
+als reine Daten (`panelItem` in viewer.js: Schlüssel, Art, Name, Teile, Kamera-Daten; `showProperties()`), alle übrigen
+Bereiche fragt es per Schlüssel bzw. Kamera-ID: Licht-Befehle (`panelLights`), Morph, Skelett, Teil-Qualität,
+UV-Mapping, Instanzen (`byKey` – Schnittstellen, die einen Eintrag nehmen, über `panelEntry(key)`: die Auswahl selbst,
+wenn ihr Schlüssel passt – Mehrfachauswahl, mehrere Kameras –, sonst der Scene Graph), Volumen (Liste `{ name, look }`,
+Ändern per Index), Sperren, Ausgeblendet, fehlende Modelle, BIM, Splats.
+Offen in Stufe 1: viewer.js selbst greift noch über Einträge auf den Scene Graph zu (Auswahl, Sichtbarkeit, Sperren).
 
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
 rendert die Engine und liefert Bilder; HDRI-Editor schickt Pixel statt Texturen.
@@ -114,7 +118,10 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
   `sg-test.cjs` (Scene Graph: 29 Schritte Klicks/Tasten – Zeilen, Häkchen, Auswahl, ausgeblendete Teile, Kamera),
   `props-test.cjs` + `props-compare.cjs` (Eigenschaften-Panel: 121 Schritte über die Felder des Panels – nach jedem
   Schritt alle Felder und der bearbeitete Engine-Zustand samt Rückgängig-Liste; aufgeklappte Abschnitte werden vorher
-  fest gesetzt, asynchrones Anlegen von Lichtern abgewartet). Zwei Läufe desselben Builds sind identisch.
+  fest gesetzt, asynchrones Anlegen von Lichtern abgewartet; mit drittem Argument `extra`: 33 Schritte mit eigenen
+  Modellen – Volumen (.vdb), Skelett/Posen und UV-Mapping (glTF mit Skelett), Mehrfachauswahl, Teil-Qualität (STEP),
+  zwei Kameras zusammen löschen; Vergleich `props-compare.cjs A B props-extra.json`). Zwei Läufe desselben Builds sind
+  identisch.
 - Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
   (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines
   Rauschmuster, kein Versatz. Eine Abweichung zählt erst, wenn sie in keinem von mehreren A-Läufen vorkommt.

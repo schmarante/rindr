@@ -771,7 +771,7 @@ export async function createPlayer(options = {}) {
             gridVolumes.restyle();
             pathTracing.reset();
             loadRender.force = true;
-            if (refresh && selection) properties?.show(selection);
+            if (refresh && selection) showProperties();
         };
         apply(after, false);
         if (record) history.record({ label: t('properties.volume.undo'), mergeKey, undo: () => apply(before, true), redo: () => apply(after, true) });
@@ -938,7 +938,7 @@ export async function createPlayer(options = {}) {
         if (!parsed) return;
         const before = { background: environment.background, backdrop: environment.backdrop };
         // (a frame right away – also while a model imports, when the loop draws only for new parts)
-        const set = v => { environment.background = v.background; environment.backdrop = v.backdrop; environment.apply(); loadRender.force = true; if (selection?.kind === 'environment') properties?.show(selection); };
+        const set = v => { environment.background = v.background; environment.backdrop = v.backdrop; environment.apply(); loadRender.force = true; if (selection?.kind === 'environment') showProperties(); };
         const after = { background: parsed.hdri, backdrop: parsed.backdrop && { ...parsed.backdrop, look: parsed.backdrop.look ?? currentLook() } };
         if (JSON.stringify(before) === JSON.stringify(after)) return;
         set(after);
@@ -1038,7 +1038,7 @@ export async function createPlayer(options = {}) {
             controls.enabled = true;
             settleAnimation([{ anim: e.detail.anim }]);
             loadRender.dirty = true;
-            properties?.show(selection);   // "reset pose" appears
+            showProperties();   // "reset pose" appears
         });
         view.addEventListener('edit', e => {
             const { anim, bone, before, after } = e.detail;
@@ -1107,7 +1107,7 @@ export async function createPlayer(options = {}) {
     }
     function afterLockChange() {
         if (selection && selection.kind !== 'slicer') transformer?.attach(gizmoTarget(selection), selection.kind);
-        properties?.show(selection);
+        showProperties();
     }
     const gizmoTarget = entry => (isHiddenEntry(entry) || isLockedEntry(entry) ? null
         : entry?.kind === 'selection'
@@ -1138,6 +1138,7 @@ export async function createPlayer(options = {}) {
         scene, camera, environment, dof, lens, slicer, transformer,
         exploder: () => exploder,   // defined further down
         lightByKey: key => lightByKey(key),
+        entryByKey: key => panelEntry(key),
         get lights() { return lightApi; },
         onLightChange: () => { pathTracing.updateLights(); if (ground.enabled) environment.apply({ params: true }); pathTracing.updateCamera(); },
         onEnvironmentChange: opts => { environment.apply(opts); if (opts?.params) pathTracing.updateCamera(); },
@@ -1173,18 +1174,25 @@ export async function createPlayer(options = {}) {
             set toneMapping(key) { tone.toneMapping = TONE_MAPPINGS[key] ?? DEFAULT_TONE_MAPPING; },
         },
     });
+    // the properties panel names entries by their Scene Graph key (the multi-selection and several cameras: the selection)
+    const panelEntry = key => (selection?.key === key ? selection : sceneGraph.byKey.get(key)) ?? null;
+    // an interface whose methods take an entry first, for the panel by key (api() – defined further down)
+    // (an entry no longer there – undo after the scene changed: nothing)
+    const byKey = (api, methods) => Object.fromEntries(methods.map(m => [m, (key, ...args) => { const entry = panelEntry(key); return entry ? api()[m](entry, ...args) : null; }]));
     // properties panel (feature 'properties') – without it null: every call below is optional
     const properties = uiModules.propertiesModule && new uiModules.propertiesModule.PropertiesPanel(dom.getElementById('properties'), {
         params: panelParams,
-        splats: entry => (entry ? !!splatMesh && holdsSplat(entry.object) : !!splatMesh),
+        item: key => { const entry = panelEntry(key); return entry && panelItem(entry); },   // an entry anew (rebuilding)
+        splats: key => (key != null ? !!splatMesh && holdsSplat(panelEntry(key)?.object) : !!splatMesh),
         // relighting / override material of the splats (entry holds the splat)
         splatLook: {
             get: () => splatMesh?.look,
             set: (next, options) => setSplatLook(next, options),
         },
         // IFC element: its properties from the web-ifc worker of the owning model (cached per element)
-        bim: entry => {
-            const ifc = entry.object?.userData?.ifc;
+        bim: key => {
+            const entry = panelEntry(key);
+            const ifc = entry?.object?.userData?.ifc;
             if (!ifc?.id) return null;
             let root = entry.object;
             while (root && !root.userData.modelRoot) root = root.parent;
@@ -1212,16 +1220,24 @@ export async function createPlayer(options = {}) {
             else { transformer?.endFieldEdit(); pathTracing.resumeAfterEdit(transformer?.kind); }
         },
         sceneSize: () => environment.modelSize || 1000,
-        get cameraViews() { return cameraViewApi; },   // defined further down
+        // cameras by their id (defined further down)
+        cameraViews: {
+            save: () => cameraViewApi.save(),
+            ...Object.fromEntries(['rename', 'overwrite', 'reset', 'remove'].map(m => [m, (id, ...args) => { const view = cameraViewById(id); if (view) cameraViewApi[m](view, ...args); }])),
+            removeMany: ids => cameraViewApi.removeMany(ids.map(cameraViewById).filter(Boolean)),
+        },
         get lights() { return panelLights; },   // lights by their key – defined further down
-        get morphs() { return morphApi; },   // defined further down
-        get skeleton() { return skeletonApi; },
+        morphs: byKey(() => morphApi, ['list', 'get', 'set', 'end', 'reset']),
+        skeleton: {
+            ...byKey(() => skeletonApi, ['available', 'shown', 'show', 'posed', 'reset', 'poses', 'apply', 'save', 'rename', 'remove']),
+            joint: () => skeletonApi.joint(),
+        },
         get hdriEditor() { return hdriApi; },   // defined further down
         onHdriError: (name, err) => { console.error(`HDRI ${name}: ${err.message}`); flashStatus(t('sceneState.hdriError', { name: environment.customName(name) ?? name, message: err.message }), 6000); },
-        missingModels: { relink: () => assetsWindow.show(), remove: entry => removeMissingModel(entry) },
+        missingModels: { relink: () => assetsWindow.show(), remove: key => removeMissingModel(panelEntry(key)) },
         record: step => history.record(step),
-        isHidden: entry => isHiddenEntry(entry),
-        lock: { isLocked: entry => sceneGraph.isLocked(entry), set: (entry, locked) => setEntryLocked(entry, locked) },
+        isHidden: key => isHiddenEntry(panelEntry(key)),
+        lock: { isLocked: key => sceneGraph.isLocked(panelEntry(key)), set: (key, locked) => setEntryLocked(panelEntry(key), locked) },
         // dragging the explode slider: raster preview, update the path tracing scene once on release
         onExplodeDrag: active => { explodeDragging = active; if (active) pathTracing.pauseForEdit(); else pathTracing.resumeAfterEdit('node'); },
         focusRange: () => Math.ceil(Math.max(camera.position.distanceTo(controls.target) * 3, dof.focusDistance * 1.5, 1)),
@@ -1232,42 +1248,54 @@ export async function createPlayer(options = {}) {
         // quality per part (STEP only)
         partQuality: {
             presets: Object.keys(TESS_PRESETS),
-            available: entry => model?.type === 'step' && !!currentPlan && entry.kind === 'node' && entry.extra === undefined,
-            get: entry => settings.partQuality[nodeOf(entry)] || '',
-            inherited: entry => nodeQuality(currentPlan.nodes, currentPlan.nodes[nodeOf(entry)]?.parent ?? -1) || settings.meshQuality,
-            set: (entry, q) => setPartQuality(nodeOf(entry), q),
+            ...byKey(() => partQuality, ['available', 'get', 'inherited', 'set']),
         },
-        // UV mapping per object (uv-mapping.js): own and inherited mapping of a model/assembly/part
-        uvMapping: {
-            available: entry => (entry.kind === 'node' || entry.kind === 'model') && UvMapper.meshesBelow(entry.object).length > 0,
-            get: entry => {
-                const own = uvMapper.get(entry.object);
-                const from = own ? null : uvMapper.effective(entry.object.parent);
-                // name of the node it comes from: model roots by their file (like the Scene Graph)
-                const rootName = root => displayName(runtimeModels().find(rm => rm.root === root)?.file.name) || t('sceneGraph.model');
-                return { own, inherited: from?.mapping || null, from: from?.owner ? (from.owner.userData.modelRoot ? rootName(from.owner) : from.owner.name || t('sceneGraph.unnamed')) : null,
-                    below: uvMapper.ownBelow(entry.object) };
-            },
-            // instances (duplicate.js): the linked groups of the family follow
-            set: (entry, mapping) => linkedGroups(entry.object).forEach(g => uvMapper.set(g, mapping)),
-            snapshot: entry => uvMapper.snapshot(entry.object),
-            restore: (entry, list) => linkedGroups(entry.object).forEach(g => uvMapper.restore(g, list)),
-        },
-        // instances: family info and "make unique" (properties panel of a part/assembly)
-        instances: {
-            info: entry => instanceInfo(entry),
-            makeUnique: entry => makeInstanceUnique(entry),
-        },
-        // grid volumes of a model (smoke, clouds, fire – VDB files, pbrt media): their look (volumes/volume-look.js)
+        uvMapping: byKey(() => uvMappingApi, ['available', 'get', 'set', 'snapshot', 'restore']),
+        instances: byKey(() => ({ info: entry => instanceInfo(entry), makeUnique: entry => makeInstanceUnique(entry) }), ['info', 'makeUnique']),
+        // grid volumes of a model (smoke, clouds, fire – VDB files, pbrt media): their look (volumes/volume-look.js) as
+        // [{ name, look (null until the look module is loaded) }]
         volumes: {
-            list: entry => (entry.kind === 'model' || entry.kind === 'node' ? gridVolumes.volumesOf(entry.object) : []),
+            list: key => volumesOf(panelEntry(key)).map(v => { const look = volumeLookApi?.effectiveLook(v); return { name: v.name, look: look ? { ...look } : null }; }),
             // nothing but volumes below (a VDB file): no explosion
-            only: entry => { let mesh = false; entry.object?.traverse(o => { mesh ||= !!o.isMesh; }); return !mesh && gridVolumes.volumesOf(entry.object).length > 0; },
-            effective: volume => volumeLookApi?.effectiveLook(volume),
+            only: key => { const entry = panelEntry(key); let mesh = false; entry?.object?.traverse(o => { mesh ||= !!o.isMesh; }); return !mesh && volumesOf(entry).length > 0; },
             load: () => loadVolumeLook(),
-            set: (volume, patch, options) => setVolumeLook(volume, patch, options),
+            set: (key, index, patch, options) => setVolumeLook(volumesOf(panelEntry(key))[index], patch, options),
         },
     });
+    /** the properties panel shows the selection: its entry as plain data (properties.js show) */
+    function showProperties() {
+        properties?.show(selection && panelItem(selection));
+    }
+    function panelItem(entry) {
+        const view = entry.view && { id: entry.view.id, name: entry.view.name, free: !!entry.view.free, dirty: !!entry.view.dirty };
+        return { key: entry.key, kind: entry.kind, name: entry.name, owner: entry.kind === 'surface' ? entry.parent?.name : undefined,
+            parts: entry.parts, groups: entry.groups, sized: !!entry.object, view, viewIds: entry.entries?.map(e => e.view.id) };
+    }
+    const cameraViewById = id => (id === FREE_CAMERA.id ? FREE_CAMERA : cameraViews.find(v => v.id === id));
+    const volumesOf = entry => (entry?.kind === 'model' || entry?.kind === 'node' ? gridVolumes.volumesOf(entry.object) : []);
+    // quality per part (STEP only)
+    const partQuality = {
+        available: entry => model?.type === 'step' && !!currentPlan && entry.kind === 'node' && entry.extra === undefined,
+        get: entry => settings.partQuality[nodeOf(entry)] || '',
+        inherited: entry => nodeQuality(currentPlan.nodes, currentPlan.nodes[nodeOf(entry)]?.parent ?? -1) || settings.meshQuality,
+        set: (entry, q) => setPartQuality(nodeOf(entry), q),
+    };
+    // UV mapping per object (uv-mapping.js): own and inherited mapping of a model/assembly/part
+    const uvMappingApi = {
+        available: entry => (entry.kind === 'node' || entry.kind === 'model') && UvMapper.meshesBelow(entry.object).length > 0,
+        get: entry => {
+            const own = uvMapper.get(entry.object);
+            const from = own ? null : uvMapper.effective(entry.object.parent);
+            // name of the node it comes from: model roots by their file (like the Scene Graph)
+            const rootName = root => displayName(runtimeModels().find(rm => rm.root === root)?.file.name) || t('sceneGraph.model');
+            return { own, inherited: from?.mapping || null, from: from?.owner ? (from.owner.userData.modelRoot ? rootName(from.owner) : from.owner.name || t('sceneGraph.unnamed')) : null,
+                below: uvMapper.ownBelow(entry.object) };
+        },
+        // instances (duplicate.js): the linked groups of the family follow
+        set: (entry, mapping) => linkedGroups(entry.object).forEach(g => uvMapper.set(g, mapping)),
+        snapshot: entry => uvMapper.snapshot(entry.object),
+        restore: (entry, list) => linkedGroups(entry.object).forEach(g => uvMapper.restore(g, list)),
+    };
     // environment changed (HDRI, HDRI editor rendering, intensity, light boost, rotation): preview in the panel
     environment.onChange = () => properties?.refreshEnvironmentPreview();
     const nodeOf = entry => Number(entry.key.slice(1));   // Scene Graph key 'n<index>'
@@ -1373,7 +1401,7 @@ export async function createPlayer(options = {}) {
         gizmo: mode => {
             if (!has('transform')) return;
             if (mode !== 'scale' && skeletonView.selected >= 0) skeletonView.setMode(mode);
-            else { transformer?.setMode(mode); properties?.show(selection); }
+            else { transformer?.setMode(mode); showProperties(); }
         },
         flyTo: dir => flyToDirection(new THREE.Vector3(...dir)),
         explode: () => { if (!splatMesh && has('explode')) toggleExplode(); },
@@ -1888,7 +1916,7 @@ export async function createPlayer(options = {}) {
             shortcut: { translate: 'W', rotate: 'E', scale: 'S' }[m],
             active: canTransform && transformer?.mode === m,
             disabled: !canTransform,
-            onClick: () => { transformer?.setMode(m); properties?.show(selection); },
+            onClick: () => { transformer?.setMode(m); showProperties(); },
         };
         quadMenu.open(x, y, [
             {
@@ -2164,7 +2192,7 @@ export async function createPlayer(options = {}) {
         },
         onSave: doc => {
             environment.custom.set(doc.id, doc);
-            if (selection?.kind === 'environment') properties?.show(selection);
+            if (selection?.kind === 'environment') showProperties();
         },
         onDuplicate: doc => {
             const copy = cloneHdri(doc);
@@ -2177,14 +2205,14 @@ export async function createPlayer(options = {}) {
             hdriEditor.now?.close();
             environment.custom.delete(doc.id);
             if (environment.hdri === CUSTOM_HDRI + doc.id) await environment.select('');
-            if (selection?.kind === 'environment') properties?.show(selection);
+            if (selection?.kind === 'environment') showProperties();
         },
         onDrag: active => (active ? pathTracing.beginInteraction() : pathTracing.endInteraction()),
         onImport: () => pickHdriFile(),
         // "+ cube": a light set by a click on the model – only with a model in the scene
         pickLight: hooks => (rootGroup || extraModels.length ? startLightPick(hooks) : (flashStatus(t('status.loadModelFirst')), null)),
         record: step => history.record(step),
-        onClose: () => { if (selection?.kind === 'environment') properties?.show(selection); },   // pencil no longer active
+        onClose: () => { if (selection?.kind === 'environment') showProperties(); },   // pencil no longer active
     }));
     /** open the HDRI editor for a description (add: new one) – it becomes the environment */
     async function editCustomHdri(doc, { add = false } = {}) {
@@ -2195,7 +2223,7 @@ export async function createPlayer(options = {}) {
             await environment.select(CUSTOM_HDRI + doc.id);
             history.record({ label: t('properties.environment.undo.hdri'), undo: () => environment.select(before), redo: () => environment.select(CUSTOM_HDRI + doc.id) });
         }
-        if (selection?.kind === 'environment') properties?.show(selection);
+        if (selection?.kind === 'environment') showProperties();
     }
     // an HDRI editor file (.hdri.json – exported in this or another scene, hdri-model.js hdriToFile): a new own HDRI that
     // becomes the environment, open in the editor. Lossless: the description as it was (name, pins, sky, resolution);
@@ -2244,12 +2272,12 @@ export async function createPlayer(options = {}) {
             const kinds = new Set(changed.map(e => e.kind));
             if (kinds.has('node') || kinds.has('model')) pathTracing.updateTransforms();
             if (kinds.has('light') || kinds.has('folder')) { pathTracing.updateLights(); if (ground.enabled) environment.apply({ params: true }); }
-            if (kinds.has('slicer') && selection?.kind === 'slicer') properties?.show(selection);
+            if (kinds.has('slicer') && selection?.kind === 'slicer') showProperties();
             // selection hidden or shown again: remove or restore the gizmo, update the panel
             if (selection && selection.kind !== 'slicer') {
                 const target = gizmoTarget(selection);
                 if (target !== transformer?.object) transformer?.attach(target, selection.kind);
-                properties?.show(selection);
+                showProperties();
             }
             updateHighlight();
         },
@@ -2258,7 +2286,7 @@ export async function createPlayer(options = {}) {
             selection = entry;
             if (skeletonView.selected >= 0) skeletonView.select(-1);
             transformer?.attach(gizmoTarget(entry), entry?.kind ?? null);
-            properties?.show(entry);
+            showProperties();
             updateSlicerHelper();
             materialPanel?.setSelection(isModelEntry(entry) ? entry.object : null);
             updateHighlight();
@@ -2270,7 +2298,7 @@ export async function createPlayer(options = {}) {
         onSkeleton: entry => {
             if (selection !== entry) sceneGraph.select(entry);
             skeletonApi.show(entry, !skeletonApi.shown(entry));
-            properties?.show(selection);
+            showProperties();
         },
         onHover: entry => { hovered = entry; updateHighlight(); },
         onActivate: entry => { if (isModelEntry(entry)) frameObject(entry.object); },
@@ -2373,7 +2401,7 @@ export async function createPlayer(options = {}) {
         rename(light, name) {
             const before = light.name;
             if (!name || name === before) return;
-            const apply = n => { light.name = n; sceneGraph.render(); properties?.show(selection); };
+            const apply = n => { light.name = n; sceneGraph.render(); showProperties(); };
             apply(name);
             history.record({ label: t('viewer.undo.renameLight'), undo: () => apply(before), redo: () => apply(name) });
         },
@@ -2388,7 +2416,7 @@ export async function createPlayer(options = {}) {
                 await setIesProfile(light, v);
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
-                if (selection?.kind === 'light' && selection.object === light) properties?.show(selection);
+                if (selection?.kind === 'light' && selection.object === light) showProperties();
                 if (iesEditor.now?.isOpen && iesEditor.now.light === light) iesEditor.now.load(light);
             };
             try { await apply(ies); } catch (err) {
@@ -2489,7 +2517,7 @@ export async function createPlayer(options = {}) {
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
                 if (iesEditor.now?.isOpen && iesEditor.now.light === light) iesEditor.now.load(light);
-                if (selection?.kind === 'light' && selection.object === light) properties?.show(selection);
+                if (selection?.kind === 'light' && selection.object === light) showProperties();
             };
             apply(after);
             history.record({ label: t('viewer.undo.iesProfile'), undo: () => apply(before), redo: () => apply(after) });
@@ -2557,7 +2585,7 @@ export async function createPlayer(options = {}) {
         activeView.dirty = dirty;
         sceneGraph.render();
         // only the hint and the Save/Reset buttons – rebuilding the panel broke a slider being dragged (focus distance)
-        if (selection?.kind === 'view' && selection.view === activeView) properties?.refreshViewState(activeView);
+        if (selection?.kind === 'view' && selection.view === activeView) properties?.refreshViewState({ dirty: !!activeView.dirty });
     }
     // a camera's state: pose, angle, roll, depth of field and its picture – exposure, tone curve, lens effects, colour
     // grading, style filter (user: "DOF, bloom etc. belong to the context of each camera")
@@ -2815,7 +2843,7 @@ export async function createPlayer(options = {}) {
         rename(view, name) {
             const before = view.name;
             if (name === before) return;
-            const apply = n => { view.name = n; sceneGraph.render(); properties?.show(selection); };
+            const apply = n => { view.name = n; sceneGraph.render(); showProperties(); };
             apply(name);
             history.record({ label: t('viewer.undo.renameView'), undo: () => apply(before), redo: () => apply(name) });
         },
@@ -2828,7 +2856,7 @@ export async function createPlayer(options = {}) {
                 Object.assign(view, state);
                 view.dirty = view === activeView ? !samePose(captureView(), view) : false;
                 sceneGraph.render();
-                if (selection?.kind === 'view' && selection.view === view) properties?.show(selection);
+                if (selection?.kind === 'view' && selection.view === view) showProperties();
             };
             apply(after);
             history.record({ label: t('viewer.undo.overwriteView'), undo: () => apply(before), redo: () => apply(after) });
@@ -3002,7 +3030,7 @@ export async function createPlayer(options = {}) {
     function setMorphValue(anim, name, value) {
         anim.setMorph(name, value);
         settleMorphs(anim);
-        properties?.show(selection);
+        showProperties();
     }
     const morphApi = {
         list(entry) {
@@ -3036,7 +3064,7 @@ export async function createPlayer(options = {}) {
             const names = anim.morphNames(entry.kind === 'model' ? null : meshesOf(entry));
             const before = Object.fromEntries(names.map(n => [n, anim.getMorph(n)]));
             if (!names.some(n => before[n])) return;
-            const apply = values => { names.forEach(n => anim.setMorph(n, values[n] ?? 0)); settleMorphs(anim); properties?.show(selection); };
+            const apply = values => { names.forEach(n => anim.setMorph(n, values[n] ?? 0)); settleMorphs(anim); showProperties(); };
             apply({});
             history.record({ label: t('viewer.undo.morphReset'), undo: () => apply(before), redo: () => apply({}) });
         },
@@ -3047,7 +3075,7 @@ export async function createPlayer(options = {}) {
         // the model gizmo makes room for the joint's
         if (index >= 0) transformer?.attach(null, null);
         else transformer?.attach(gizmoTarget(selection), selection?.kind ?? null);
-        properties?.show(selection);
+        showProperties();
         loadRender.dirty = true;
     }
     function hideSkeleton() {
@@ -3131,7 +3159,7 @@ export async function createPlayer(options = {}) {
             if (!anim) return;
             const before = anim.poseValues({ round: false });
             if (!Object.keys(before).length) return;
-            const apply = values => blendPose(anim, values, { onDone: () => properties?.show(selection) });
+            const apply = values => blendPose(anim, values, { onDone: () => showProperties() });
             apply({});
             history.record({ label: t('viewer.undo.poseReset'), undo: () => apply(before), redo: () => apply({}) });
         },
@@ -3143,17 +3171,17 @@ export async function createPlayer(options = {}) {
     // apply a pose of the list; `before` = the pose to undo to (all bones away from the import pose)
     function usePose(anim, pose) {
         const before = anim.poseValues({ round: false }), beforeActive = anim.activePose;
-        const apply = () => blendPose(anim, pose.values, { partial: !!pose.partial, onDone: () => { anim.activePose = pose.id; properties?.show(selection); } });
+        const apply = () => blendPose(anim, pose.values, { partial: !!pose.partial, onDone: () => { anim.activePose = pose.id; showProperties(); } });
         apply();
         history.record({
             label: t('viewer.undo.poseApply', { name: pose.name }),
-            undo: () => blendPose(anim, before, { onDone: () => { anim.activePose = beforeActive; properties?.show(selection); } }),
+            undo: () => blendPose(anim, before, { onDone: () => { anim.activePose = beforeActive; showProperties(); } }),
             redo: apply,
         });
     }
     function setUserPoses(anim, list) {
         anim.userPoses = list;
-        properties?.show(selection);
+        showProperties();
     }
     Object.assign(skeletonApi, {
         poses(entry) {
@@ -3175,7 +3203,7 @@ export async function createPlayer(options = {}) {
             const after = [...before, pose];
             setUserPoses(anim, after);
             anim.activePose = pose.id;
-            properties?.show(selection);
+            showProperties();
             history.record({ label: t('viewer.undo.poseSave'), undo: () => setUserPoses(anim, before), redo: () => setUserPoses(anim, after) });
             return pose.id;
         },
@@ -3355,7 +3383,7 @@ export async function createPlayer(options = {}) {
             splatOpacity.markDirty();
             splatEnv.markDirty();
             loadRender.force = true;
-            if (refresh && selection) properties?.show(selection);
+            if (refresh && selection) showProperties();
         };
         apply(after, before.mode !== after.mode || !before.material !== !after.material);
         if (record) history.record({ label: t('properties.splatLook.undo'), mergeKey, undo: () => apply(before, true), redo: () => apply(after, true) });
@@ -3471,7 +3499,7 @@ export async function createPlayer(options = {}) {
         // update the display to the restored state
         sceneGraph.render();
         transformer?.sync();
-        properties?.show(selection);
+        showProperties();
         materialPanel?.refresh(isModelEntry(selection) ? selection.object : null);
         updateHighlight();
         flashStatus(t(redo ? 'status.redone' : 'status.undone', { label }));
@@ -3805,7 +3833,7 @@ export async function createPlayer(options = {}) {
             endFocusPick();
             if (dof.autoFocus) dof.autoFocus = false;
             setFocus(dof.depthOf(hit.point), { label: t('viewer.undo.focusByClick') });
-            properties?.show(selection);
+            showProperties();
             return;
         }
         // skeleton shown: a joint near the pointer is selected before anything behind it
@@ -3831,7 +3859,7 @@ export async function createPlayer(options = {}) {
         const on = splatsOnly();
         viewModeBar?.setHidden({ modes: !has('view-modes'), groups: on ? ['start'] : [] });   // 'start' = explosion
         refreshSceneGraph();
-        properties?.show(selection);
+        showProperties();
     }
     let toneMappingBeforeSplats = null;   // splats switch tone mapping off; restored when they are removed
     let splatToneSet = null;              // the curve the splat scene set (restored only if still that one)
@@ -4133,7 +4161,7 @@ export async function createPlayer(options = {}) {
         const apply = q => {
             if (q) settings.partQuality[node] = q; else delete settings.partQuality[node];
             runLoad('parts');
-            properties?.show(selection);
+            showProperties();
         };
         apply(quality);
         if (record) history.record({ label: t('viewer.undo.partQuality'), undo: () => apply(before), redo: () => apply(quality) });
@@ -4204,7 +4232,7 @@ export async function createPlayer(options = {}) {
             if (err instanceof ImportLimitError) {
                 // too fine: back to the part levels the model actually has
                 settings.partQuality = { ...appliedPartQuality };
-                properties?.show(selection);
+                showProperties();
                 showLimitError(err, 'parts');
                 return;
             }
@@ -5062,7 +5090,7 @@ export async function createPlayer(options = {}) {
             if (changed.length) {
                 const before = changed.map(g => captureTransform(g, 'node'));
                 const identity = { offset: new THREE.Vector3(), rotation: new THREE.Euler(), scale: new THREE.Vector3(1, 1, 1) };
-                const apply = states => { changed.forEach((g, i) => restoreTransform(g, 'node', states ? states[i] : identity)); pathTracing.updateTransforms(); transformer?.sync(); properties?.show(selection); };
+                const apply = states => { changed.forEach((g, i) => restoreTransform(g, 'node', states ? states[i] : identity)); pathTracing.updateTransforms(); transformer?.sync(); showProperties(); };
                 apply(null);
                 history.record({ label: t('viewer.undo.resetModel'), undo: () => apply(before), redo: () => apply(null) });
             }
@@ -6438,7 +6466,7 @@ export async function createPlayer(options = {}) {
             pathTracing.updateLights();
             pathTracing.updateCamera();
             sceneGraph.render();
-            properties?.show(selection);
+            showProperties();
             materialPanel?.setSelection(isModelEntry(selection) ? selection.object : null);
             updateHighlight();
         },
@@ -6810,7 +6838,7 @@ export async function createPlayer(options = {}) {
         };
         history.record({ label: t('properties.environment.undo.hdri'), undo: () => load(before, wasOn, bgBefore), redo: () => load(file.name, true, bgAfter) });
         sceneGraph.render();
-        if (selection?.kind === 'environment') properties?.show(selection);
+        if (selection?.kind === 'environment') showProperties();
         assetsWindow.render();
         updateAssetsTool();
         flashStatus(t('status.hdriDropped', { name: file.name }), 4000);
@@ -6843,7 +6871,7 @@ export async function createPlayer(options = {}) {
             environment.apply({ geometry: true });
         }
         sceneGraph.render();
-        if (selection?.kind === 'environment') properties?.show(selection);
+        if (selection?.kind === 'environment') showProperties();
         assetsWindow.render();
         updateAssetsTool();
     }
@@ -8227,8 +8255,8 @@ export async function createPlayer(options = {}) {
     function makeInstanceUnique(entry) {
         const changed = makeUnique(entry.object);
         if (!changed.length) return;
-        const apply = on => { for (const o of changed) { if (on) o.userData.unique = true; else delete o.userData.unique; } properties?.show(selection); };
-        properties?.show(selection);
+        const apply = on => { for (const o of changed) { if (on) o.userData.unique = true; else delete o.userData.unique; } showProperties(); };
+        showProperties();
         history.record({ label: t('viewer.undo.makeUnique'), undo: () => apply(false), redo: () => apply(true) });
     }
     // node indices made unique (scene state) and their replay

@@ -11,7 +11,7 @@
 //   explode      get() / set({ target })
 //   transform    get() → { mode, attached, values } / set(values, { merge }), setMode(mode), reset(), onChange(fn) – the
 //                gizmo's object (selection, light, section plane)
-//   partSize(entry)                            size of a part (mm, its own orientation) – { x, y, z } | null
+//   partSize(key)                              size of a part (mm, its own orientation) – { x, y, z } | null
 import { Box3, Euler, Matrix4, Vector3, Quaternion } from 'three/webgpu';
 import { viewAngle, setViewAngle } from '../fisheye.js';
 import { localBox } from '../model-instances.js';
@@ -28,7 +28,7 @@ const DOF_KEYS = ['enabled', 'fStop', 'focusDistance', 'blades', 'autoFocus', 's
 const LOOK_KEYS = ['temperature', 'tint', 'contrast', 'saturation'];
 
 /**
- * @param {object} ctx { scene, camera, environment, dof, lens, look, slicer, exploder(), lightByKey(key), lights (lightApi),
+ * @param {object} ctx { scene, camera, environment, dof, lens, look, slicer, exploder(), lightByKey(key), entryByKey(key), lights (lightApi),
  *   onLightChange(), onEnvironmentChange(options), onCameraChange(), onDofChange(), setCameraPose({ position, rotation }),
  *   onSlicerChange(), transformer }
  */
@@ -165,7 +165,7 @@ export function createPanelParams(ctx) {
     };
 
     return { light, environment, camera: cameraParams, dof: dofParams, look: lookParams, lens: lensParams, slicer: slicerParams, explode,
-        transform, partSize: entry => partSize(entry?.object) };
+        transform, partSize: key => partSize(ctx.entryByKey(key)?.object) };
 }
 
 // Size of a part (mm): the box of its meshes in its orientation as imported (rest rotation of the transform, xf.rest)

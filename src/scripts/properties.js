@@ -68,6 +68,11 @@ export class PropertiesPanel {
         ctx.params.transform.onChange(() => this.refresh());
     }
 
+    /**
+     * @param {object|null} entry  the selected Scene Graph entry as plain data (viewer.js panelItem): { key, kind, name,
+     *   owner (surface: the owning solid), parts, groups (multi-selection), sized (has a size), view ({ id, name, free,
+     *   dirty }), viewIds (several cameras) } – everything else is asked by its key; ctx.item(key) gives it anew
+     */
     show(entry) {
         this.entry = entry;
         this.fields = {};
@@ -79,20 +84,20 @@ export class PropertiesPanel {
         this.root.hidden = false;
         const parts = [this._header(entry)];
         // Gaussian splats: no explosion – one cloud without parts (models added to a splat scene have it)
-        const splats = !!this.ctx.splats?.(entry);
+        const splats = !!this.ctx.splats?.(entry.key);
         if (entry.kind === 'node' || entry.kind === 'model') parts.push(...this._transformSection(true, true));
         // no explosion for a model of volumes only (VDB file)
-        if (entry.kind === 'model' && !splats && !this.ctx.volumes?.only(entry)) parts.push(this._explodeRow());
+        if (entry.kind === 'model' && !splats && !this.ctx.volumes?.only(entry.key)) parts.push(this._explodeRow());
         if (splats && (entry.kind === 'model' || entry.kind === 'node')) parts.push(...this._splatLookSection());
-        if (this.ctx.volumes?.list(entry).length) parts.push(this._volumeSection(entry));
-        if ((entry.kind === 'model' || entry.kind === 'node') && this.ctx.morphs?.list(entry).length) parts.push(...this._morphSection(entry));
-        if (this.ctx.skeleton?.available(entry)) parts.push(...this._skeletonSection(entry));
-        const instance = entry.kind === 'node' && this.ctx.instances?.info(entry);
+        if (this.ctx.volumes?.list(entry.key).length) parts.push(this._volumeSection(entry));
+        if ((entry.kind === 'model' || entry.kind === 'node') && this.ctx.morphs?.list(entry.key).length) parts.push(...this._morphSection(entry));
+        if (this.ctx.skeleton?.available(entry.key)) parts.push(...this._skeletonSection(entry));
+        const instance = entry.kind === 'node' && this.ctx.instances?.info(entry.key);
         if (instance) parts.push(this._instanceRow(entry, instance));
-        if (!splats && this.ctx.uvMapping?.available(entry)) parts.push(...this._mappingSection(entry));
-        const bim = (entry.kind === 'node' || entry.kind === 'model') && this.ctx.bim?.(entry);
+        if (!splats && this.ctx.uvMapping?.available(entry.key)) parts.push(...this._mappingSection(entry));
+        const bim = (entry.kind === 'node' || entry.kind === 'model') && this.ctx.bim?.(entry.key);
         if (bim) parts.push(this._bimSection(entry, bim));
-        if (this.ctx.partQuality?.available(entry)) parts.push(this._qualityRow(entry));
+        if (this.ctx.partQuality?.available(entry.key)) parts.push(this._qualityRow(entry));
         else if (entry.kind === 'light') parts.push(...this._lightSection(entry.key));
         else if (entry.key === 'lights' && this.ctx.lights) parts.push(...this._lightsFolderSection());
         else if (entry.kind === 'environment') parts.push(...this._environmentSection());
@@ -101,8 +106,8 @@ export class PropertiesPanel {
         else if (entry.kind === 'missing') parts.push(...this._missingSection(entry));
         else if (entry.kind === 'views') {
             // several saved views (Shift+click): delete them together
-            const del = el('button', BUTTON, t('properties.view.deleteAll', { count: entry.entries.length }));
-            del.onclick = () => this.ctx.cameraViews.removeMany(entry.entries.map(e => e.view));
+            const del = el('button', BUTTON, t('properties.view.deleteAll', { count: entry.viewIds.length }));
+            del.onclick = () => this.ctx.cameraViews.removeMany(entry.viewIds);
             parts.push(el('div', 'mb-1.5 text-white/60', t('properties.view.multiHint')), del);
         }
         // splats with their captured light ignore lights and environment – said where those are edited
@@ -115,7 +120,7 @@ export class PropertiesPanel {
         }
         else if (entry.kind === 'selection') {
             const movable = this.ctx.params.transform.get().attached;
-            const hidden = this.ctx.isHidden?.(entry);
+            const hidden = this.ctx.isHidden?.(entry.key);
             if (movable || hidden) parts.push(this._transformSection(true, true)[0]);   // only mode + reset (or the hint)
             const n = entry.groups;
             const count = n !== entry.parts
@@ -129,6 +134,11 @@ export class PropertiesPanel {
         this.refreshCamera();
     }
 
+    // the panel builds itself again after an own change: the entry's data read anew (a camera's unsaved state …)
+    _rebuild() {
+        this.show(this.entry && (this.ctx.item?.(this.entry.key) ?? this.entry));
+    }
+
     // Re-read values (e.g. after a gizmo drag); do not overwrite the focused field
     refresh() {
         const { values } = this.ctx.params.transform.get();
@@ -140,7 +150,7 @@ export class PropertiesPanel {
         values.position?.forEach((v, i) => set('p' + i, v));
         values.rotation?.forEach((v, i) => set('r' + i, v));
         values.scale?.forEach((v, i) => set('s' + i, v));
-        if (this.fields.size) this.fields.size.textContent = formatSize(this.ctx.params.partSize(this.entry));
+        if (this.fields.size) this.fields.size.textContent = formatSize(this.ctx.params.partSize(this.entry.key));
     }
 
     // IFC (BIM): class, name, GlobalId …, material, property sets and quantities – loaded from the web-ifc worker
@@ -149,7 +159,7 @@ export class PropertiesPanel {
         const box = el('div', 'mt-1.5 max-h-[40cqh] overflow-auto border-t border-white/10 pt-1.5 select-text');
         box.append(el('div', 'text-white/40', t('bim.props.loading')));
         bim.load().then(({ sections }) => {
-            if (this.entry !== entry) return;
+            if (this.entry?.key !== entry.key) return;
             if (!sections.length) { box.replaceChildren(el('div', 'text-white/40', t('bim.props.none'))); return; }
             box.replaceChildren(...sections.map((sec, i) => {
                 const details = document.createElement('details');
@@ -170,7 +180,7 @@ export class PropertiesPanel {
                 return details;
             }));
         }).catch(err => {
-            if (err?.name === 'AbortError' || this.entry !== entry) return;
+            if (err?.name === 'AbortError' || this.entry?.key !== entry.key) return;
             box.replaceChildren(el('div', 'text-red-300', t('bim.props.error', { message: err.message })));
         });
         return box;
@@ -180,14 +190,14 @@ export class PropertiesPanel {
         const h = el('div', 'mb-1.5 flex items-baseline justify-between gap-2');
         h.append(
             el('span', 'truncate font-medium', entry.name),
-            el('span', 'shrink-0 truncate text-white/40', (entry.kind === 'surface' ? entry.parent?.name : KIND_LABEL[entry.kind] && t(KIND_LABEL[entry.kind])) || ''),   // surface group: owning solid
+            el('span', 'shrink-0 truncate text-white/40', (entry.kind === 'surface' ? entry.owner : KIND_LABEL[entry.kind] && t(KIND_LABEL[entry.kind])) || ''),   // surface group: owning solid
         );
         return h;
     }
 
     _transformSection(withRotation, withScale = false) {
         // hidden: not editable (no gizmo, no fields)
-        if (this.ctx.isHidden?.(this.entry)) return [el('div', 'mb-1.5 text-white/50', t('properties.transform.hiddenHint'))];
+        if (this.ctx.isHidden?.(this.entry.key)) return [el('div', 'mb-1.5 text-white/50', t('properties.transform.hiddenHint'))];
         const tf = this.ctx.params.transform, current = tf.get().mode;
         const modes = el('div', 'mb-1.5 flex gap-1');
         const iconButton = (className, icon, title, label) => {
@@ -200,12 +210,12 @@ export class PropertiesPanel {
         const mk = mode => {
             const b = iconButton(current === mode ? BUTTON_ACTIVE : BUTTON, TRANSFORM_ICONS[mode],
                 t(`properties.transform.modeTitle.${mode}`), t(`properties.transform.${mode}`));
-            b.onclick = () => { tf.setMode(mode); this.show(this.entry); };
+            b.onclick = () => { tf.setMode(mode); this._rebuild(); };
             return b;
         };
         // locked (no moving, no materials dropped onto it): modes off, no fields – the lock button toggles it for this
         // part and everything below it
-        const locked = !!this.ctx.lock?.isLocked(this.entry);
+        const locked = !!this.ctx.lock?.isLocked(this.entry.key);
         modes.append(mk('translate'));
         if (withRotation) modes.append(mk('rotate'));
         if (withScale) modes.append(mk('scale'));
@@ -213,7 +223,7 @@ export class PropertiesPanel {
         if (this.ctx.lock && (this.entry?.kind === 'node' || this.entry?.kind === 'model')) {
             const lock = iconButton(locked ? BUTTON_ACTIVE : BUTTON, TRANSFORM_ICONS[locked ? 'lock' : 'unlock'],
                 t(locked ? 'properties.transform.unlockTitle' : 'properties.transform.lockTitle'), t(locked ? 'properties.transform.unlock' : 'properties.transform.lock'));
-            lock.onclick = () => this.ctx.lock.set(this.entry, !locked);
+            lock.onclick = () => this.ctx.lock.set(this.entry.key, !locked);
             modes.append(lock);
         }
         if (locked) return [modes, el('div', 'mb-1.5 text-white/50', t('properties.transform.lockedHint'))];
@@ -225,7 +235,7 @@ export class PropertiesPanel {
         const rows = [modes, this._vectorRow(t('properties.transform.position'), 'p', (v, drag) => tf.set({ position: v }, { merge: drag }))];
         if (withRotation) rows.push(this._vectorRow(t('properties.transform.rotation'), 'r', (v, drag) => tf.set({ rotation: v }, { merge: drag })));
         if (withScale) rows.push(this._vectorRow(t('properties.transform.scaling'), 's', (v, drag) => tf.set({ scale: v }, { merge: drag })));
-        if (withScale && this.entry?.object) {
+        if (withScale && this.entry?.sized) {
             const value = el('span', 'truncate tabular-nums text-white/80 select-text');
             this.fields.size = value;
             const row = this._row(t('properties.transform.size'), value);
@@ -249,17 +259,17 @@ export class PropertiesPanel {
     _morphSection(entry) {
         const api = this.ctx.morphs;
         const rows = [el('div', 'mt-2 mb-0.5 text-white/50', t('properties.morphs.title'))];
-        for (const { name, value } of api.list(entry)) {
+        for (const { name, value } of api.list(entry.key)) {
             let before = value;
-            const row = this._rangeRow(name, value, 0, 1, 0.01, v => api.set(entry, name, v), { onStart: () => { before = api.get(entry, name); } });
+            const row = this._rangeRow(name, value, 0, 1, 0.01, v => api.set(entry.key, name, v), { onStart: () => { before = api.get(entry.key, name); } });
             const [range, num] = row.querySelectorAll('input');
-            range.addEventListener('change', () => api.end(entry, name, before));
-            num.addEventListener('focus', () => { before = api.get(entry, name); });
-            num.addEventListener('change', () => api.end(entry, name, before));
+            range.addEventListener('change', () => api.end(entry.key, name, before));
+            num.addEventListener('focus', () => { before = api.get(entry.key, name); });
+            num.addEventListener('change', () => api.end(entry.key, name, before));
             rows.push(row);
         }
         const reset = el('button', BUTTON + ' mt-1', t('properties.morphs.reset'));
-        reset.onclick = () => { api.reset(entry); this.show(this.entry); };
+        reset.onclick = () => { api.reset(entry.key); this._rebuild(); };
         rows.push(reset);
         return rows;
     }
@@ -267,9 +277,9 @@ export class PropertiesPanel {
     // Skeleton of a skinned model: show bones + joints, the clicked joint (its gizmo: E rotate, W move), pose reset
     _skeletonSection(entry) {
         const api = this.ctx.skeleton;
-        const shown = api.shown(entry);
+        const shown = api.shown(entry.key);
         const rows = [el('div', 'mt-2 mb-0.5 text-white/50', t('properties.skeleton.title'))];
-        rows.push(this._checkRow(t('properties.skeleton.show'), t('properties.skeleton.showTitle'), shown, v => { api.show(entry, v); this.show(this.entry); }));
+        rows.push(this._checkRow(t('properties.skeleton.show'), t('properties.skeleton.showTitle'), shown, v => { api.show(entry.key, v); this._rebuild(); }));
         if (shown) {
             const joint = api.joint();
             rows.push(el('div', 'mb-1 truncate text-white/60', joint ? t('properties.skeleton.joint', { name: joint }) : t('properties.skeleton.hint')));
@@ -278,11 +288,11 @@ export class PropertiesPanel {
         const buttons = el('div', 'mt-1 flex flex-wrap gap-1');
         const save = el('button', BUTTON, t('properties.skeleton.savePose'));
         save.title = t('properties.skeleton.savePoseTitle');
-        save.onclick = () => { this._renaming = api.save(entry); this.show(this.entry); };
+        save.onclick = () => { this._renaming = api.save(entry.key); this._rebuild(); };
         buttons.append(save);
-        if (api.posed(entry)) {
+        if (api.posed(entry.key)) {
             const reset = el('button', BUTTON, t('properties.skeleton.reset'));
-            reset.onclick = () => api.reset(entry);
+            reset.onclick = () => api.reset(entry.key);
             buttons.append(reset);
         }
         rows.push(buttons);
@@ -293,7 +303,7 @@ export class PropertiesPanel {
     // be renamed (pencil, or right after saving) and deleted
     _poseList(entry) {
         const api = this.ctx.skeleton;
-        const poses = api.poses(entry);
+        const poses = api.poses(entry.key);
         if (!poses.length) return [];
         const list = el('div', 'mt-1 flex flex-col gap-0.5');
         for (const pose of poses) {
@@ -307,8 +317,8 @@ export class PropertiesPanel {
                     if (done) return;
                     done = true;
                     this._renaming = null;
-                    if (ok) api.rename(entry, pose.id, name.value);
-                    this.show(this.entry);
+                    if (ok) api.rename(entry.key, pose.id, name.value);
+                    this._rebuild();
                 };
                 name.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') { e.stopPropagation(); finish(false); } });
                 name.addEventListener('blur', () => finish(true));
@@ -319,17 +329,17 @@ export class PropertiesPanel {
             }
             const use = el('button', (pose.active ? BUTTON_ACTIVE : BUTTON) + ' min-w-0 flex-1 truncate text-left', pose.name);
             use.title = t(pose.user ? 'properties.skeleton.applyPose' : 'properties.skeleton.applyFilePose', { name: pose.name });
-            use.onclick = () => api.apply(entry, pose.id);
+            use.onclick = () => api.apply(entry.key, pose.id);
             row.append(use);
             if (pose.user) {
                 const rename = el('button', BUTTON + ' shrink-0 px-1');
                 rename.innerHTML = ICON_PENCIL;
                 rename.title = rename.ariaLabel = t('properties.skeleton.renamePose');
-                rename.onclick = () => { this._renaming = pose.id; this.show(this.entry); };
+                rename.onclick = () => { this._renaming = pose.id; this._rebuild(); };
                 const remove = el('button', BUTTON + ' shrink-0 px-1');
                 remove.innerHTML = ICON_CLOSE;
                 remove.title = remove.ariaLabel = t('properties.skeleton.deletePose');
-                remove.onclick = () => api.remove(entry, pose.id);
+                remove.onclick = () => api.remove(entry.key, pose.id);
                 row.append(rename, remove);
             }
             list.append(row);
@@ -378,13 +388,13 @@ export class PropertiesPanel {
         const api = this.ctx.volumes;
         const box = el('div');
         const fill = () => {
-            const volumes = api.list(entry);
+            const volumes = api.list(entry.key);   // [{ name, look (null until the look module is loaded) }]
             const rows = [];
             for (const [i, volume] of volumes.entries()) {
-                const look = api.effective(volume);
+                const { look } = volume;
                 if (!look) continue;
                 const key = name => `volume-${name}-${i}-${entry.key}`;
-                const set = name => v => api.set(volume, { [name]: v }, { mergeKey: key(name) });
+                const set = name => v => api.set(entry.key, i, { [name]: v }, { mergeKey: key(name) });
                 const title = volumes.length > 1 ? t('properties.volume.titleNamed', { name: volume.name }) : t('properties.volume.title');
                 rows.push(el('div', 'mt-2 mb-0.5 text-white/50', title));
                 const density = this._rangeRow(t('properties.volume.density'), look.density, 0, 10, 0.01, set('density'), this._dragHooks());
@@ -409,8 +419,8 @@ export class PropertiesPanel {
             }
             box.replaceChildren(...rows);
         };
-        if (api.list(entry).every(v => api.effective(v))) fill();
-        else api.load().then(() => { if (this.entry === entry) fill(); }).catch(err => console.warn('[Volumes] panel', err));
+        if (api.list(entry.key).every(v => v.look)) fill();
+        else api.load().then(() => { if (this.entry?.key === entry.key) fill(); }).catch(err => console.warn('[Volumes] panel', err));
         return box;
     }
 
@@ -419,10 +429,10 @@ export class PropertiesPanel {
         const pq = this.ctx.partQuality;
         const select = el('select', INPUT.replace('text-right', 'text-left') + ' cursor-pointer');
         select.title = t('properties.quality.title');
-        select.append(new Option(t('properties.quality.inherited', { quality: t(`tessellation.quality.${pq.inherited(entry)}`) }), ''));
+        select.append(new Option(t('properties.quality.inherited', { quality: t(`tessellation.quality.${pq.inherited(entry.key)}`) }), ''));
         for (const q of pq.presets) select.append(new Option(t(`tessellation.quality.${q}`), q));
-        select.value = pq.get(entry);
-        select.onchange = () => pq.set(entry, select.value);
+        select.value = pq.get(entry.key);
+        select.onchange = () => pq.set(entry.key, select.value);
         return this._row(t('properties.quality.label'), select);
     }
 
@@ -492,7 +502,7 @@ export class PropertiesPanel {
         }
         if (light.shadow && kind !== 'ambient') {
             rows.push(this._checkRow(t('properties.light.shadow'), t('properties.light.shadowTitle'), light.castShadow, this._tracked(t('properties.light.undo.shadow'), null,
-                () => params.get(key).castShadow, v => { params.set(key, { castShadow: v }); this.show(this.entry); })));
+                () => params.get(key).castShadow, v => { params.set(key, { castShadow: v }); this._rebuild(); })));
         } else if (light.area) {
             rows.push(el('div', 'mb-1 text-white/40', t('properties.light.areaShadowHint')));
         }
@@ -604,7 +614,7 @@ export class PropertiesPanel {
             this._rangeRow(t(label), env[key], min, max, step, tracked(t(undo), mergeKey, key), this._dragHooks());
         const section = (id, key, build) => rows.push(...this._section(id, t(`properties.environment.${key}`), t(`properties.environment.${key}Title`), env[key], v => {
             tracked(t(`properties.environment.undo.${key}`), null, key)(v);
-            this.show(this.entry);
+            this._rebuild();
         }, build));
         section('env-ground', 'ground', () => [
             range('groundRadius', 'properties.environment.size', 'properties.environment.undo.size', 'env-ground-size', 0.001, 10, 0.001),
@@ -636,7 +646,7 @@ export class PropertiesPanel {
         const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => lens.get('shafts')[key], v => lens.set('shafts', { [key]: v }));
         return this._section('shafts', t('properties.lens.shafts'), t('properties.lens.shaftsTitle'), sh.enabled, v => {
             set(t('properties.lens.undo.shafts'), 'enabled')(v);
-            this.show(this.entry);
+            this._rebuild();
         }, () => {
             const length = this._rangeRow(t('properties.lens.length'), sh.length, 0, 1, 0.01, set(t('properties.lens.undo.shaftsLength'), 'length', 'shafts-length'));
             length.title = t('properties.lens.shaftsLengthTitle');
@@ -666,7 +676,7 @@ export class PropertiesPanel {
             params.set(draft);
             const after = JSON.stringify(read());
             if (before !== after) this.ctx.record?.({ label: t('properties.environment.undo.background'), mergeKey: mergeKey || undefined, undo: () => restore(before), redo: () => restore(after) });
-            if (redraw) this.show(this.entry);
+            if (redraw) this._rebuild();
         };
         const gradient = env.backdrop && env.backdrop.type !== 'solid' ? env.backdrop : DEFAULT;
         const mode = env.background ? 'hdri' : env.backdrop?.type === 'solid' ? 'color' : 'gradient';
@@ -792,20 +802,20 @@ export class PropertiesPanel {
         const name = el('input', INPUT.replace('text-right', 'text-left'));
         name.type = 'text';
         name.value = view.name;
-        name.addEventListener('change', () => api.rename(view, name.value.trim() || view.name));
+        name.addEventListener('change', () => api.rename(view.id, name.value.trim() || view.name));
         name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
-        const save = button('save', t('properties.view.overwrite'), t('properties.view.overwriteTitle'), () => api.overwrite(view));
-        const reset = button('reset', t('properties.view.reset'), t('properties.view.resetTitle'), () => api.reset(view));
+        const save = button('save', t('properties.view.overwrite'), t('properties.view.overwriteTitle'), () => api.overwrite(view.id));
+        const reset = button('reset', t('properties.view.reset'), t('properties.view.resetTitle'), () => api.reset(view.id));
         const buttons = el('div', 'mt-1 mb-1.5 flex flex-wrap gap-1');
         buttons.append(save, reset,
-            button('delete', t('properties.view.delete'), t('properties.view.deleteTitle'), () => api.remove(view), ' ml-auto hover:text-red-300'));
+            button('delete', t('properties.view.delete'), t('properties.view.deleteTitle'), () => api.remove(view.id), ' ml-auto hover:text-red-300'));
         const state = el('div');
         Object.assign(this.fields, { viewState: state, viewSave: save, viewReset: reset });
         this.refreshViewState(view);
         return [this._row(t('properties.view.name'), name), state, buttons, ...settings];
     }
 
-    /** a camera became unsaved / saved again: hint and Save/Reset buttons (the rest of the panel stays) */
+    /** a camera became unsaved / saved again ({ dirty }): hint and Save/Reset buttons (the rest of the panel stays) */
     refreshViewState(view) {
         const { viewState: state, viewSave: save, viewReset: reset } = this.fields;
         if (!state?.isConnected) return;
@@ -830,9 +840,9 @@ export class PropertiesPanel {
     _missingSection(entry) {
         const api = this.ctx.missingModels;
         const relink = el('button', BUTTON, t('properties.missing.relink'));
-        relink.onclick = () => api.relink(entry);
+        relink.onclick = () => api.relink(entry.key);
         const remove = el('button', BUTTON, t('properties.missing.remove'));
-        remove.onclick = () => api.remove(entry);
+        remove.onclick = () => api.remove(entry.key);
         const buttons = el('div', 'mt-1 flex flex-wrap gap-1');
         buttons.append(relink, remove);
         return [el('div', 'text-white/50', t('properties.missing.hint')), buttons];
@@ -866,7 +876,7 @@ export class PropertiesPanel {
         rows.push(...this._section('dof', t('properties.dof.label'), t(splats ? 'properties.dof.titleSplats' : 'properties.dof.title'), dof.enabled, v => {
             if (v && !params.get().focusSet) this.ctx.focusOnTarget({ record: false });
             set(t('properties.dof.undo.enabled'), 'enabled')(v);
-            this.show(this.entry);
+            this._rebuild();
         }, () => {
             const sub = [];
             // focus: pause path tracing while dragging so the plane is visible in the preview
@@ -883,14 +893,14 @@ export class PropertiesPanel {
             pick.onclick = () => this.ctx.onPickFocus();
             const target = el('button', BUTTON, t('properties.dof.target'));
             target.title = t('properties.dof.targetTitle');
-            target.onclick = () => { this.ctx.focusOnTarget(); this.show(this.entry); };
+            target.onclick = () => { this.ctx.focusOnTarget(); this._rebuild(); };
             pick.disabled = target.disabled = dof.autoFocus;
             if (dof.autoFocus) pick.className = target.className = BUTTON + ' opacity-40';
             sub.push(this._row(t('properties.dof.focus'), pick, target));
             sub.push(this._checkRow(t('properties.dof.autoFocus'), t('properties.dof.autoFocusTitle'), dof.autoFocus, v => {
                 set(t('properties.dof.undo.autoFocus'), 'autoFocus')(v);
                 if (v) this.ctx.focusOnTarget({ record: false });
-                this.show(this.entry);
+                this._rebuild();
             }));
 
             sub.push(this._rangeRow(t('properties.dof.fStop'), dof.fStop, 0.5, 22, 0.1, set(t('properties.dof.undo.fStop'), 'fStop', 'dof-fstop')));
@@ -902,7 +912,7 @@ export class PropertiesPanel {
             blades.onchange = () => setBlades(Number(blades.value));
             if (!splats) sub.push(this._row(t('properties.dof.bokeh'), blades));
             // display only (drawn over the picture every frame): no onDofChange – that restarted the path tracer
-            sub.push(this._checkRow(t('properties.dof.plane'), t('properties.dof.planeTitle'), dof.showPlane, v => { params.set({ showPlane: v }); this.show(this.entry); }));
+            sub.push(this._checkRow(t('properties.dof.plane'), t('properties.dof.planeTitle'), dof.showPlane, v => { params.set({ showPlane: v }); this._rebuild(); }));
             // legend of the blur tint (dof.js: green sharp → red very blurred)
             if (dof.showPlane && !splats) {
                 const rgb = c => `rgb(${c.map(v => Math.round(v * 255)).join(' ')})`;
@@ -939,7 +949,7 @@ export class PropertiesPanel {
             reset.onclick = () => {
                 const { toneMappings, ...before } = params.get();
                 const neutral = { temperature: 6500, tint: 0, contrast: 1, saturation: 1, exposure: 0, toneMapping: 'neutral' };
-                const apply = values => { params.set(values); this.show(this.entry); };
+                const apply = values => { params.set(values); this._rebuild(); };
                 apply(neutral);
                 this.ctx.record?.({ label: t('properties.look.undo.reset'), undo: () => apply(before), redo: () => apply(neutral) });
             };
@@ -963,7 +973,7 @@ export class PropertiesPanel {
         const effect = (group, build) => {
             rows.push(...this._section(group, t(`properties.lens.${group}`), t(`properties.lens.${group}Title`), lens[group].enabled, v => {
                 set(group, t(`properties.lens.undo.${group}`), 'enabled')(v);
-                this.show(this.entry);
+                this._rebuild();
             }, build));
         };
         effect('bloom', () => {
@@ -1019,7 +1029,7 @@ export class PropertiesPanel {
         for (const k of STYLE_MODES) mode.append(new Option(t(`properties.style.modes.${k}`), k));
         mode.value = style.mode;
         mode.title = t('properties.style.modeTitle');
-        const setMode = this._tracked(t('properties.style.undo.mode'), null, () => params.get('style').mode, v => { params.set('style', { mode: v }); this.show(this.entry); });
+        const setMode = this._tracked(t('properties.style.undo.mode'), null, () => params.get('style').mode, v => { params.set('style', { mode: v }); this._rebuild(); });
         mode.onchange = () => setMode(mode.value);
         // sliders per look: [key, label, min, max, step]
         const SLIDERS = {
@@ -1076,7 +1086,7 @@ export class PropertiesPanel {
         if (!info.unique) {
             const b = el('button', BUTTON, t('properties.instance.makeUnique'));
             b.title = t('properties.instance.makeUniqueTitle');
-            b.onclick = () => this.ctx.instances.makeUnique(entry);
+            b.onclick = () => this.ctx.instances.makeUnique(entry.key);
             box.append(b);
         }
         return box;
@@ -1086,25 +1096,25 @@ export class PropertiesPanel {
     // inherited gives the node its own mapping (starting from the inherited values)
     _mappingSection(entry) {
         const api = this.ctx.uvMapping;
-        const { own, inherited, from, below } = api.get(entry);
+        const { own, inherited, from, below } = api.get(entry.key);
         const shown = own || inherited || DEFAULT_MAPPING;
         // undo/redo on the mappings of this node and the nodes below (a change replaces those below – undo brings them
         // back), as JSON – comparable. A new value = { own, below: [] }.
         // The panel is rebuilt unless a slider of it is being dragged (undo/redo and type changes rebuild it)
         const write = this._tracked(t('properties.mapping.undo'), `mapping-${entry.key}`,
-            () => JSON.stringify(api.snapshot(entry)), json => {
-                const before = api.get(entry).own;
+            () => JSON.stringify(api.snapshot(entry.key)), json => {
+                const before = api.get(entry.key).own;
                 const list = JSON.parse(json);
-                if (Array.isArray(list)) api.restore(entry, list);
-                else api.set(entry, list.own);
-                const after = api.get(entry).own;
-                if (!live || !before !== !after || before?.type !== after?.type) this.show(this.entry);
+                if (Array.isArray(list)) api.restore(entry.key, list);
+                else api.set(entry.key, list.own);
+                const after = api.get(entry.key).own;
+                if (!live || !before !== !after || before?.type !== after?.type) this._rebuild();
             });
         const set = mapping => write(JSON.stringify({ own: mapping }));
         let live = false;
         const change = patch => {
             live = true;
-            try { set({ ...(api.get(entry).own || shown), ...patch }); } finally { live = false; }
+            try { set({ ...(api.get(entry.key).own || shown), ...patch }); } finally { live = false; }
         };
         const select = (options, value, label, onChange) => {
             const box = el('select', INPUT.replace('text-right', 'text-left') + ' cursor-pointer');
@@ -1117,7 +1127,7 @@ export class PropertiesPanel {
         // inherited: first entry = no own mapping; otherwise "standard" without scale is the same as none
         const types = MAPPING_TYPES.map(k => [k, typeName(k)]);
         if (inherited) types.unshift(['', t('properties.mapping.inherited', { type: typeName(inherited.type), name: from })]);
-        const plain = v => !inherited && isPlain({ ...api.get(entry).own, type: v });
+        const plain = v => !inherited && isPlain({ ...api.get(entry.key).own, type: v });
         const type = select(types, own ? own.type : inherited ? '' : 'standard', t('properties.mapping.type'),
             v => set(!v || plain(v) ? null : { ...shown, type: v }));
         type.title = t('properties.mapping.typeTitle');
