@@ -2353,7 +2353,7 @@ export async function createPlayer(options = {}) {
         // order as in the list (the path tracer's light order: light passes, shadow catcher)
         lightsGroup.children.sort((a, b) => (list.indexOf(a) + 1 || 1e9) - (list.indexOf(b) + 1 || 1e9));
         if (selection?.kind === 'light' && !list.includes(selection.object)) sceneGraph.select(null);
-        if (iesEditor.now?.isOpen && !list.includes(iesEditor.now.light)) iesEditor.now.close();   // its light was deleted
+        if (iesEditor.now?.isOpen && !list.some(l => l.userData.key === iesEditor.now.lightKey)) iesEditor.now.close();   // its light was deleted
         lightsChanged();
     }
     const lightNameOf = kind => {
@@ -2419,7 +2419,7 @@ export async function createPlayer(options = {}) {
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
                 if (selection?.kind === 'light' && selection.object === light) showProperties();
-                if (iesEditor.now?.isOpen && iesEditor.now.light === light) iesEditor.now.load(light);
+                if (iesEditor.now?.isOpen && iesEditor.now.lightKey === light.userData.key) iesEditor.now.load(light.userData.key);
             };
             try { await apply(ies); } catch (err) {
                 showError(err, { title: t('status.iesFailed', { name: ies.name ?? '' }) });
@@ -2435,7 +2435,7 @@ export async function createPlayer(options = {}) {
         },
         // IES editor (ies-editor.js): light distribution of this light – edited live, one undo step per change
         async editIes(light) {
-            (await iesEditor.get()).open(light);
+            (await iesEditor.get()).open(lightEntry(light).key);
         },
         // file picker for an .ies file
         pickIes(light = null) {
@@ -2492,10 +2492,13 @@ export async function createPlayer(options = {}) {
 
     // IES editor window (loaded on first use)
     const iesEditor = lazy(async () => new (await import('./ies-editor.js')).IesEditor(dom.getElementById('ies-editor'), {
-        profile: light => profileValues(light),
+        // the light by its Scene Graph key (lightByKey)
+        name: key => lightByKey(key)?.name ?? '',
+        profile: key => profileValues(lightByKey(key)),
         // the light's edited shape, or its profile as editable planes (own profile, file: symmetric → one curve, asymmetric
         // → four planes)
-        shape: light => {
+        shape: key => {
+            const light = lightByKey(key);
             const ies = light.userData.rindr?.ies;
             if (ies?.curve) return { mode: 'rot', planes: [ies.curve, ies.curve, ies.curve, ies.curve] };
             if (ies?.planes) return { mode: ies.mode ?? 'free', planes: ies.planes };
@@ -2503,7 +2506,8 @@ export async function createPlayer(options = {}) {
             return { mode: rows === 1 ? 'rot' : 'free', planes: planesFromValues(values, rows) };
         },
         presets: Object.keys(IES_PROFILES),
-        onPreview: (light, shape) => {
+        onPreview: (key, shape) => {
+            const light = lightByKey(key);
             setIesShape(light, shape);
             markShadowsDirty();
             loadRender.force = true;
@@ -2513,19 +2517,21 @@ export async function createPlayer(options = {}) {
             if (active) pathTracing.beginInteraction();
             else { pathTracing.endInteraction(); pathTracing.updateLights(); }
         },
-        onCommit: (light, before, after) => {
+        onCommit: (key, before, after) => {
+            const light = lightByKey(key);
             const apply = shape => {
                 setIesShape(light, shape);
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
-                if (iesEditor.now?.isOpen && iesEditor.now.light === light) iesEditor.now.load(light);
+                if (iesEditor.now?.isOpen && iesEditor.now.lightKey === light.userData.key) iesEditor.now.load(light.userData.key);
                 if (selection?.kind === 'light' && selection.object === light) showProperties();
             };
             apply(after);
             history.record({ label: t('viewer.undo.iesProfile'), undo: () => apply(before), redo: () => apply(after) });
         },
-        onPreset: (light, id) => lightApi.setIes(light, { id }),
-        onExport: (light, text) => {
+        onPreset: (key, id) => lightApi.setIes(lightByKey(key), { id }),
+        onExport: (key, text) => {
+            const light = lightByKey(key);
             const a = document.createElement('a');
             a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
             a.download = `${light.name.replace(/[\\/:*?"<>|]+/g, '_') || 'rindr'}.ies`;

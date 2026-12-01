@@ -25,16 +25,16 @@ const IMAGE = 128;   // light image resolution (per view)
 export class IesEditor {
     /**
      * @param {HTMLElement} root
-     * @param {{ profile: (light) => { rows: number, values: Float32Array },
-     *           shape: (light) => { mode: 'rot'|'axes'|'free', planes: number[][][] },
-     *           presets: string[], onPreview: (light, shape) => void, onDrag: (active: boolean) => void,
-     *           onCommit: (light, before, after) => void, onPreset: (light, id) => Promise<void>,
-     *           onExport: (light, text) => void, onClose?: () => void }} hooks
+     * @param {{ profile: (lightKey) => { rows: number, values: Float32Array },
+     *           shape: (lightKey) => { mode: 'rot'|'axes'|'free', planes: number[][][] },
+     *           presets: string[], onPreview: (lightKey, shape) => void, onDrag: (active: boolean) => void,
+     *           onCommit: (lightKey, before, after) => void, onPreset: (lightKey, id) => Promise<void>,
+     *           onExport: (lightKey, text) => void, name: lightKey => string, onClose?: () => void }} hooks
      */
     constructor(root, hooks) {
         this.root = root;
         this.hooks = hooks;
-        this.light = null;
+        this.lightKey = null;
         this.mode = 'rot';       // symmetry: 'rot' (one curve) | 'axes' (C0 = C180, C90 = C270) | 'free' (four planes)
         this.planes = null;      // [C0, C90, C180, C270] – curves [[angle°, value], …] (the symmetric modes keep copies)
         this.view = 0;           // shown plane pair: 0 = C0–C180, 1 = C90–C270
@@ -87,16 +87,16 @@ export class IesEditor {
         preset.onchange = async () => {
             const id = preset.value;
             preset.value = '';
-            if (!id || !this.light) return;
-            await hooks.onPreset(this.light, id);
-            this.load(this.light);
+            if (!id || !this.lightKey) return;
+            await hooks.onPreset(this.lightKey, id);
+            this.load(this.lightKey);
         };
-        this.$('[data-export]').onclick = () => this.light && hooks.onExport(this.light, this._iesText());
+        this.$('[data-export]').onclick = () => this.lightKey && hooks.onExport(this.lightKey, this._iesText());
         this.$('[data-close]').onclick = () => this.close();
         this.$('[data-false]').onchange = e => { this.falseColour = e.target.checked; this._drawImages(); };
         // symmetry: the curves carry over (to rotational: the C0 plane), one undo step
         this.$('[data-mode]').onchange = e => {
-            if (!this.light) return;
+            if (!this.lightKey) return;
             const before = this._shape();
             const mode = e.target.value, [c0, c90] = this.planes;
             this.planes = mode === 'rot' ? [c0, c0, c0, c0] : mode === 'axes' ? [c0, c90, c0, c90] : this.planes;
@@ -105,7 +105,7 @@ export class IesEditor {
             if (mode === 'rot') this.view = 0;
             this.sel = null;
             this._edited();
-            this.hooks.onCommit(this.light, before, this._shape());
+            this.hooks.onCommit(this.lightKey, before, this._shape());
         };
         for (const b of root.querySelectorAll('[data-view]')) b.onclick = () => { this.view = Number(b.dataset.view); this.sel = null; this._refresh(); };
         this._setupPolar();
@@ -115,19 +115,19 @@ export class IesEditor {
 
     get isOpen() { return !this.root.hidden; }
 
-    /** edit this IES light */
-    open(light) {
+    /** edit this IES light (its Scene Graph key) */
+    open(key) {
         this.root.hidden = false;
         this.window.apply();
-        this.load(light);
+        this.load(key);
     }
 
     /** (re)read the light – after opening, a template, undo/redo */
-    load(light) {
-        this.light = light;
-        this.$('[data-name]').textContent = light.name;
-        this.profile = this.hooks.profile(light);
-        const shape = this.hooks.shape(light);
+    load(key) {
+        this.lightKey = key;
+        this.$('[data-name]').textContent = this.hooks.name(key);
+        this.profile = this.hooks.profile(key);
+        const shape = this.hooks.shape(key);
         this.mode = shape.mode;
         this.planes = shape.planes.map(c => c.map(q => [...q]));
         if (this.mode === 'rot') this.view = 0;
@@ -138,7 +138,7 @@ export class IesEditor {
     close() {
         if (this.root.hidden) return;
         this.root.hidden = true;
-        this.light = null;
+        this.lightKey = null;
         this.hooks.onClose?.();
     }
 
@@ -301,7 +301,7 @@ export class IesEditor {
         };
         let drag = null;
         c.addEventListener('pointerdown', e => {
-            if (!this.light || e.button !== 0) return;
+            if (!this.lightKey || e.button !== 0) return;
             const g = this._geometry(), hit = nearest(g, local(e));
             this.sel = hit && { p: hit.p, i: hit.i };
             this._drawPolar();
@@ -329,13 +329,13 @@ export class IesEditor {
             drag = null;
             this.hooks.onDrag(false);
             const after = this._shape();
-            if (JSON.stringify(before) !== JSON.stringify(after)) this.hooks.onCommit(this.light, before, after);
+            if (JSON.stringify(before) !== JSON.stringify(after)) this.hooks.onCommit(this.lightKey, before, after);
         };
         c.addEventListener('pointerup', end);
         c.addEventListener('pointercancel', end);
         // double click: a point on the curve of that half at that angle
         c.addEventListener('dblclick', e => {
-            if (!this.light) return;
+            if (!this.lightKey) return;
             const g = this._geometry();
             const [a, , side] = polarOf(g, local(e));
             const half = this._halves().find(h => h.side === side), p = this._canonical(half.p), curve = this.planes[p];
@@ -346,7 +346,7 @@ export class IesEditor {
             this.sel = { p, i: curve.findIndex(q => q[0] === a) };
             this._syncCopies();
             this._edited();
-            this.hooks.onCommit(this.light, before, this._shape());
+            this.hooks.onCommit(this.lightKey, before, this._shape());
         });
         // Del: remove the selected point (not the ends)
         this.root.tabIndex = -1;
@@ -361,7 +361,7 @@ export class IesEditor {
             this.sel = null;
             this._syncCopies();
             this._edited();
-            this.hooks.onCommit(this.light, before, this._shape());
+            this.hooks.onCommit(this.lightKey, before, this._shape());
         });
         c.addEventListener('pointerdown', () => this.root.focus({ preventScroll: true }));
     }
@@ -376,8 +376,8 @@ export class IesEditor {
 
     // the shape changed: onto the light (live), shown from its profile
     _edited() {
-        this.hooks.onPreview(this.light, this._shape());
-        this.profile = this.hooks.profile(this.light);
+        this.hooks.onPreview(this.lightKey, this._shape());
+        this.profile = this.hooks.profile(this.lightKey);
         this._refresh();
     }
 
@@ -462,7 +462,7 @@ export class IesEditor {
         const vertical = Array.from({ length: 181 }, (_, i) => i);
         const symmetric = this.profile.rows === 1;
         const horizontal = symmetric ? [0] : Array.from({ length: 360 }, (_, i) => i);
-        const lines = ['IESNA:LM-63-2002', `[LUMINAIRE] ${this.light.name}`, '[MANUFAC] RINDR IES editor', 'TILT=NONE',
+        const lines = ['IESNA:LM-63-2002', `[LUMINAIRE] ${this.hooks.name(this.lightKey)}`, '[MANUFAC] RINDR IES editor', 'TILT=NONE',
             `1 -1 1 ${vertical.length} ${horizontal.length} 1 2 0 0 0`, '1 1 0'];
         const wrap = list => { const out = []; for (let i = 0; i < list.length; i += 10) out.push(list.slice(i, i + 10).join(' ')); return out; };
         lines.push(...wrap(vertical), ...wrap(horizontal));

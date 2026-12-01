@@ -80,7 +80,7 @@ Bereiche fragt es per Schlüssel bzw. Kamera-ID: Licht-Befehle (`panelLights`), 
 UV-Mapping, Instanzen (`byKey` – Schnittstellen, die einen Eintrag nehmen, über `panelEntry(key)`: die Auswahl selbst,
 wenn ihr Schlüssel passt – Mehrfachauswahl, mehrere Kameras –, sonst der Scene Graph), Volumen (Liste `{ name, look }`,
 Ändern per Index), Sperren, Ausgeblendet, fehlende Modelle, BIM, Splats.
-Material-Panel: bekommt die Material-IDs der Auswahl (`selectionMaterials()` in viewer.js; `setSelection(ids)`, `refresh(ids)`, `hasSelection()`), kein 3D-Objekt. View-Cube: View-Matrix als Zahlen (`toUi.view`), Klick liefert die Richtung als Array.
+Material-Panel: bekommt die Material-IDs der Auswahl (`selectionMaterials()` in viewer.js; `setSelection(ids)`, `refresh(ids)`, `hasSelection()`), kein 3D-Objekt. View-Cube: View-Matrix als Zahlen (`toUi.view`), Klick liefert die Richtung als Array. IES-Editor: arbeitet mit dem Licht-Schlüssel (`open(key)`, Hooks per Schlüssel über `lightByKey`).
 Offen in Stufe 1: viewer.js selbst greift noch über Einträge auf den Scene Graph zu (Auswahl, Sichtbarkeit, Sperren).
 
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
@@ -121,8 +121,10 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
   Schritt alle Felder und der bearbeitete Engine-Zustand samt Rückgängig-Liste; aufgeklappte Abschnitte werden vorher
   fest gesetzt, asynchrones Anlegen von Lichtern abgewartet; mit drittem Argument `extra`: 33 Schritte mit eigenen
   Modellen – Volumen (.vdb), Skelett/Posen und UV-Mapping (glTF mit Skelett), Mehrfachauswahl, Teil-Qualität (STEP),
-  zwei Kameras zusammen löschen; Vergleich `props-compare.cjs A B props-extra.json`). Zwei Läufe desselben Builds sind
-  identisch.
+  zwei Kameras zusammen löschen; Vergleich `props-compare.cjs A B props-extra.json`); weitere Suiten `mat`
+  (Material-Panel: Markierung, Zuweisen, Rückgängig), `cube` (View-Cube: Klicks, Ziehen), `ies` (IES-Editor: Vorlage,
+  Symmetrie, Rückgängig, Licht gelöscht). Zwei Läufe desselben Builds sind identisch (View-Cube: Drehung in der 4.
+  Stelle je nach Ende des Kameraflugs). Tests nacheinander starten – das Skript schließt beim Start andere Test-Tabs.
 - Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
   (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines
   Rauschmuster, kein Versatz. Eine Abweichung zählt erst, wenn sie in keinem von mehreren A-Läufen vorkommt.
