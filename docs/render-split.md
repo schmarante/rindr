@@ -67,6 +67,17 @@ und scene-state); Scene Graph als reine Ansicht eines Baum-Schnappschusses (Sich
 Engine); Auswahl per ID; Properties über Parameter-Objekte je Bereich (Licht, Kamera, Umgebung, Schnittebene, DOF,
 Objektiv, Explosion, Transform).
 
+Stand Stufe 1: Scene Graph geteilt in `engine/scene-tree.js` (Einträge mit ihren Objekten, Sichtbarkeit, Sperren,
+Gelöscht, Auswahl; `rows(expanded)` liefert die sichtbaren Zeilen als reine Daten) und `ui/scene-graph-view.js` (zeichnet
+die Zeilen, Aufklappen, Hover, Doppelklick; Klicks → Befehle per Schlüssel), `scene-graph.js` als Fassade mit der alten
+Schnittstelle. Eigenschaften-Panel über `engine/panel-params.js`: je Bereich `get` (Werte als reine Daten) und `set`
+(Änderung als Patch) – Licht per Scene-Graph-Schlüssel (`lightByKey` in viewer.js, auch für ein gelöschtes Licht, das
+die Rückgängig-Liste noch hält), Umgebung (welche Schlüssel die ganze Umgebung neu anwenden, welche nur Parameter/Geometrie,
+steht im Modul), Kamera, Schärfentiefe, Bild-Look, Objektiv samt Stil-Filter, Schnittebene, Explosion, Transform
+(Gizmo), Größe eines Teils. Rückgängig bleibt im Panel (get/set-Paare). Licht-Befehle per Schlüssel (`panelLights`).
+Offen in Stufe 1: die übrigen Bereiche des Panels (Morph, Skelett, UV-Mapping, Volumen, Teil-Qualität, Instanzen,
+BIM, Splat-Look) nehmen noch Einträge statt Schlüssel; viewer.js greift noch über Einträge auf den Scene Graph zu.
+
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
 rendert die Engine und liefert Bilder; HDRI-Editor schickt Pixel statt Texturen.
 
@@ -99,6 +110,11 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
   (`server.js`, Ports 8401/8402, Modell-Links in `tests/render-split/models`), `run.js` (19 Szenarien), `compare.js A1 B
   --ref A2`. Dazu Lint: `eslint --no-eslintrc -c tools/player-check/eslintrc.json` (no-undef über alle Skripte – fängt
   beim Verschieben fehlende Variablen) und ein unabhängiges Review je Schritt (altes gegen neues Verhalten).
+- Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):
+  `sg-test.cjs` (Scene Graph: 29 Schritte Klicks/Tasten – Zeilen, Häkchen, Auswahl, ausgeblendete Teile, Kamera),
+  `props-test.cjs` + `props-compare.cjs` (Eigenschaften-Panel: 121 Schritte über die Felder des Panels – nach jedem
+  Schritt alle Felder und der bearbeitete Engine-Zustand samt Rückgängig-Liste; aufgeklappte Abschnitte werden vorher
+  fest gesetzt, asynchrones Anlegen von Lichtern abgewartet). Zwei Läufe desselben Builds sind identisch.
 - Fallstrick: das HQ-Bild (`*.hq.json`) hat zwischen zwei Läufen desselben Builds genau zwei bitgleiche Varianten
   (rmse gegen A1 entweder 0 oder ein fester Wert, z.B. Sample-Szene 0.01510, „reattach“ 0.02559) – reines
   Rauschmuster, kein Versatz. Eine Abweichung zählt erst, wenn sie in keinem von mehreren A-Läufen vorkommt.

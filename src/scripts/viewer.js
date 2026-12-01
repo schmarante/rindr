@@ -44,6 +44,7 @@ import { createHqStatus } from './ui/hq-status.js';
 import { createStatusLine } from './ui/status-line.js';
 import { createDropArea } from './ui/drop.js';
 import { createEnvironment, CUSTOM_HDRI } from './engine/environment.js';
+import { createPanelParams } from './engine/panel-params.js';
 import { installKeys } from './ui/keys.js';
 import { Exploder } from './explode.js';
 import { PhysicalCamera } from 'three-gpu-pathtracer/src/objects/PhysicalCamera.js';
@@ -453,6 +454,7 @@ export async function createPlayer(options = {}) {
         light.userData.rindr = { kind: lightKind(light), strength: light.intensity, size: 1 };
     });
     let lightSeq = 2;
+    const lightRefs = new Map();   // Scene Graph key → WeakRef(light) (lightByKey)
     const sceneLights = () => lightsGroup.children.filter(l => l.isLight);
     // lights with a raster shadow map (one pass each; point lights: six)
     const shadowLights = () => sceneLights().filter(l => l.shadow);
@@ -1130,57 +1132,18 @@ export async function createPlayer(options = {}) {
         if (kind === 'model' || kind === 'node') return resolveOne(object);
         return () => object;
     }
-    // properties panel (feature 'properties') – without it null: every call below is optional
-    const properties = uiModules.propertiesModule && new uiModules.propertiesModule.PropertiesPanel(dom.getElementById('properties'), {
-        transformer, scene, camera, slicer,
-        splats: entry => (entry ? !!splatMesh && holdsSplat(entry.object) : !!splatMesh),
-        // relighting / override material of the splats (entry holds the splat)
-        splatLook: {
-            get: () => splatMesh?.look,
-            set: (next, options) => setSplatLook(next, options),
-        },
-        // IFC element: its properties from the web-ifc worker of the owning model (cached per element)
-        bim: entry => {
-            const ifc = entry.object?.userData?.ifc;
-            if (!ifc?.id) return null;
-            let root = entry.object;
-            while (root && !root.userData.modelRoot) root = root.parent;
-            const bim = root?.userData.bim;
-            if (!bim) return null;
-            bim.cache ??= new Map();
-            bim.openSections ??= new Set();
-            return { openSections: bim.openSections, load: () => { if (!bim.cache.has(ifc.id)) bim.cache.set(ifc.id, bim.properties(ifc.id).catch(err => { bim.cache.delete(ifc.id); throw err; })); return bim.cache.get(ifc.id); } };
-        },
-        onSlicerChange: () => {},
-        environment,
+    // values of the properties panel as plain data (engine/panel-params.js): lights, environment, camera, depth of field,
+    // look, lens, section plane, explosion, transform
+    const panelParams = createPanelParams({
+        scene, camera, environment, dof, lens, slicer, transformer,
+        exploder: () => exploder,   // defined further down
+        lightByKey: key => lightByKey(key),
+        get lights() { return lightApi; },
         onLightChange: () => { pathTracing.updateLights(); if (ground.enabled) environment.apply({ params: true }); pathTracing.updateCamera(); },
         onEnvironmentChange: opts => { environment.apply(opts); if (opts?.params) pathTracing.updateCamera(); },
-        currentLook: () => currentLook(),   // the tone curve + exposure a picked background colour is made for
-        // slider being dragged (environment, light): reduced path tracing like when orbiting the camera
-        onSliderDrag: active => {
-            sliderDragging = active;
-            if (active) pathTracing.beginInteraction();
-            else pathTracing.endInteraction();
-            // UV mapping dragged: the path tracer scene once at the end (raster preview meanwhile)
-            if (!active && ptAfterDrag) { ptAfterDrag = false; updatePathTracingScene(); }
-        },
-        // dragging a number field: transforms like the gizmo (raster preview, path tracing scene once at the end),
-        // camera fields like orbiting (reduced path tracing)
-        onFieldDrag: (key, active) => {
-            if (key === 'cp' || key === 'cr') { if (active) pathTracing.beginInteraction(); else pathTracing.endInteraction(); return; }
-            fieldDragging = active;
-            if (active) { transformer?.beginFieldEdit(); pathTracing.pauseForEdit(); }
-            else { transformer?.endFieldEdit(); pathTracing.resumeAfterEdit(transformer?.kind); }
-        },
-        sceneSize: () => environment.modelSize || 1000,
         onCameraChange: () => pathTracing.updateCamera(),
-        get cameraViews() { return cameraViewApi; },   // defined further down
-        get lights() { return lightApi; },
-        get morphs() { return morphApi; },   // defined further down
-        get skeleton() { return skeletonApi; },
-        get hdriEditor() { return hdriApi; },   // defined further down
-        onHdriError: (name, err) => { console.error(`HDRI ${name}: ${err.message}`); flashStatus(t('sceneState.hdriError', { name: environment.customName(name) ?? name, message: err.message }), 6000); },
-        missingModels: { relink: () => assetsWindow.show(), remove: entry => removeMissingModel(entry) },
+        onDofChange: () => { dof.apply(); pathTracing.updateCamera(); },
+        onSlicerChange: () => {},
         // camera position/rotation from the panel (orbit camera: the target moves along)
         setCameraPose: ({ position, rotation }) => {
             cancelFlight();
@@ -1201,15 +1164,6 @@ export async function createPlayer(options = {}) {
             pathTracing.updateCamera();
             properties?.refreshCamera();
         },
-        record: step => history.record(step),
-        dof,
-        get exploder() { return exploder; },
-        isHidden: entry => isHiddenEntry(entry),
-        lock: { isLocked: entry => sceneGraph.isLocked(entry), set: (entry, locked) => setEntryLocked(entry, locked) },
-        // dragging the explode slider: raster preview, update the path tracing scene once on release
-        onExplodeDrag: active => { explodeDragging = active; if (active) pathTracing.pauseForEdit(); else pathTracing.resumeAfterEdit('node'); },
-        onDofChange: () => { dof.apply(); pathTracing.updateCamera(); },
-        lens,   // bloom, chromatic aberration (post-processing only, path tracing continues)
         // image look: exposure (EV, renderer) and tone mapping curve; white balance etc. live in lens.look
         look: {
             toneMappings: Object.keys(TONE_MAPPINGS),
@@ -1218,6 +1172,58 @@ export async function createPlayer(options = {}) {
             get toneMapping() { return toneMappingKey(); },
             set toneMapping(key) { tone.toneMapping = TONE_MAPPINGS[key] ?? DEFAULT_TONE_MAPPING; },
         },
+    });
+    // properties panel (feature 'properties') – without it null: every call below is optional
+    const properties = uiModules.propertiesModule && new uiModules.propertiesModule.PropertiesPanel(dom.getElementById('properties'), {
+        params: panelParams,
+        splats: entry => (entry ? !!splatMesh && holdsSplat(entry.object) : !!splatMesh),
+        // relighting / override material of the splats (entry holds the splat)
+        splatLook: {
+            get: () => splatMesh?.look,
+            set: (next, options) => setSplatLook(next, options),
+        },
+        // IFC element: its properties from the web-ifc worker of the owning model (cached per element)
+        bim: entry => {
+            const ifc = entry.object?.userData?.ifc;
+            if (!ifc?.id) return null;
+            let root = entry.object;
+            while (root && !root.userData.modelRoot) root = root.parent;
+            const bim = root?.userData.bim;
+            if (!bim) return null;
+            bim.cache ??= new Map();
+            bim.openSections ??= new Set();
+            return { openSections: bim.openSections, load: () => { if (!bim.cache.has(ifc.id)) bim.cache.set(ifc.id, bim.properties(ifc.id).catch(err => { bim.cache.delete(ifc.id); throw err; })); return bim.cache.get(ifc.id); } };
+        },
+        currentLook: () => currentLook(),   // the tone curve + exposure a picked background colour is made for
+        // slider being dragged (environment, light): reduced path tracing like when orbiting the camera
+        onSliderDrag: active => {
+            sliderDragging = active;
+            if (active) pathTracing.beginInteraction();
+            else pathTracing.endInteraction();
+            // UV mapping dragged: the path tracer scene once at the end (raster preview meanwhile)
+            if (!active && ptAfterDrag) { ptAfterDrag = false; updatePathTracingScene(); }
+        },
+        // dragging a number field: transforms like the gizmo (raster preview, path tracing scene once at the end),
+        // camera fields like orbiting (reduced path tracing)
+        onFieldDrag: (key, active) => {
+            if (key === 'cp' || key === 'cr') { if (active) pathTracing.beginInteraction(); else pathTracing.endInteraction(); return; }
+            fieldDragging = active;
+            if (active) { transformer?.beginFieldEdit(); pathTracing.pauseForEdit(); }
+            else { transformer?.endFieldEdit(); pathTracing.resumeAfterEdit(transformer?.kind); }
+        },
+        sceneSize: () => environment.modelSize || 1000,
+        get cameraViews() { return cameraViewApi; },   // defined further down
+        get lights() { return panelLights; },   // lights by their key – defined further down
+        get morphs() { return morphApi; },   // defined further down
+        get skeleton() { return skeletonApi; },
+        get hdriEditor() { return hdriApi; },   // defined further down
+        onHdriError: (name, err) => { console.error(`HDRI ${name}: ${err.message}`); flashStatus(t('sceneState.hdriError', { name: environment.customName(name) ?? name, message: err.message }), 6000); },
+        missingModels: { relink: () => assetsWindow.show(), remove: entry => removeMissingModel(entry) },
+        record: step => history.record(step),
+        isHidden: entry => isHiddenEntry(entry),
+        lock: { isLocked: entry => sceneGraph.isLocked(entry), set: (entry, locked) => setEntryLocked(entry, locked) },
+        // dragging the explode slider: raster preview, update the path tracing scene once on release
+        onExplodeDrag: active => { explodeDragging = active; if (active) pathTracing.pauseForEdit(); else pathTracing.resumeAfterEdit('node'); },
         focusRange: () => Math.ceil(Math.max(camera.position.distanceTo(controls.target) * 3, dof.focusDistance * 1.5, 1)),
         focusOnTarget: ({ record = true } = {}) => setFocus(dof.depthOf(controls.target), { label: t('viewer.undo.focusOnPivot'), record }),
         onPickFocus: () => startFocusPick(),
@@ -2291,8 +2297,16 @@ export async function createPlayer(options = {}) {
     const cameraSelected = () => selection?.kind === 'view' || selection?.kind === 'camera';
     let freePose = null;            // the free camera's view when it was left
     function lightEntry(light) {
-        return (light.userData.entry ??= { key: light.userData.key ??= 'light-' + (++lightSeq), kind: 'light', object: light, get name() { return light.name; } });
+        if (!light.userData.entry) {
+            const key = light.userData.key ??= 'light-' + (++lightSeq);
+            lightRefs.set(key, new WeakRef(light));
+            light.userData.entry = { key, kind: 'light', object: light, get name() { return light.name; } };
+        }
+        return light.userData.entry;
     }
+    // a light by its Scene Graph key (properties panel) – also one removed from the scene while the undo history still
+    // holds it (undo brings the object back)
+    const lightByKey = key => sceneLights().find(l => l.userData.key === key) ?? lightRefs.get(key)?.deref() ?? null;
     // Lights (scene-lights.js): add, copy, rename, delete – each one undo step. The light objects themselves come back on
     // undo (references in the undo history of moves and panel edits stay valid).
     function lightsChanged() {
@@ -2403,6 +2417,18 @@ export async function createPlayer(options = {}) {
         },
         aim: light => aimLight(light),
         fitShadow: light => (light.isDirectionalLight ? fitShadows(lightSize, lightCenter.clone()) : fitLocalShadow(light, lightSize)),
+    };
+    // the light commands of the properties panel: lights by their key
+    const panelLights = {
+        kinds: lightApi.kinds,
+        iesProfiles: lightApi.iesProfiles,
+        add: kind => lightApi.add(kind),
+        rename: (key, name) => lightApi.rename(lightByKey(key), name),
+        duplicate: key => lightApi.duplicate(lightByKey(key)),
+        remove: key => lightApi.remove(lightByKey(key)),
+        setIes: (key, ies) => lightApi.setIes(lightByKey(key), ies),
+        pickIes: key => lightApi.pickIes(lightByKey(key)),
+        editIes: key => lightApi.editIes(lightByKey(key)),
     };
 
     // lights of a scene file (scene-state.js): by name and kind, otherwise the next unused light of that kind; missing ones

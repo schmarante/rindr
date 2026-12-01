@@ -363,7 +363,7 @@ export class SceneTree {
             meshes,
             traverse: fn => objects.forEach(o => o.traverse(fn)),
         };
-        const entry = { key: 'selection', kind: 'selection', name: name || t('sceneGraph.selectionParts', { count: rows.size }), object, parts: rows.size, children: [] };
+        const entry = { key: 'selection', kind: 'selection', name: name || t('sceneGraph.selectionParts', { count: rows.size }), object, parts: rows.size, groups: meshes.length, children: [] };
         this.selected = null;
         this.marked = rows;
         for (const row of rows) this.view.expand(parentKeys(row));

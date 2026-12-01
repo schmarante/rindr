@@ -5,16 +5,16 @@
 //    flatten ground (+ capture height)
 //  - Camera: focal length (FOV)
 //  - Section plane: position + rotation, axis X/Y/Z, flip side, colour of the cut surface
+//  The values come from parameter objects of the engine (engine/panel-params.js – ctx.params): plain data in, patches out;
+//  no scene objects here (docs/render-split.md stage 1).
 import { focusedIn } from './shadow-dom.js';
-import { viewAngle, setViewAngle, PERSPECTIVE_LIMIT, MAX_VIEW_ANGLE, MIN_VIEW_ANGLE } from './fisheye.js';
-import { Euler, Box3, Matrix4, Vector3, Quaternion } from 'three/webgpu';
+import { PERSPECTIVE_LIMIT, MAX_VIEW_ANGLE, MIN_VIEW_ANGLE } from './fisheye.js';
 import { t, has, getLocale } from './i18n.js';
 import { STYLE_MODES } from './style-filters.js';
 import { MAPPING_TYPES, MAPPING_AXES, DEFAULT_MAPPING, isPlain } from './uv-mapping.js';
 import { draggable, fmt, INPUT, SELECT, colorField } from './ui-controls.js';
 import { icon } from './icons.js';
 import { DOF_RAMP } from './dof.js';
-import { localBox } from './model-instances.js';
 
 let checkId = 0;   // ids for <label for>
 
@@ -57,15 +57,15 @@ const ICON_BUTTON = ' flex items-center justify-center px-1.5 py-1';
 export class PropertiesPanel {
     /**
      * @param {HTMLElement} root
-     * @param {object} ctx  { transformer, onLightChange, onEnvironmentChange, onCameraChange, scene, camera,
-     *                        record(step) – record a change for undo (history.js) }
+     * @param {object} ctx  { params (engine/panel-params.js), record(step) – record a change for undo (history.js),
+     *                        lights/cameraViews/… – commands of the areas }
      */
     constructor(root, ctx) {
         this.root = root;
         this.ctx = ctx;
         this.entry = null;
         this.fields = {};
-        ctx.transformer.addEventListener('change', () => this.refresh());
+        ctx.params.transform.onChange(() => this.refresh());
     }
 
     show(entry) {
@@ -82,7 +82,7 @@ export class PropertiesPanel {
         const splats = !!this.ctx.splats?.(entry);
         if (entry.kind === 'node' || entry.kind === 'model') parts.push(...this._transformSection(true, true));
         // no explosion for a model of volumes only (VDB file)
-        if (entry.kind === 'model' && this.ctx.exploder && !splats && !this.ctx.volumes?.only(entry)) parts.push(this._explodeRow());
+        if (entry.kind === 'model' && !splats && !this.ctx.volumes?.only(entry)) parts.push(this._explodeRow());
         if (splats && (entry.kind === 'model' || entry.kind === 'node')) parts.push(...this._splatLookSection());
         if (this.ctx.volumes?.list(entry).length) parts.push(this._volumeSection(entry));
         if ((entry.kind === 'model' || entry.kind === 'node') && this.ctx.morphs?.list(entry).length) parts.push(...this._morphSection(entry));
@@ -93,7 +93,7 @@ export class PropertiesPanel {
         const bim = (entry.kind === 'node' || entry.kind === 'model') && this.ctx.bim?.(entry);
         if (bim) parts.push(this._bimSection(entry, bim));
         if (this.ctx.partQuality?.available(entry)) parts.push(this._qualityRow(entry));
-        else if (entry.kind === 'light') parts.push(...this._lightSection(entry.object));
+        else if (entry.kind === 'light') parts.push(...this._lightSection(entry.key));
         else if (entry.key === 'lights' && this.ctx.lights) parts.push(...this._lightsFolderSection());
         else if (entry.kind === 'environment') parts.push(...this._environmentSection());
         else if (entry.kind === 'camera') parts.push(...this._camerasFolderSection());
@@ -114,10 +114,10 @@ export class PropertiesPanel {
             parts.push(el('div', 'mb-1.5 text-white/60', t('properties.surface.hint')));
         }
         else if (entry.kind === 'selection') {
-            const movable = !!this.ctx.transformer.object;
+            const movable = this.ctx.params.transform.get().attached;
             const hidden = this.ctx.isHidden?.(entry);
             if (movable || hidden) parts.push(this._transformSection(true, true)[0]);   // only mode + reset (or the hint)
-            const n = entry.object.meshes.length;
+            const n = entry.groups;
             const count = n !== entry.parts
                 ? t('properties.selection.partsWithGroups', { count: entry.parts, groups: n })
                 : t('properties.selection.parts', { count: entry.parts });
@@ -131,7 +131,7 @@ export class PropertiesPanel {
 
     // Re-read values (e.g. after a gizmo drag); do not overwrite the focused field
     refresh() {
-        const values = this.ctx.transformer.getValues();
+        const { values } = this.ctx.params.transform.get();
         if (!values) return;
         const set = (name, v) => {
             const el = this.fields[name];
@@ -140,7 +140,7 @@ export class PropertiesPanel {
         values.position?.forEach((v, i) => set('p' + i, v));
         values.rotation?.forEach((v, i) => set('r' + i, v));
         values.scale?.forEach((v, i) => set('s' + i, v));
-        if (this.fields.size) this.fields.size.textContent = formatSize(partSize(this.entry.object));
+        if (this.fields.size) this.fields.size.textContent = formatSize(this.ctx.params.partSize(this.entry));
     }
 
     // IFC (BIM): class, name, GlobalId …, material, property sets and quantities – loaded from the web-ifc worker
@@ -188,7 +188,7 @@ export class PropertiesPanel {
     _transformSection(withRotation, withScale = false) {
         // hidden: not editable (no gizmo, no fields)
         if (this.ctx.isHidden?.(this.entry)) return [el('div', 'mb-1.5 text-white/50', t('properties.transform.hiddenHint'))];
-        const tf = this.ctx.transformer;
+        const tf = this.ctx.params.transform, current = tf.get().mode;
         const modes = el('div', 'mb-1.5 flex gap-1');
         const iconButton = (className, icon, title, label) => {
             const b = el('button', className + ICON_BUTTON);
@@ -198,7 +198,7 @@ export class PropertiesPanel {
             return b;
         };
         const mk = mode => {
-            const b = iconButton(tf.mode === mode ? BUTTON_ACTIVE : BUTTON, TRANSFORM_ICONS[mode],
+            const b = iconButton(current === mode ? BUTTON_ACTIVE : BUTTON, TRANSFORM_ICONS[mode],
                 t(`properties.transform.modeTitle.${mode}`), t(`properties.transform.${mode}`));
             b.onclick = () => { tf.setMode(mode); this.show(this.entry); };
             return b;
@@ -222,9 +222,9 @@ export class PropertiesPanel {
         if (withRotation) modes.append(reset);
 
         // drag: one undo step per drag (merge)
-        const rows = [modes, this._vectorRow(t('properties.transform.position'), 'p', (v, drag) => tf.setValues({ position: v }, { merge: drag }))];
-        if (withRotation) rows.push(this._vectorRow(t('properties.transform.rotation'), 'r', (v, drag) => tf.setValues({ rotation: v }, { merge: drag })));
-        if (withScale) rows.push(this._vectorRow(t('properties.transform.scaling'), 's', (v, drag) => tf.setValues({ scale: v }, { merge: drag })));
+        const rows = [modes, this._vectorRow(t('properties.transform.position'), 'p', (v, drag) => tf.set({ position: v }, { merge: drag }))];
+        if (withRotation) rows.push(this._vectorRow(t('properties.transform.rotation'), 'r', (v, drag) => tf.set({ rotation: v }, { merge: drag })));
+        if (withScale) rows.push(this._vectorRow(t('properties.transform.scaling'), 's', (v, drag) => tf.set({ scale: v }, { merge: drag })));
         if (withScale && this.entry?.object) {
             const value = el('span', 'truncate tabular-nums text-white/80 select-text');
             this.fields.size = value;
@@ -237,8 +237,8 @@ export class PropertiesPanel {
 
     // Exploded view: strength live (dragging = raster preview, release = restart path tracing)
     _explodeRow() {
-        const ex = this.ctx.exploder;
-        return this._rangeRow(t('properties.explode.label'), ex.target, 0, 2, 0.01, v => ex.set(v, { animate: false }), {
+        const ex = this.ctx.params.explode;
+        return this._rangeRow(t('properties.explode.label'), ex.get().target, 0, 2, 0.01, v => ex.set({ target: v }), {
             onStart: () => this.ctx.onExplodeDrag?.(true),
             onEnd: () => this.ctx.onExplodeDrag?.(false),
         });
@@ -427,97 +427,87 @@ export class PropertiesPanel {
     }
 
     // a light (scene-lights.js): name, strength, colour; spot: cone, edge, size; area: width/height; raster shadow;
-    // target (spot, area); copy / delete. The ambient light: strength and colour only.
-    _lightSection(light) {
-        const api = this.ctx.lights;
-        const kind = light.userData.rindr?.kind ?? (light.isAmbientLight ? 'ambient' : 'directional');
-        const changed = () => this.ctx.onLightChange();
+    // target (spot, area); copy / delete. The ambient light: strength and colour only. Values: params.light by its key.
+    _lightSection(key) {
+        const api = this.ctx.lights, params = this.ctx.params.light;
+        const light = params.get(key);
+        const { kind } = light;
+        // undo-tracked setter of one parameter
+        const tracked = (label, mergeKey, name) => this._tracked(label, mergeKey, () => params.get(key)[name], v => params.set(key, { [name]: v }));
         const rows = [];
-        if (!light.isAmbientLight) {
+        if (!light.ambient) {
             const name = el('input', INPUT.replace('text-right', 'text-left'));
             name.type = 'text';
             name.value = light.name;
-            name.addEventListener('change', () => api.rename(light, name.value.trim() || light.name));
+            name.addEventListener('change', () => api.rename(key, name.value.trim() || params.get(key).name));
             name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
             rows.push(this._row(t('properties.light.name'), name), el('div', 'mb-1 text-white/40', t(`properties.light.kinds.${kind}`)));
             rows.push(...this._transformSection(false));
         }
-        const strength = this._rangeRow(t('properties.light.intensity'), api.strengthOf(light), 0, 10, 0.05, this._tracked(t('properties.light.undo.intensity'), 'light-intensity:' + light.uuid,
-            () => api.strengthOf(light), v => { api.setStrength(light, v); changed(); }), this._dragHooks());
+        const strength = this._rangeRow(t('properties.light.intensity'), light.strength, 0, 10, 0.05,
+            tracked(t('properties.light.undo.intensity'), 'light-intensity:' + key, 'strength'), this._dragHooks());
         if (kind !== 'directional' && kind !== 'ambient') strength.title = t('properties.light.strengthTitle');
         rows.push(strength);
-        const setColor = this._tracked(t('properties.light.undo.color'), 'light-color:' + light.uuid,
-            () => '#' + light.color.getHexString(), v => { light.color.set(v); changed(); });
-        const color = colorField('#' + light.color.getHexString(), { onInput: setColor });
+        const color = colorField(light.color, { onInput: tracked(t('properties.light.undo.color'), 'light-color:' + key, 'color') });
         rows.push(this._row(t('properties.light.color'), color));
         const size = this.ctx.sceneSize?.() || 1000;
         // one number field, dragged sideways like the others
-        const number = (label, key, value, perPixel, min, apply, title = '') => {
+        const number = (label, name, perPixel, min, title = '') => {
             const input = el('input', INPUT);
             input.type = 'number';
             input.step = 'any';
-            input.value = fmt(value);
+            input.value = fmt(light[name]);
             if (title) input.title = title;
-            const set = this._tracked(label, `light-${key}:${light.uuid}`, () => apply(), v => { apply(Math.max(v, min)); changed(); });
+            const set = this._tracked(label, `light-${name}:${key}`, () => params.get(key)[name], v => params.set(key, { [name]: Math.max(v, min) }));
             input.addEventListener('change', () => set(Number(input.value) || 0));
             draggable(input, { perPixel: () => perPixel, min, onDrag: v => set(v), onStart: () => this.ctx.onSliderDrag?.(true), onEnd: () => this.ctx.onSliderDrag?.(false) });
             return this._row(label, input);
         };
         if (kind === 'ies') {
             // profile: own ones or the loaded .ies file (its name); load another file
-            const ies = api.iesOf(light);
+            const { ies } = light;
             const profile = el('select', SELECT);
             for (const id of api.iesProfiles) profile.append(new Option(t(`properties.light.iesProfiles.${id}`), id));
-            if (ies.text) profile.append(new Option(ies.name || t('properties.light.iesFile'), '__file'));
-            const edited = !!(ies.curve || ies.planes);
-            if (edited) profile.append(new Option(t('properties.light.iesEdited'), '__curve'));
-            profile.value = edited ? '__curve' : ies.text ? '__file' : ies.id;
+            if (ies.file) profile.append(new Option(ies.name || t('properties.light.iesFile'), '__file'));
+            if (ies.edited) profile.append(new Option(t('properties.light.iesEdited'), '__curve'));
+            profile.value = ies.edited ? '__curve' : ies.file ? '__file' : ies.id;
             profile.title = t('properties.light.iesTitle');
-            profile.onchange = () => { if (!profile.value.startsWith('__')) api.setIes(light, { id: profile.value }); };
+            profile.onchange = () => { if (!profile.value.startsWith('__')) api.setIes(key, { id: profile.value }); };
             const load = el('button', BUTTON + ' shrink-0', t('properties.light.iesLoad'));
             load.title = t('properties.light.iesLoadTitle');
-            load.onclick = () => api.pickIes(light);
+            load.onclick = () => api.pickIes(key);
             const edit = el('button', BUTTON + ' mb-1', t('properties.light.iesEdit'));
             edit.title = t('properties.light.iesEditTitle');
-            edit.onclick = () => api.editIes(light);
+            edit.onclick = () => api.editIes(key);
             rows.push(this._row(t('properties.light.iesProfile'), profile, load), this._row('', edit));
         }
         if (kind === 'spot') {
-            const deg = 180 / Math.PI;
-            rows.push(this._rangeRow(t('properties.light.angle'), light.angle * deg, 1, 89, 0.5, this._tracked(t('properties.light.undo.angle'), 'light-angle:' + light.uuid,
-                () => light.angle * deg, v => { light.angle = v / deg; changed(); }), this._dragHooks()));
-            rows.push(this._rangeRow(t('properties.light.penumbra'), light.penumbra, 0, 1, 0.01, this._tracked(t('properties.light.undo.penumbra'), 'light-penumbra:' + light.uuid,
-                () => light.penumbra, v => { light.penumbra = v; changed(); }), this._dragHooks()));
+            rows.push(this._rangeRow(t('properties.light.angle'), light.angle, 1, 89, 0.5, tracked(t('properties.light.undo.angle'), 'light-angle:' + key, 'angle'), this._dragHooks()));
+            rows.push(this._rangeRow(t('properties.light.penumbra'), light.penumbra, 0, 1, 0.01, tracked(t('properties.light.undo.penumbra'), 'light-penumbra:' + key, 'penumbra'), this._dragHooks()));
         }
-        if (light.isSpotLight) {
-            rows.push(number(t('properties.light.radius'), 'radius', light.radius || 0, size / 1000, 0,
-                v => (v === undefined ? light.radius || 0 : (light.radius = v)), t('properties.light.radiusTitle')));
-        }
-        if (light.isRectAreaLight) {
-            const keep = () => api.setStrength(light, api.strengthOf(light));   // same strength, other area
-            rows.push(number(t('properties.light.width'), 'width', light.width, size / 500, size * 1e-4, v => (v === undefined ? light.width : (light.width = v, keep(), v))));
-            rows.push(number(t('properties.light.height'), 'height', light.height, size / 500, size * 1e-4, v => (v === undefined ? light.height : (light.height = v, keep(), v))));
+        if (light.spot) rows.push(number(t('properties.light.radius'), 'radius', size / 1000, 0, t('properties.light.radiusTitle')));
+        if (light.area) {
+            rows.push(number(t('properties.light.width'), 'width', size / 500, size * 1e-4));
+            rows.push(number(t('properties.light.height'), 'height', size / 500, size * 1e-4));
         }
         if (light.shadow && kind !== 'ambient') {
             rows.push(this._checkRow(t('properties.light.shadow'), t('properties.light.shadowTitle'), light.castShadow, this._tracked(t('properties.light.undo.shadow'), null,
-                () => light.castShadow, v => { light.castShadow = v; api.fitShadow(light); changed(); this.show(this.entry); })));
-        } else if (light.isRectAreaLight) {
+                () => params.get(key).castShadow, v => { params.set(key, { castShadow: v }); this.show(this.entry); })));
+        } else if (light.area) {
             rows.push(el('div', 'mb-1 text-white/40', t('properties.light.areaShadowHint')));
         }
-        if (light.isSpotLight || light.isRectAreaLight) {
-            const meta = light.userData.rindr;
+        if (light.spot || light.area) {
             const target = this._vectorRow(t('properties.light.target'), 'lt', v => setTarget(JSON.stringify(v)));
-            const setTarget = this._tracked(t('properties.light.undo.target'), 'light-target:' + light.uuid, () => JSON.stringify(meta.target), v => {
-                meta.target = JSON.parse(v);
-                api.aim(light);
-                meta.target.forEach((x, i) => { if (this.fields['lt' + i] && focusedIn(this.fields['lt' + i]) !== this.fields['lt' + i]) this.fields['lt' + i].value = fmt(x); });
-                changed();
+            const setTarget = this._tracked(t('properties.light.undo.target'), 'light-target:' + key, () => JSON.stringify(params.get(key).target), v => {
+                const value = JSON.parse(v);
+                params.set(key, { target: value });
+                value.forEach((x, i) => { if (this.fields['lt' + i] && focusedIn(this.fields['lt' + i]) !== this.fields['lt' + i]) this.fields['lt' + i].value = fmt(x); });
             });
-            meta.target.forEach((x, i) => { this.fields['lt' + i].value = fmt(x); });
+            light.target.forEach((x, i) => { this.fields['lt' + i].value = fmt(x); });
             target.title = t('properties.light.targetTitle');
             rows.push(target);
         }
-        if (!light.isAmbientLight) {
+        if (!light.ambient) {
             const button = (icon, label, title, onClick, extra = '') => {
                 const b = actionButton(BUTTON + extra, icon, label, title);
                 b.onclick = onClick;
@@ -525,8 +515,8 @@ export class PropertiesPanel {
             };
             const buttons = el('div', 'mt-1 flex flex-wrap gap-1');
             buttons.append(
-                button('copy', t('properties.light.copy'), t('properties.light.copyTitle'), () => api.duplicate(light)),
-                button('delete', t('properties.light.delete'), t('properties.light.deleteTitle'), () => api.remove(light), ' ml-auto hover:text-red-300'),
+                button('copy', t('properties.light.copy'), t('properties.light.copyTitle'), () => api.duplicate(key)),
+                button('delete', t('properties.light.delete'), t('properties.light.deleteTitle'), () => api.remove(key), ' ml-auto hover:text-red-300'),
             );
             rows.push(buttons);
         }
@@ -576,8 +566,9 @@ export class PropertiesPanel {
     refreshEnvironmentPreview() {
         const canvas = this.fields?.hdriPreview;
         if (!canvas?.isConnected) return;
-        this.ctx.environment.drawPreview?.(canvas);
-        const badge = this.fields.hdriCredit, credit = this.ctx.environment.texture?.userData?.credit;
+        const params = this.ctx.params.environment;
+        params.drawPreview(canvas);
+        const badge = this.fields.hdriCredit, credit = params.get().credit;
         if (badge) {
             badge.hidden = !credit;
             badge.textContent = credit ? `© ${credit}` : '';
@@ -586,55 +577,52 @@ export class PropertiesPanel {
     }
 
     _environmentSection() {
-        const { scene, environment: env } = this.ctx;
+        const params = this.ctx.params.environment;
+        const env = params.get();
+        // undo-tracked setter of one parameter
+        const tracked = (label, mergeKey, key) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
         const rows = [
             this._hdriPreview(env),
             this._hdriRow(env),
-            this._rangeRow(t('properties.environment.intensity'), env.intensity, 0, 3, 0.05, this._tracked(t('properties.environment.undo.intensity'), 'env-intensity',
-                () => env.intensity, v => { env.intensity = v; this.ctx.onEnvironmentChange({ params: true }); }),
+            this._rangeRow(t('properties.environment.intensity'), env.intensity, 0, 3, 0.05, tracked(t('properties.environment.undo.intensity'), 'env-intensity', 'intensity'),
                 this._dragHooks()),
             // light energy on the model without brightening the visible HDRI
-            this._rangeRow(t('properties.environment.lightBoost'), env.lightBoost, 0, 5, 0.05, this._tracked(t('properties.environment.undo.lightBoost'), 'env-light-boost',
-                () => env.lightBoost, v => { env.lightBoost = v; this.ctx.onEnvironmentChange({ params: true }); }),
+            this._rangeRow(t('properties.environment.lightBoost'), env.lightBoost, 0, 5, 0.05, tracked(t('properties.environment.undo.lightBoost'), 'env-light-boost', 'lightBoost'),
                 this._dragHooks()),
-            this._rangeRow(t('properties.environment.rotation'), THREE_deg(scene.environmentRotation.y), -180, 180, 1, this._tracked(t('properties.environment.undo.rotation'), 'env-rotation',
-                () => scene.environmentRotation.y * 180 / Math.PI, v => {
-                    scene.environmentRotation.y = v * Math.PI / 180;
-                    this.ctx.onEnvironmentChange({ params: true });
-                }), this._dragHooks()),
+            this._rangeRow(t('properties.environment.rotation'), Math.round(env.rotation), -180, 180, 1, tracked(t('properties.environment.undo.rotation'), 'env-rotation', 'rotation'),
+                this._dragHooks()),
             // mirrored panorama (a scene from a renderer that reads it the other way round) – not for the procedural studio
-            env.hdri && env.setMirror && this._checkRow(t('properties.environment.mirror'), t('properties.environment.mirrorTitle'), env.mirror, v => {
-                this._tracked(t('properties.environment.undo.mirror'), null, () => env.mirror, m => env.setMirror(m))(v);
+            env.hdri && env.canMirror && this._checkRow(t('properties.environment.mirror'), t('properties.environment.mirrorTitle'), env.mirror, v => {
+                tracked(t('properties.environment.undo.mirror'), null, 'mirror')(v);
             }),
             ...this._backgroundRows(env),
         ];
         // ground shadow, flattened ground, reflection, bad weather: each a collapsible section with its sliders
         // (sliders of a section that is off stay reachable, dimmed). Size + softness = soft edge of the ground disc –
         // also for reflection and puddles. Reflection and bad weather only in HQ (path tracer).
-        const range = (key, label, undo, mergeKey, min, max, step, options = { params: true }) =>
-            this._rangeRow(t(label), env[key], min, max, step, this._tracked(t(undo), mergeKey,
-                () => env[key], v => { env[key] = v; this.ctx.onEnvironmentChange(options); }), this._dragHooks());
-        const section = (id, key, options, build) => rows.push(...this._section(id, t(`properties.environment.${key}`), t(`properties.environment.${key}Title`), env[key], v => {
-            this._tracked(t(`properties.environment.undo.${key}`), null, () => env[key], x => { env[key] = x; this.ctx.onEnvironmentChange(options); })(v);
+        const range = (key, label, undo, mergeKey, min, max, step) =>
+            this._rangeRow(t(label), env[key], min, max, step, tracked(t(undo), mergeKey, key), this._dragHooks());
+        const section = (id, key, build) => rows.push(...this._section(id, t(`properties.environment.${key}`), t(`properties.environment.${key}Title`), env[key], v => {
+            tracked(t(`properties.environment.undo.${key}`), null, key)(v);
             this.show(this.entry);
         }, build));
-        section('env-ground', 'ground', undefined, () => [
-            range('groundRadius', 'properties.environment.size', 'properties.environment.undo.size', 'env-ground-size', 0.001, 10, 0.001, { geometry: true, params: true }),
-            range('groundSoftness', 'properties.environment.softness', 'properties.environment.undo.softness', 'env-ground-softness', 0, 1, 0.01, { geometry: true, params: true }),
+        section('env-ground', 'ground', () => [
+            range('groundRadius', 'properties.environment.size', 'properties.environment.undo.size', 'env-ground-size', 0.001, 10, 0.001),
+            range('groundSoftness', 'properties.environment.softness', 'properties.environment.undo.softness', 'env-ground-softness', 0, 1, 0.01),
             // colour bleeding (HQ): light of the model onto the ground
             range('groundBounce', 'properties.environment.bounce', 'properties.environment.undo.bounce', 'env-ground-bounce', 0, 3, 0.01),
         ]);
         // flattened ground: HDRI height, floor height (distortion), sphere size (= where the floor ends)
-        section('env-dome', 'dome', { params: true }, () => [
+        section('env-dome', 'dome', () => [
             range('domeShift', 'properties.environment.height', 'properties.environment.undo.height', 'env-dome-shift', -0.5, 0.9, 0.01),
             range('groundHeight', 'properties.environment.floorHeight', 'properties.environment.undo.floorHeight', 'env-floor-height', 0.05, 5, 0.01),
             range('domeRadius', 'properties.environment.sphere', 'properties.environment.undo.sphere', 'env-dome-size', 1, 50, 0.5),
         ]);
-        section('env-reflection', 'reflection', { params: true }, () => [
+        section('env-reflection', 'reflection', () => [
             range('reflectionStrength', 'properties.environment.reflectionStrength', 'properties.environment.undo.reflectionStrength', 'env-refl-strength', 0, 1, 0.01),
             range('reflectionBlur', 'properties.environment.reflectionBlur', 'properties.environment.undo.reflectionBlur', 'env-refl-blur', 0, 1, 0.01),
         ]);
-        section('env-wet', 'wet', { params: true }, () => [
+        section('env-wet', 'wet', () => [
             range('puddles', 'properties.environment.puddles', 'properties.environment.undo.puddles', 'env-puddles', 0, 1, 0.01),
             range('puddleSize', 'properties.environment.puddleSize', 'properties.environment.undo.puddleSize', 'env-puddle-size', 0.05, 3, 0.01),
         ]);
@@ -643,10 +631,9 @@ export class PropertiesPanel {
 
     // Volumetric light shafts (volume-shafts.js, all view modes): strength/reach/focus; source = brightest point
     _shaftsSection() {
-        const { lens } = this.ctx;
-        if (!lens) return [];
-        const sh = lens.shafts;
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => sh[key], v => { sh[key] = v; lens.apply(); });
+        const lens = this.ctx.params.lens;
+        const sh = lens.get('shafts');
+        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => lens.get('shafts')[key], v => lens.set('shafts', { [key]: v }));
         return this._section('shafts', t('properties.lens.shafts'), t('properties.lens.shaftsTitle'), sh.enabled, v => {
             set(t('properties.lens.undo.shafts'), 'enabled')(v);
             this.show(this.entry);
@@ -667,15 +654,17 @@ export class PropertiesPanel {
     // Background: the HDRI, a gradient (radial: centre → edge, linear: top → bottom) or one colour – colours shown as picked
     // (viewer.js backdropLook); env.backdrop null = the built-in dark vignette (shown as the default gradient)
     _backgroundRows(env) {
+        const params = this.ctx.params.environment;
         const DEFAULT = { type: 'radial', colors: ['#3a3a3a', '#000000'] };
-        const state = () => JSON.stringify({ background: env.background, backdrop: env.backdrop });
-        const restore = json => { const v = JSON.parse(json); env.background = v.background; env.backdrop = v.backdrop; this.ctx.onEnvironmentChange(); };
-        // one undo step per change (colour drags merge)
+        const read = () => { const v = params.get(); return { background: v.background, backdrop: v.backdrop }; };
+        const restore = json => params.set(JSON.parse(json));
+        // one undo step per change (colour drags merge): mutate(draft) changes { background, backdrop }
         const change = (mutate, mergeKey = null, redraw = false) => {
-            const before = state();
-            mutate();
-            this.ctx.onEnvironmentChange();
-            const after = state();
+            const draft = read();
+            const before = JSON.stringify(draft);
+            mutate(draft);
+            params.set(draft);
+            const after = JSON.stringify(read());
             if (before !== after) this.ctx.record?.({ label: t('properties.environment.undo.background'), mergeKey: mergeKey || undefined, undo: () => restore(before), redo: () => restore(after) });
             if (redraw) this.show(this.entry);
         };
@@ -690,28 +679,28 @@ export class PropertiesPanel {
         };
         const modes = ['hdri', 'gradient', 'color'].map(m => [m, t(`properties.environment.backgroundModes.${m}`)]);
         const look = () => this.ctx.currentLook?.();   // colours look as picked with the current tone curve + exposure
-        const modeSelect = select(mode, modes, m => change(() => {
-            env.background = m === 'hdri';
-            if (m === 'color') env.backdrop = env.backdrop?.type === 'solid' ? env.backdrop : { type: 'solid', colors: ['#ffffff'], look: look() };
-            else if (m === 'gradient' && env.backdrop?.type === 'solid') env.backdrop = null;
+        const modeSelect = select(mode, modes, m => change(d => {
+            d.background = m === 'hdri';
+            if (m === 'color') d.backdrop = d.backdrop?.type === 'solid' ? d.backdrop : { type: 'solid', colors: ['#ffffff'], look: look() };
+            else if (m === 'gradient' && d.backdrop?.type === 'solid') d.backdrop = null;
         }, null, true));
         modeSelect.title = t('properties.environment.backgroundTitle');
         const rows = [this._row(t('properties.environment.background'), modeSelect)];
         const colour = (label, i, value) => {
             const field = colorField(value, {
                 title: t('properties.environment.backgroundColorTitle'),
-                onInput: hex => change(() => {
-                    const b = env.backdrop ?? { ...DEFAULT, colors: [...DEFAULT.colors] };
+                onInput: hex => change(d => {
+                    const b = d.backdrop ?? { ...DEFAULT, colors: [...DEFAULT.colors] };
                     const colors = [...b.colors];
                     colors[i] = hex;
-                    env.backdrop = { type: b.type, colors, look: look() };
+                    d.backdrop = { type: b.type, colors, look: look() };
                 }, `env-backdrop-${i}`),
             });
             return this._row(label, field);
         };
         if (mode === 'gradient') {
             const shapes = ['radial', 'linear'].map(v => [v, t(`properties.environment.gradientShapes.${v}`)]);
-            rows.push(this._row(t('properties.environment.gradientShape'), select(gradient.type, shapes, type => change(() => { env.backdrop = { type, colors: [...gradient.colors], look: env.backdrop?.look ?? look() }; }, null, true))));
+            rows.push(this._row(t('properties.environment.gradientShape'), select(gradient.type, shapes, type => change(d => { d.backdrop = { type, colors: [...gradient.colors], look: d.backdrop?.look ?? look() }; }, null, true))));
             const linear = gradient.type === 'linear';
             rows.push(colour(t(linear ? 'properties.environment.gradientTop' : 'properties.environment.gradientInner'), 0, gradient.colors[0]));
             rows.push(colour(t(linear ? 'properties.environment.gradientBottom' : 'properties.environment.gradientOuter'), 1, gradient.colors[1]));
@@ -745,10 +734,10 @@ export class PropertiesPanel {
         }
         select.value = env.hdri;
         select.onchange = async () => {
-            if (select.value === NEW) { select.value = env.hdri; editor.create(); return; }
-            if (select.value === LOAD) { select.value = env.hdri; editor.load(); return; }
-            const previous = env.hdri, next = select.value;
-            const load = name => env.select(name).catch(e => this.ctx.onHdriError?.(name, e));
+            const previous = this.ctx.params.environment.get().hdri, next = select.value;
+            if (next === NEW) { select.value = previous; editor.create(); return; }
+            if (next === LOAD) { select.value = previous; editor.load(); return; }
+            const load = name => this.ctx.params.environment.select(name).catch(e => this.ctx.onHdriError?.(name, e));
             this.ctx.record?.({ label: t('properties.environment.undo.hdri'), undo: () => load(previous), redo: () => load(next) });
             await load(next);   // loading/decoding progress: status monitor bottom left (environment.select)
         };
@@ -758,26 +747,27 @@ export class PropertiesPanel {
     }
 
     _slicerSection() {
-        const { slicer, transformer: tf } = this.ctx;
+        const tf = this.ctx.params.transform;
+        const slicer = this.ctx.params.slicer, state = slicer.get();
         const axes = el('div', 'mb-1.5 flex gap-1');
         // cut perpendicular to the axis (rotation of the plane, whose normal = local Z axis)
         for (const [label, rot] of [['X', [0, 90, 0]], ['Y', [-90, 0, 0]], ['Z', [0, 0, 0]]]) {
             const b = el('button', BUTTON, label);
             b.title = t('properties.slicer.axisTitle', { axis: label });
-            b.onclick = () => tf.setValues({ rotation: rot });
+            b.onclick = () => tf.set({ rotation: rot });
             axes.append(b);
         }
         const flip = actionButton(BUTTON + ' ml-auto', 'flip', t('properties.slicer.flip'));
-        const doFlip = () => { slicer.flip(); this.ctx.onSlicerChange(); };
+        const doFlip = () => slicer.flip();
         flip.onclick = () => { doFlip(); this.ctx.record?.({ label: t('properties.slicer.undo.flip'), undo: doFlip, redo: doFlip }); };
         axes.append(flip);
 
         const setCapColor = this._tracked(t('properties.slicer.undo.capColor'), 'slicer-color',
-            () => '#' + slicer.capMaterial.color.getHexString(), v => slicer.capMaterial.color.set(v));
-        const color = colorField('#' + slicer.capMaterial.color.getHexString(), { onInput: setCapColor });
+            () => slicer.get().capColor, v => slicer.set({ capColor: v }));
+        const color = colorField(state.capColor, { onInput: setCapColor });
 
         const rows = [this._row(t('properties.slicer.axis'), axes), ...this._transformSection(true), this._row(t('properties.slicer.capColor'), color)];
-        if (!slicer.enabled) rows.push(el('div', 'mt-1 text-white/40', t('properties.slicer.inactiveHint')));
+        if (!state.enabled) rows.push(el('div', 'mt-1 text-white/40', t('properties.slicer.inactiveHint')));
         else rows.push(el('div', 'mt-1 text-white/40', t('properties.slicer.activeHint')));
         return rows;
     }
@@ -849,11 +839,11 @@ export class PropertiesPanel {
     }
 
     _cameraSection() {
-        const { camera, dof } = this.ctx;
+        const camera = this.ctx.params.camera, params = this.ctx.params.dof, dof = params.get();
         // position + rotation (orbit camera: moving keeps the view direction, rotation X = tilt, Y = pan;
         // roll Z is shown only – the orbit controls keep the camera level)
-        const position = this._vectorRow(t('properties.camera.position'), 'cp', v => this.ctx.setCameraPose({ position: v }));
-        const rotation = this._vectorRow(t('properties.camera.rotation'), 'cr', v => this.ctx.setCameraPose({ rotation: v }));
+        const position = this._vectorRow(t('properties.camera.position'), 'cp', v => camera.set({ position: v }));
+        const rotation = this._vectorRow(t('properties.camera.rotation'), 'cr', v => camera.set({ rotation: v }));
         this.fields.cr2.title = t('properties.camera.rollHint');
         // save the current view (appears below "Camera" in the Scene Graph)
         const save = el('button', BUTTON + ' mb-1', t('properties.view.save'));
@@ -861,10 +851,8 @@ export class PropertiesPanel {
         save.onclick = () => this.ctx.cameraViews.save();
         // view angle: above PERSPECTIVE_LIMIT the picture continues as a fisheye (fisheye.js)
         // down to the nearly orthographic side views; follows their transition (refreshCamera)
-        const fov = this._rangeRow(t('properties.camera.fov'), viewAngle(camera), MIN_VIEW_ANGLE, MAX_VIEW_ANGLE, 1, this._tracked(t('properties.camera.undo.fov'), 'camera-fov', () => viewAngle(camera), v => {
-            setViewAngle(camera, v);
-            this.ctx.onCameraChange();
-        }), this._dragHooks());
+        const fov = this._rangeRow(t('properties.camera.fov'), camera.get().fov, MIN_VIEW_ANGLE, MAX_VIEW_ANGLE, 1, this._tracked(t('properties.camera.undo.fov'), 'camera-fov',
+            () => camera.get().fov, v => camera.set({ fov: v })), this._dragHooks());
         fov.title = t('properties.camera.fovTitle', { limit: PERSPECTIVE_LIMIT });
         [this.fields.fovRange, this.fields.fovNum] = fov.querySelectorAll('input');
         const rows = [
@@ -872,12 +860,11 @@ export class PropertiesPanel {
             position, rotation,
             fov,
         ];
-        if (!dof) return rows;
         const splats = !!this.ctx.splats?.();   // Gaussian splats: blurred in the raster view, no bokeh shape
         // depth of field: focus plane (distance along the view direction), aperture, shape of the opening
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => dof[key], v => { dof[key] = v; this.ctx.onDofChange(); });
+        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
         rows.push(...this._section('dof', t('properties.dof.label'), t(splats ? 'properties.dof.titleSplats' : 'properties.dof.title'), dof.enabled, v => {
-            if (v && !dof.focusSet) this.ctx.focusOnTarget({ record: false });
+            if (v && !params.get().focusSet) this.ctx.focusOnTarget({ record: false });
             set(t('properties.dof.undo.enabled'), 'enabled')(v);
             this.show(this.entry);
         }, () => {
@@ -915,7 +902,7 @@ export class PropertiesPanel {
             blades.onchange = () => setBlades(Number(blades.value));
             if (!splats) sub.push(this._row(t('properties.dof.bokeh'), blades));
             // display only (drawn over the picture every frame): no onDofChange – that restarted the path tracer
-            sub.push(this._checkRow(t('properties.dof.plane'), t('properties.dof.planeTitle'), dof.showPlane, v => { dof.showPlane = v; this.show(this.entry); }));
+            sub.push(this._checkRow(t('properties.dof.plane'), t('properties.dof.planeTitle'), dof.showPlane, v => { params.set({ showPlane: v }); this.show(this.entry); }));
             // legend of the blur tint (dof.js: green sharp → red very blurred)
             if (dof.showPlane && !splats) {
                 const rgb = c => `rgb(${c.map(v => Math.round(v * 255)).join(' ')})`;
@@ -933,19 +920,16 @@ export class PropertiesPanel {
     // Image look: exposure + tone mapping (renderer), white balance/contrast/saturation (lens.look) – all view
     // modes, no path tracing restart; a section without checkbox (always applies)
     _lookSection() {
-        const { look, lens } = this.ctx;
-        if (!look || !lens) return [];
-        const l = lens.look;
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => l[key], v => { l[key] = v; lens.apply(); });
+        const params = this.ctx.params.look, l = params.get();
+        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
         return this._section('look', t('properties.look.title'), null, true, null, () => {
-            const exposure = this._rangeRow(t('properties.look.exposure'), look.exposure, -4, 4, 0.05,
-                this._tracked(t('properties.look.undo.exposure'), 'look-exposure', () => look.exposure, v => { look.exposure = v; }));
+            const exposure = this._rangeRow(t('properties.look.exposure'), l.exposure, -4, 4, 0.05, set(t('properties.look.undo.exposure'), 'exposure', 'look-exposure'));
             exposure.title = t('properties.look.exposureTitle');
             const curve = el('select', INPUT.replace('text-right', 'text-left') + ' cursor-pointer');
-            for (const k of look.toneMappings) curve.append(new Option(t(`properties.look.toneMappings.${k}`), k));
-            curve.value = look.toneMapping;
+            for (const k of l.toneMappings) curve.append(new Option(t(`properties.look.toneMappings.${k}`), k));
+            curve.value = l.toneMapping;
             curve.title = t('properties.look.toneMappingTitle');
-            const setCurve = this._tracked(t('properties.look.undo.toneMapping'), null, () => look.toneMapping, v => { look.toneMapping = v; curve.value = v; });
+            const setCurve = this._tracked(t('properties.look.undo.toneMapping'), null, () => params.get().toneMapping, v => { params.set({ toneMapping: v }); curve.value = v; });
             curve.onchange = () => setCurve(curve.value);
             const temperature = this._rangeRow(t('properties.look.temperature'), l.temperature, 2000, 12000, 50, set(t('properties.look.undo.temperature'), 'temperature', 'look-temperature'));
             temperature.title = t('properties.look.temperatureTitle');
@@ -953,9 +937,9 @@ export class PropertiesPanel {
             tint.title = t('properties.look.tintTitle');
             const reset = el('button', BUTTON + ' mt-0.5', t('properties.look.reset'));
             reset.onclick = () => {
-                const before = { look: { ...l }, exposure: look.exposure, curve: look.toneMapping };
-                const neutral = { look: { temperature: 6500, tint: 0, contrast: 1, saturation: 1 }, exposure: 0, curve: 'neutral' };
-                const apply = s => { Object.assign(l, s.look); look.exposure = s.exposure; look.toneMapping = s.curve; lens.apply(); this.show(this.entry); };
+                const { toneMappings, ...before } = params.get();
+                const neutral = { temperature: 6500, tint: 0, contrast: 1, saturation: 1, exposure: 0, toneMapping: 'neutral' };
+                const apply = values => { params.set(values); this.show(this.entry); };
                 apply(neutral);
                 this.ctx.record?.({ label: t('properties.look.undo.reset'), undo: () => apply(before), redo: () => apply(neutral) });
             };
@@ -972,10 +956,10 @@ export class PropertiesPanel {
 
     // Bloom + chromatic aberration (post-processing, works in raster view and path tracing)
     _lensSection() {
-        const { lens } = this.ctx;
-        if (!lens) return [];
+        const params = this.ctx.params.lens;
+        const lens = Object.fromEntries(['bloom', 'glare', 'flare', 'chromatic'].map(g => [g, params.get(g)]));
         const rows = [el('div', 'mt-2 border-t border-white/10 pt-2 text-white/60', t('properties.lens.title'))];
-        const set = (group, label, key, mergeKey) => this._tracked(label, mergeKey, () => lens[group][key], v => { lens[group][key] = v; lens.apply(); });
+        const set = (group, label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get(group)[key], v => params.set(group, { [key]: v }));
         const effect = (group, build) => {
             rows.push(...this._section(group, t(`properties.lens.${group}`), t(`properties.lens.${group}Title`), lens[group].enabled, v => {
                 set(group, t(`properties.lens.undo.${group}`), 'enabled')(v);
@@ -1029,14 +1013,13 @@ export class PropertiesPanel {
 
     // Style filter (style-filters.js): one look over the finished picture – choice + the sliders of that look
     _styleSection() {
-        const { lens } = this.ctx;
-        if (!lens?.style) return [];
-        const style = lens.style;
+        const params = this.ctx.params.lens;
+        const style = params.get('style');
         const mode = el('select', INPUT.replace('text-right', 'text-left') + ' cursor-pointer');
         for (const k of STYLE_MODES) mode.append(new Option(t(`properties.style.modes.${k}`), k));
         mode.value = style.mode;
         mode.title = t('properties.style.modeTitle');
-        const setMode = this._tracked(t('properties.style.undo.mode'), null, () => style.mode, v => { style.mode = v; lens.apply(); this.show(this.entry); });
+        const setMode = this._tracked(t('properties.style.undo.mode'), null, () => params.get('style').mode, v => { params.set('style', { mode: v }); this.show(this.entry); });
         mode.onchange = () => setMode(mode.value);
         // sliders per look: [key, label, min, max, step]
         const SLIDERS = {
@@ -1056,8 +1039,11 @@ export class PropertiesPanel {
             const rows = [this._row(t('properties.style.mode'), mode)];
             const values = style.settings[style.mode];
             if (!values) return rows;
-            const set = (label, key) => this._tracked(t('properties.style.undo.param', { name: label }), `style-${style.mode}-${key}`,
-                () => values[key], v => { values[key] = v; lens.apply(); });
+            // the values of this look (also when undone after the look changed)
+            const look = style.mode;
+            const write = (key, v) => params.set('style', { settings: { [look]: { [key]: v } } });
+            const set = (label, key) => this._tracked(t('properties.style.undo.param', { name: label }), `style-${look}-${key}`,
+                () => params.get('style').settings[look][key], v => write(key, v));
             if (style.mode === 'codeSpace') {
                 rows.push(el('div', 'mb-1 text-white/40', t('properties.style.codeHint')));
                 const name = t('properties.style.codeColor');
@@ -1072,7 +1058,7 @@ export class PropertiesPanel {
                 for (const k of ['green', 'grey']) palette.append(new Option(t(`properties.style.palettes.${k}`), k));
                 palette.value = values.palette;
                 const setPalette = this._tracked(t('properties.style.undo.param', { name: t('properties.style.palette') }), null,
-                    () => values.palette, v => { values.palette = v; palette.value = v; lens.apply(); });
+                    () => params.get('style').settings[look].palette, v => { write('palette', v); palette.value = v; });
                 palette.onchange = () => setPalette(palette.value);
                 rows.push(this._row(t('properties.style.palette'), palette));
             }
@@ -1203,28 +1189,26 @@ export class PropertiesPanel {
     /** Update the focus field (autofocus, focus by click) without rebuilding the panel */
     /** Camera position/rotation into the fields (while orbiting; not the focused field) */
     refreshCamera() {
-        const { camera } = this.ctx;
         if (!this.fields.cp0) return;
-        const e = new Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+        const camera = this.ctx.params.camera.get();
         const set = (name, v) => {
             const field = this.fields[name];
             if (field && focusedIn(field) !== field) field.value = fmt(v);
         };
-        camera.position.toArray().forEach((v, i) => set('cp' + i, v));
+        camera.position.forEach((v, i) => set('cp' + i, v));
         // tilt/pan from the orientation, roll from its own value (this runs inside the orbit update, before the
         // roll is applied again)
-        [e.x, e.y].forEach((v, i) => set('cr' + i, v * 180 / Math.PI));
-        set('cr2', camera.userData.roll || 0);
+        camera.rotation.forEach((v, i) => set('cr' + i, v));
         // view angle: the side views of the view cube change it (in their flight, and back when turning away)
-        const angle = viewAngle(camera);
+        const angle = camera.fov;
         if (this.fields.fovRange && focusedIn(this.fields.fovRange) !== this.fields.fovRange) this.fields.fovRange.value = angle;
         set('fovNum', angle);
     }
 
     refreshFocus() {
-        const { dof } = this.ctx;
         const { focusRange, focusNum } = this.fields;
-        if (!dof || !focusRange) return;
+        if (!focusRange) return;
+        const dof = this.ctx.params.dof.get();
         focusRange.max = Math.max(Number(focusRange.max), dof.focusDistance);
         if (focusedIn(focusRange) !== focusRange) focusRange.value = dof.focusDistance;
         if (focusedIn(focusNum) !== focusNum) focusNum.value = fmt(dof.focusDistance);
@@ -1330,31 +1314,6 @@ const KIND_LABEL = Object.fromEntries(['selection', 'model', 'node', 'surface', 
 // IFC class: readable label + the class itself ("Wand · IFCWALLSTANDARDCASE")
 const classText = type => (has(`bim.classes.${type.toUpperCase()}`) ? `${t(`bim.classes.${type.toUpperCase()}`)} · ${type}` : type);
 
-// Size of a part (mm): the box of its meshes in its orientation as imported (rest rotation of the transform, xf.rest)
-// with its current scale and its parents' – rotating does not change it, scaling does. Stray objects (outliers.js) only
-// when there is nothing else.
-const _box = new Box3(), _meshBox = new Box3(), _frame = new Matrix4(), _m = new Matrix4();
-const _p = new Vector3(), _q = new Quaternion(), _s = new Vector3(), _origin = new Vector3();
-function partSize(object) {
-    if (!object) return null;
-    object.updateMatrixWorld(true);
-    const xf = object.userData.xf;
-    (xf?.rest || object.matrix).decompose(_p, _q, _s);
-    _frame.compose(_origin, _q, xf?.scale || _s);
-    if (object.parent) _frame.premultiply(object.parent.matrixWorld);
-    _frame.multiply(_m.copy(object.matrixWorld).invert());   // world → the part's own space → the frame
-    _box.makeEmpty();
-    for (const all of [false, true]) {
-        object.traverse(c => {
-            if (c.userData.volumeBox) _box.union(_meshBox.copy(c.userData.volumeBox).applyMatrix4(_m.multiplyMatrices(_frame, c.matrixWorld)));   // grid volumes
-            if (!c.isMesh || !c.geometry || (c.userData.stray && !all)) return;
-            _box.union(_meshBox.copy(localBox(c)).applyMatrix4(_m.multiplyMatrices(_frame, c.matrixWorld)));
-        });
-        if (!_box.isEmpty()) break;
-    }
-    return _box.isEmpty() ? null : _box.getSize(new Vector3());
-}
-
 // width × height × depth (x, y – up –, z) in mm, from 10 m on in metres; four significant digits
 function formatSize(size) {
     if (!size) return '–';
@@ -1370,8 +1329,4 @@ function el(tag, className, text) {
     if (className) e.className = className;
     if (text !== undefined) e.textContent = text;
     return e;
-}
-
-function THREE_deg(rad) {
-    return Math.round(rad * 180 / Math.PI);
 }
