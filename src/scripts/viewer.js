@@ -230,6 +230,8 @@ export async function createPlayer(options = {}) {
         status: (state, part) => statusLine.render(state, part),
         /** a notice card (returns { close() }); dialogs (Promise of the answer) – notice.js, dialog.js */
         notice: o => showPageNotice(o),
+        /** the right-click menu at a position (panels with items { label, shortcut, active, disabled, onClick }) */
+        quadMenu: (x, y, panels) => quadMenu?.open(x, y, panels),
         /** a file the engine made (GLB export …): the browser saves it */
         download: file => {
             const a = document.createElement('a');
@@ -1985,7 +1987,7 @@ export async function createPlayer(options = {}) {
             disabled: !canTransform,
             onClick: () => { transformer?.setMode(m); showProperties(); },
         };
-        quadMenu.open(x, y, [
+        toUi.quadMenu(x, y, [
             {
                 title: t('quadMenu.display'), quadrant: 'tr', items: [
                     { label: t('quadMenu.showAll'), onClick: showAll },
@@ -2019,21 +2021,23 @@ export async function createPlayer(options = {}) {
     });
     // Scene Graph: right click on a row selects it (unless already part of the selection) and opens the menu
     dom.querySelector('#scene-graph [data-tree-list]').addEventListener('contextmenu', e => {
-        const entry = sceneGraph.entryAt(e.target);
+        if (treeContextMenu(sceneGraph.entryAt(e.target), e.clientX, e.clientY)) e.preventDefault();
+    });
+    // the menu of a Scene Graph row (also for a remote UI, by key) – true when there is one
+    function treeContextMenu(entry, x, y) {
         if (entry?.kind === 'missing') {
-            e.preventDefault();
             sceneGraph.select(entry, { reveal: false });
-            quadMenu?.open(e.clientX, e.clientY, [{ title: t('quadMenu.display'), quadrant: 'tr', items: [
+            toUi.quadMenu(x, y, [{ title: t('quadMenu.display'), quadrant: 'tr', items: [
                 { label: t('properties.missing.relink'), onClick: () => assetsWindow.show() },
                 { label: t('quadMenu.delete'), shortcut: t('quadMenu.deleteKey'), onClick: () => removeMissingModel(entry) },
             ] }]);
-            return;
+            return true;
         }
-        if (!isModelEntry(entry)) return;
-        e.preventDefault();
+        if (!isModelEntry(entry)) return false;
         if (entry !== selection && !sceneGraph.inSelection(entry)) sceneGraph.select(entry, { reveal: false });
-        openQuadMenu(e.clientX, e.clientY);
-    });
+        openQuadMenu(x, y);
+        return true;
+    }
     const updateHighlight = () => {
         highlighter.set(selection?.object, hovered?.object);
         gridVolumes.outline(selection?.object, hovered?.object);   // volumes have no meshes: their box is outlined
@@ -7117,6 +7121,7 @@ export async function createPlayer(options = {}) {
             refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
             // the bar's tools of the UI: their states now; commands without a key
             refreshTools: () => { updateHistoryTools(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
+            treeMenu: key => treeContextMenu(panelEntry(key), 0, 0),
             commands: {
                 resetModel: () => resetModel(),
                 exportGlb: () => exportGlbFile(),

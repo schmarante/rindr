@@ -149,6 +149,21 @@ export async function createRemoteUi(options) {
     link.on('tree', ({ m, a }) => sceneView[m](...a));
     link.on('panelRefresh', ({ reads }) => { panelCtx?.merge(reads); panelCtx?.transformChanged(); });
 
+    // the right-click menu: the engine says what is in it, shown here at the pointer (3D area or a Scene Graph row)
+    const { QuadMenu } = await import('../quad-menu.js');
+    const { layerFor } = await import('../shadow-dom.js');
+    const quadMenu = new QuadMenu(layerFor(dom.getElementById('viewport')));
+    let menuAt = { x: 0, y: 0 };
+    link.on('quadMenu', panels => quadMenu.open(menuAt.x, menuAt.y, panels.map((p, pi) => ({ ...p,
+        items: p.items.map((it, ii) => ({ ...it, onClick: () => call('quadMenu.action', pi, ii) })) }))));
+    dom.querySelector('#scene-graph [data-tree-list]').addEventListener('contextmenu', e => {
+        const key = sceneView.keyAt(e.target);
+        if (key === null) return;
+        e.preventDefault();
+        menuAt = { x: e.clientX, y: e.clientY };
+        call('treeMenu', key);
+    });
+
     // --- the 3D area: the engine's picture, input back to it ---
     const viewport = dom.getElementById('viewport');
     const canvas = document.createElement('canvas');
@@ -172,6 +187,7 @@ export async function createRemoteUi(options) {
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
         canvas.addEventListener(type, e => {
             if (type === 'pointerdown') canvas.setPointerCapture(e.pointerId);
+            if (type === 'pointerup' && e.button === 2) menuAt = { x: e.clientX, y: e.clientY };
             send({ type, ...where(e), button: e.button, buttons: e.buttons, ...mods(e) });
         });
     }

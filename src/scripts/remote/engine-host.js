@@ -107,11 +107,12 @@ export async function startEngineHost(api) {
     let lastView = '';
     // notices and dialogs: with a UI connected it shows them (button callbacks stay here, called by index) and answers
     // the dialogs; the notice is shown here as well
-    const own = { notice: api.toUi.notice, confirm: api.toUi.confirm, choice: api.toUi.choice, download: api.toUi.download };
+    const own = { notice: api.toUi.notice, confirm: api.toUi.confirm, choice: api.toUi.choice, download: api.toUi.download, quadMenu: api.toUi.quadMenu };
+    let menuActions = [];   // the open right-click menu's callbacks [panel][item]
     const noticeActions = new Map();   // id → actions
     let noticeSeq = 0;
     const dialogData = ({ anchor, ...o }) => plain({ ...o, buttons: o.buttons?.map(({ label, value, kind, cancel }) => ({ label, value, kind, cancel })) });
-    for (const name of ['view', 'notice', 'confirm', 'choice', 'download']) delete api.toUi[name];
+    for (const name of ['view', 'notice', 'confirm', 'choice', 'download', 'quadMenu']) delete api.toUi[name];
     wrap(api.toUi, []);
     api.toUi.notice = o => {
         const local = own.notice(o);
@@ -120,6 +121,12 @@ export async function startEngineHost(api) {
         noticeActions.set(id, o.actions || []);
         forward('notice', { id, icon: o.icon, title: o.title, message: o.message, timeout: o.timeout, actions: (o.actions || []).map(a => ({ label: a.label, primary: !!a.primary })) });
         return { close: () => { local.close(); forward('noticeClose', id); } };
+    };
+    // the right-click menu: shown by the UI (at its pointer), the items' callbacks called here by index
+    api.toUi.quadMenu = (x, y, panels) => {
+        if (!link) return own.quadMenu(x, y, panels);
+        menuActions = panels.map(p => p.items.map(it => it.onClick));
+        forward('quadMenu', panels.map(p => ({ title: p.title, quadrant: p.quadrant, items: p.items.map(({ label, shortcut, active, disabled }) => plain({ label, shortcut, active, disabled })) })));
     };
     // a file the engine made goes to the UI's browser while one is connected
     api.toUi.download = file => (link ? forward('download', file) : own.download(file));
@@ -244,6 +251,8 @@ export async function startEngineHost(api) {
         // settings window of the UI page
         link.handle('notice.action', (id, index) => { noticeActions.get(id)?.[index]?.onClick?.(); });
         link.handle('command', name => { api.commands[name]?.(); });
+        link.handle('treeMenu', key => { api.treeMenu(key); });
+        link.handle('quadMenu.action', (panel, item) => { menuActions[panel]?.[item]?.(); });
         link.handle('export.info', () => api.exportInfo());
         link.handle('export.image', (transparent, scale, samples, type) => api.exportImage(transparent, scale, samples, type));
         link.handle('setup.state', () => api.setup.state());
