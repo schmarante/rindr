@@ -15,9 +15,12 @@
 //
 // The gizmo lives in its own overlay scene (drawn after the image) – so it shows up neither in
 // the path tracer nor in picking.
+// Remote 3D window (docs/render-split.md): the UI page draws the gizmo over the video and drags it; here only the
+// computation (this.remote – remote-gizmo.js: undo, multi-selection, Shift copy unchanged).
 import * as THREE from 'three/webgpu';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { captureTransform, restoreTransform, ensureTransform, applyTransform, sameTransform, meshBox, worldBox, widenDragPlane } from './transform-state.js';
+import { RemoteGizmo } from './remote-gizmo.js';
 // the object state functions live in transform-state.js (core); kept importable from here
 export { captureTransform, restoreTransform, ensureTransform, applyTransform, widenDragPlane };
 
@@ -48,34 +51,43 @@ export class ObjectTransformer extends EventTarget {
         this.object = null;
         this.kind = null;
 
-        this.controls.addEventListener('dragging-changed', e => {
-            // drag start: the viewer may hand in another object to drag (Shift: an instance of it – duplicate.js); the
-            // original stays where it is
-            if (e.value && this.object) {
-                const other = this.onBeforeDrag?.(this.object, this.kind);
-                if (other) this.object = other;
-            }
-            const { object, kind } = this;
-            if (e.value) this._before = object && captureTransform(object, kind);
-            if (e.value && kind === 'selection') {
-                // baseline for the delta: gizmo and world matrices of the parts at drag start
-                this.handle.updateMatrixWorld(true);
-                this._start = { handleInv: this.handle.matrixWorld.clone().invert(), worlds: object.members.map(m => m.matrixWorld.clone()) };
-            }
-            this.dispatchEvent(new CustomEvent(e.value ? 'dragstart' : 'dragend', { detail: { object, kind } }));
-            if (!e.value && object && this._before) this._emitEdit(this._before);
-        });
+        this.controls.addEventListener('dragging-changed', e => this._dragChanged(e.value));
         this.controls.addEventListener('objectChange', () => this._fromHandle());
+        this.remote = new RemoteGizmo(this);
+    }
+
+    _dragChanged(active) {
+        // drag start: the viewer may hand in another object to drag (Shift: an instance of it – duplicate.js); the
+        // original stays where it is
+        if (active && this.object) {
+            const other = this.onBeforeDrag?.(this.object, this.kind);
+            if (other) this.object = other;
+        }
+        const { object, kind } = this;
+        if (active) this._before = object && captureTransform(object, kind);
+        if (active && kind === 'selection') {
+            // baseline for the delta: gizmo and world matrices of the parts at drag start
+            this.handle.updateMatrixWorld(true);
+            this._start = { handleInv: this.handle.matrixWorld.clone().invert(), worlds: object.members.map(m => m.matrixWorld.clone()) };
+        }
+        this.dispatchEvent(new CustomEvent(active ? 'dragstart' : 'dragend', { detail: { object, kind } }));
+        if (!active && object && this._before) this._emitEdit(this._before);
     }
 
     /** true while the mouse is over a gizmo axis or dragging */
     get busy() {
-        return this.controls.dragging || this.controls.axis !== null;
+        return this.dragging || this.controls.axis !== null;
+    }
+
+    /** a drag running (this gizmo's or the remote one's) */
+    get dragging() {
+        return this.controls.dragging || this.remote.dragging;
     }
 
     setMode(mode) {
         if (this.kind === 'light' || (this.kind === 'slicer' && mode === 'scale')) mode = 'translate';
         this.controls.setMode(mode);
+        this.remote.changed();
     }
 
     get mode() {
@@ -93,6 +105,7 @@ export class ObjectTransformer extends EventTarget {
             this.object = null;
             this.kind = null;
             this.controls.detach();
+            this.remote.changed();
             return;
         }
         if (kind === 'light') this.controls.setMode('translate');
@@ -100,6 +113,7 @@ export class ObjectTransformer extends EventTarget {
         else if (kind !== 'slicer') ensureTransform(object);
         this._toHandle();
         this.controls.attach(this.handle);
+        this.remote.changed();
     }
 
     /** Current values for the panel: { position: [x,y,z], rotation: [x,y,z] in degrees, scale: [x,y,z] | null } */
@@ -178,6 +192,7 @@ export class ObjectTransformer extends EventTarget {
             this.handle.quaternion.identity();
             this.handle.scale.set(1, 1, 1);
             this.handle.updateMatrixWorld(true);
+            this.remote.changed();
             return;
         }
         o.parent?.updateMatrixWorld(true);
@@ -193,6 +208,7 @@ export class ObjectTransformer extends EventTarget {
             _m.decompose(this.handle.position, this.handle.quaternion, this.handle.scale);
         }
         this.handle.updateMatrixWorld(true);
+        this.remote.changed();
     }
 
     // gizmo anchor -> object

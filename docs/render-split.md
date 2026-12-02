@@ -188,6 +188,18 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Engine (Spiegel) – es geht mit seiner ID hinüber, nicht als Kopie aus einem fremden Tab (`materialDropData`). Die
   Drop-Fläche der Oberfläche erkennt Material-Züge (sonst hielt sie sie für Dateien). Geprüft im selben Test: aufs größte
   Teil gezogen → 40 Flächen, ein Rückgängig-Schritt; auf die Modell-Zeile → alle 154.
+- Gizmos auf der Oberfläche (Bedienelemente, keine Bildteile): der Transform-Gizmo der Auswahl und der Gelenk-Gizmo der
+  Skelett-Ansicht. Die Engine behält die Rechnung (`remote-gizmo.js`: `RemoteGizmo` je Besitzer – transform.js,
+  skeleton-view.js –, `use()` blendet den eigenen Gizmo aus und nimmt ihm die Eingaben; Ziehen kommt als Start /
+  Weltmatrix des Griffs / Ende an, dieselben Schritte wie beim eigenen – Rückgängig, Mehrfachauswahl, Shift-Kopie
+  unverändert). Sie meldet je Quelle (`object`, `joint`) Modus, Raum, Größe und Lage (`gizmo`, nur bei Änderung – die
+  Skelett-Ansicht setzt ihren Griff jedes Bild) und, solange einer hängt, die Kamera (`gizmoCamera`: Weltmatrix,
+  Projektion, Bildwinkel). Die Oberfläche zeichnet threes `TransformControls` auf Stellvertretern in einer durchsichtigen
+  Leinwand über dem Video (eigener `WebGPURenderer`, erst mit dem ersten Gizmo geladen); Hover und Ziehen antworten
+  sofort, das Teil im Video folgt mit dessen Verzögerung. Zeiger auf dem Gizmo gehen nicht an die Engine (kein Drehen der
+  Ansicht, keine Auswahl). Geprüft: `remote-gizmo-test.cjs` (Teil per Klick gewählt, Gizmo nur auf der Oberfläche,
+  verschoben → Position der Engine, ein Rückgängig-Schritt, Kamera unverändert; Strg+Z; Taste E → Dreh-Gizmo; Esc → weg),
+  `remote-joint-test.cjs` (Gelenk gedreht, Schritt „Gelenk …“, Strg+Z).
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in

@@ -10,6 +10,7 @@
 import * as THREE from 'three/webgpu';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { widenDragPlane } from './transform-state.js';
+import { RemoteGizmo } from './remote-gizmo.js';
 
 const JOINT_PX = 4;          // joint radius on screen (px), the selected one larger
 const PICK_PX = 10;          // a click this close to a joint selects it
@@ -42,22 +43,26 @@ export class SkeletonView extends EventTarget {
         this.controls.setSpace('local');
         overlayScene.add(this.controls.getHelper());
         this._scale = new THREE.Vector3(1, 1, 1);
-        this.controls.addEventListener('dragging-changed', e => {
-            const bone = this.bones[this.selected];
-            if (!bone) return;
-            if (e.value) {
-                this._before = boneState(bone);
-                this.dispatchEvent(new CustomEvent('dragstart', { detail: { anim: this.anim, bone } }));
-            } else {
-                this.dispatchEvent(new CustomEvent('dragend', { detail: { anim: this.anim, bone } }));
-                const after = boneState(bone);
-                if (this._before && after.some((v, i) => v !== this._before[i])) {
-                    this.dispatchEvent(new CustomEvent('edit', { detail: { anim: this.anim, bone, before: this._before, after } }));
-                }
-                this._before = null;
-            }
-        });
+        this.controls.addEventListener('dragging-changed', e => this._dragChanged(e.value));
         this.controls.addEventListener('objectChange', () => this._fromHandle());
+        // remote 3D window: the gizmo on the UI page (remote-gizmo.js)
+        this.remote = new RemoteGizmo(this);
+    }
+
+    _dragChanged(active) {
+        const bone = this.bones[this.selected];
+        if (!bone) return;
+        if (active) {
+            this._before = boneState(bone);
+            this.dispatchEvent(new CustomEvent('dragstart', { detail: { anim: this.anim, bone } }));
+        } else {
+            this.dispatchEvent(new CustomEvent('dragend', { detail: { anim: this.anim, bone } }));
+            const after = boneState(bone);
+            if (this._before && after.some((v, i) => v !== this._before[i])) {
+                this.dispatchEvent(new CustomEvent('edit', { detail: { anim: this.anim, bone, before: this._before, after } }));
+            }
+            this._before = null;
+        }
     }
 
     get visible() {
@@ -66,11 +71,11 @@ export class SkeletonView extends EventTarget {
 
     /** true while the mouse is over a gizmo axis or dragging */
     get busy() {
-        return this.selected >= 0 && (this.controls.dragging || this.controls.axis !== null);
+        return this.selected >= 0 && (this.dragging || this.controls.axis !== null);
     }
 
     get dragging() {
-        return this.controls.dragging;
+        return this.controls.dragging || this.remote.dragging;
     }
 
     get selectedBone() {
@@ -122,16 +127,18 @@ export class SkeletonView extends EventTarget {
     select(index) {
         if (this.joints && this.selected >= 0) this.joints.setColorAt(this.selected, COLOR);
         this.selected = index >= 0 && index < this.bones.length ? index : -1;
-        if (this.selected < 0) { this.controls.detach(); return; }
+        if (this.selected < 0) { this.controls.detach(); this.remote.changed(); return; }
         this.joints.setColorAt(this.selected, COLOR_SELECTED);
         this.joints.instanceColor.needsUpdate = true;
         this._toHandle();
         this.controls.attach(this.handle);
+        this.remote.changed();
     }
 
     setMode(mode) {
         this.controls.setMode(mode === 'translate' ? 'translate' : 'rotate');
         this.controls.setSpace(mode === 'translate' ? 'world' : 'local');
+        this.remote.changed();
     }
 
     get mode() {
@@ -177,7 +184,7 @@ export class SkeletonView extends EventTarget {
         }
         this.joints.instanceMatrix.needsUpdate = true;
         if (this.joints.instanceColor) this.joints.instanceColor.needsUpdate = true;
-        if (this.selected >= 0 && !this.controls.dragging) this._toHandle();
+        if (this.selected >= 0 && !this.dragging) this._toHandle();
     }
 
     // handle = the joint's scene pose without its scale
@@ -186,6 +193,7 @@ export class SkeletonView extends EventTarget {
         this.anim.updatePuppetMatrices();
         this.anim.sceneMatrix(bone, _m).decompose(this.handle.position, this.handle.quaternion, this._scale);
         this.handle.updateMatrixWorld(true);
+        this.remote.changed();
     }
 
     // gizmo moved: the handle's pose (with the joint's scale) into the bone's local transform

@@ -124,11 +124,43 @@ export async function startEngineHost(api) {
     const viewHere = local(ownView);
     api.toUi.view = matrix => {
         viewHere(matrix);
+        sendGizmoCamera();
         const key = matrix.join();
         if (key === lastView) return;
         lastView = key;
         forward('toUi', { path: ['view'], args: [[...matrix]] });
     };
+    // the gizmos are the UI's (drawn over the video, dragged there – the objects', the joints' of the skeleton view): these
+    // hidden; what each shows (attached, mode, place – once per task, only when it changed: the skeleton view places its
+    // handle every frame) and, while one is attached, the camera they are drawn with (when it changed)
+    const gizmos = new Map();   // name → { remote, last }
+    let lastGizmoCamera = '';
+    const sendGizmo = (name, force = false) => {
+        const g = gizmos.get(name);
+        const state = g.remote.state;
+        const json = JSON.stringify(state);
+        if (!force && json === g.last) return;
+        g.last = json;
+        forward('gizmo', { source: name, state });
+    };
+    api.gizmos?.each((name, remote) => {
+        remote.use();
+        gizmos.set(name, { remote, last: '' });
+        let queued = false;
+        remote.addEventListener('state', () => {
+            if (queued) return;
+            queued = true;
+            queueMicrotask(() => { queued = false; sendGizmo(name); });
+        });
+    });
+    function sendGizmoCamera() {
+        if (!link || ![...gizmos.values()].some(g => g.remote.state)) return;
+        const cam = api.gizmos.camera();
+        const key = cam.matrix.join() + cam.projection.join();
+        if (key === lastGizmoCamera) return;
+        lastGizmoCamera = key;
+        forward('gizmoCamera', cam);
+    }
     // the Scene Graph view's calls (rows drawn anew, prepared for new content, expanded, scrolled to, hover cleared)
     for (const name of ['render', 'prepare', 'expand', 'scrollTo', 'clearHover']) {
         const own = api.sceneView[name].bind(api.sceneView);
@@ -207,6 +239,8 @@ export async function startEngineHost(api) {
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             forgetSent.forEach(forget => forget());
+            lastGizmoCamera = '';
+            setTimeout(() => { for (const name of gizmos.keys()) sendGizmo(name, true); });   // (after this answer)
             api.refreshHq();
             setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); api.playbar?.refresh(); });   // the panels with their values (after this answer)
             return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
@@ -224,6 +258,9 @@ export async function startEngineHost(api) {
         // (opened by the UI's file dialog: no replace/add – null over the channel, the default here)
         link.handle('files', (files, how) => { api.openFiles(files, how ?? undefined); });
         link.on('input', events => events.forEach(replay));
+        link.handle('gizmo.begin', (source, shift) => { api.gizmos?.begin(source, shift); });
+        link.on('gizmo.move', ({ source, matrix }) => gizmos.get(source)?.remote.move(matrix));
+        link.handle('gizmo.end', source => { gizmos.get(source)?.remote.end(); });
         link.handle('materialDrop.over', key => api.materialDrop.over(key));
         link.handle('materialDrop.drop', (key, data, altKey) => { api.materialDrop.drop(key, data, altKey); });
         // the properties panel of the UI page: its ctx's form; a command of it (then all values it read anew); build it

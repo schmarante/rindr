@@ -1112,8 +1112,13 @@ export async function createPlayer(options = {}) {
         show(anim) { ensureSkeletonView().then(() => { skeletonView.show(anim); loadRender.dirty = true; refreshSceneGraph(); }); },
     };
     let skeletonLoading = null;
+    // the gizmos a remote UI draws (remote-gizmo.js): the objects', the joints' once the skeleton view exists
+    const remoteGizmos = { object: transformer?.remote ?? null, joint: null };
+    const remoteGizmoListeners = [];
     const ensureSkeletonView = () => (skeletonLoading ??= import('./skeleton-view.js').then(({ SkeletonView, setBoneState }) => {
         const view = new SkeletonView(camera, canvasEl, overlayScene);
+        remoteGizmos.joint = view.remote;
+        remoteGizmoListeners.forEach(fn => fn('joint', view.remote));
         patchRaycaster(view.controls.getRaycaster());
         view.addEventListener('dragstart', e => {
             finishPoseBlend();
@@ -1141,7 +1146,7 @@ export async function createPlayer(options = {}) {
     transformer?.addEventListener('change', e => {
         if (e.detail.kind === 'slicer') { slicer.update(); return; }   // also live while dragging
         if (e.detail.kind === 'light') aimLight(e.detail.object);   // spot / area light: on its target, also live
-        if (transformer?.controls.dragging || fieldDragging) return;   // while dragging (gizmo or number field), update only at the end
+        if (transformer?.dragging || fieldDragging) return;   // while dragging (gizmo or number field), update only at the end
         if (e.detail.kind === 'light') { rememberLightDirection(e.detail.object); pathTracing.updateLights(); }
         else pathTracing.updateTransforms();
     });
@@ -3616,7 +3621,7 @@ export async function createPlayer(options = {}) {
     // --- Undo / redo ---
     function undoRedo(redo) {
         if (loading) { flashStatus(t('status.busyLoading')); return; }
-        if (transformer?.controls.dragging) return;
+        if (transformer?.dragging) return;
         const label = redo ? history.redo() : history.undo();
         if (!label) { flashStatus(t(redo ? 'status.nothingToRedo' : 'status.nothingToUndo')); return; }
         // update the display to the restored state
@@ -7174,6 +7179,23 @@ export async function createPlayer(options = {}) {
             // the HDRI editor of the UI: a description to render here and show (live small, final in its resolution), its
             // other hooks, a light set by a click into the view (the hit goes back to the UI)
             history,
+            // the transform gizmo on the UI page: drawn there over the video, dragged there – here the computation (the
+            // UI sends the gizmo's world matrix; Shift at the start makes a copy, as with the own gizmo); the camera the UI
+            // draws it with
+            // (sources: 'object' – transform.js, 'joint' – the skeleton view's, once it exists; each(fn) calls fn(name,
+            // remote) for every one, also for one that comes later)
+            gizmos: {
+                each(fn) {
+                    for (const [name, remote] of Object.entries(remoteGizmos)) if (remote) fn(name, remote);
+                    remoteGizmoListeners.push(fn);
+                },
+                begin: (name, shift) => {
+                    if (name === 'object') shiftHeld = !!shift;
+                    remoteGizmos[name]?.begin();
+                },
+                camera: () => ({ matrix: [...camera.matrixWorld.elements], projection: [...camera.projectionMatrix.elements],
+                    fov: camera.fov, zoom: camera.zoom, near: camera.near, far: camera.far, aspect: camera.aspect }),
+            },
             // a material dragged onto a Scene Graph row of the UI (by its key): the part lit while over it, assigned on the
             // drop (data: the drag data – MATERIAL_MIME); the 3D view gets the UI's drag events replayed
             materialDrop: {

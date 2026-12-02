@@ -236,6 +236,9 @@ export async function createRemoteUi(options) {
     const video = createVideoReceiver(canvas);
     link.on('video', m => video.receive(m));
     if (videoTransport) videoTransport.onmessage = m => video.receive(m);
+    // the transform gizmo: drawn here over the video, its pointer gestures stay here
+    const gizmo = createRemoteGizmo(canvas, link);
+    let gizmoGesture = false;
 
     // pointer and wheel as fractions of the area, batched per frame (moves merged – the newest counts)
     let queue = [];
@@ -249,7 +252,15 @@ export async function createRemoteUi(options) {
     const mods = e => ({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey });
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
         canvas.addEventListener(type, e => {
-            if (type === 'pointerdown') canvas.setPointerCapture(e.pointerId);
+            if (type === 'pointerdown') {
+                canvas.setPointerCapture(e.pointerId);
+                gizmo.shift = e.shiftKey;   // Shift at the start of a gizmo drag: a copy is moved
+                if (gizmo.busy) gizmoGesture = true;
+            }
+            if (gizmoGesture) {   // on the gizmo: not the engine's (no orbit, no selection)
+                if (type === 'pointerup' || type === 'pointercancel') gizmoGesture = false;
+                return;
+            }
             if (type === 'pointerup' && e.button === 2) menuAt = { x: e.clientX, y: e.clientY };
             send({ type, ...where(e), button: e.button, buttons: e.buttons, ...mods(e) });
         });
@@ -751,4 +762,108 @@ function materialDropData(e) {
         if (data.id && data.tab === TAB_ID) return JSON.stringify({ id: data.id });
     } catch { /* not ours */ }
     return text;
+}
+
+// the engine's gizmos drawn here over the video – the selection's (move/rotate/scale) and a joint's of the skeleton view:
+// threes TransformControls on a stand-in at each gizmo's place, with the engine's camera (gizmo, gizmoCamera) – hover and
+// drag answer at once. A drag goes to the engine as the stand-in's world matrix (gizmo.begin/move/end, moves once per
+// frame); the engine moves the object as with its own gizmo (undo, multi-selection, Shift copy), the picture follows with
+// the video's delay. Loaded with the first attached gizmo (a three.js renderer for the overlay).
+function createRemoteGizmo(canvas, link) {
+    const overlay = document.createElement('canvas');
+    overlay.className = 'pointer-events-none absolute inset-0 block size-full';
+    canvas.after(overlay);
+    canvas.parentElement.classList.add('relative');   // (the overlay's box)
+    const states = new Map();   // source → state | null
+    let parts = null, loading = null, cam = null, drawQueued = false;
+    const gizmos = new Map();   // source → { handle, controls, dragging, moveQueued }
+    const draw = () => {
+        if (drawQueued || !parts) return;
+        drawQueued = true;
+        requestAnimationFrame(() => {
+            drawQueued = false;
+            const { renderer, scene, camera, size } = parts;
+            const dpr = window.devicePixelRatio || 1, w = overlay.clientWidth, h = overlay.clientHeight;
+            if (!w || !h) return;
+            if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
+            if (renderer.getSize(size).x !== w || size.y !== h) renderer.setSize(w, h, false);
+            renderer.render(scene, camera);
+        });
+    };
+    const gizmoOf = source => {
+        let g = gizmos.get(source);
+        if (g) return g;
+        const { THREE, TransformControls, widenDragPlane, scene, camera } = parts;
+        const handle = new THREE.Object3D();
+        const controls = new TransformControls(camera, canvas);
+        widenDragPlane(controls);
+        scene.add(handle, controls.getHelper());
+        g = { handle, controls, dragging: false, moveQueued: false };
+        const sendMove = () => {
+            g.moveQueued = false;
+            if (!g.dragging) return;
+            handle.updateMatrixWorld(true);
+            link.notify('gizmo.move', { source, matrix: [...handle.matrixWorld.elements] });
+        };
+        controls.addEventListener('change', draw);
+        controls.addEventListener('dragging-changed', e => {
+            g.dragging = e.value;
+            if (e.value) { link.call('gizmo.begin', source, api.shift).catch(() => {}); return; }
+            sendMove();   // the last place before the end
+            link.call('gizmo.end', source).catch(() => {});
+            apply(source);
+        });
+        controls.addEventListener('objectChange', () => { if (!g.moveQueued) { g.moveQueued = true; requestAnimationFrame(sendMove); } });
+        gizmos.set(source, g);
+        return g;
+    };
+    const load = () => loading ??= (async () => {
+        const [THREE, { TransformControls }, { widenDragPlane }] = await Promise.all([
+            import('three/webgpu'), import('three/addons/controls/TransformControls.js'), import('../transform-state.js')]);
+        const renderer = new THREE.WebGPURenderer({ canvas: overlay, alpha: true, antialias: true });
+        await renderer.init();
+        renderer.setClearColor(0x000000, 0);
+        parts = { THREE, TransformControls, widenDragPlane, renderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), m: new THREE.Matrix4(), size: new THREE.Vector2() };
+        applyCamera();
+        for (const source of states.keys()) apply(source);
+    })().catch(err => console.warn('[Remote] gizmo:', err?.message || err));
+    // what an engine gizmo shows: attached (mode, space, size, place) or nothing; while dragging here the place is ours
+    function apply(source) {
+        const state = states.get(source);
+        if (!parts) { if (state) load(); return; }
+        if (!state && !gizmos.has(source)) return;
+        const g = gizmoOf(source), { controls, handle } = g;
+        if (!state) { if (controls.object) controls.detach(); draw(); return; }
+        if (!g.dragging) {
+            parts.m.fromArray(state.matrix).decompose(handle.position, handle.quaternion, handle.scale);
+            handle.updateMatrixWorld(true);
+        }
+        if (controls.mode !== state.mode) controls.setMode(state.mode);
+        if (controls.space !== state.space) controls.setSpace(state.space);
+        controls.size = state.size;
+        if (controls.object !== handle) controls.attach(handle);
+        draw();
+    }
+    function applyCamera() {
+        if (!parts || !cam) return;
+        const { camera, m } = parts;
+        Object.assign(camera, { fov: cam.fov, zoom: cam.zoom, near: cam.near, far: cam.far, aspect: cam.aspect });
+        m.fromArray(cam.matrix).decompose(camera.position, camera.quaternion, camera.scale);
+        camera.updateMatrixWorld(true);
+        camera.projectionMatrix.fromArray(cam.projection);
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        draw();
+    }
+    link.on('gizmo', ({ source, state }) => { states.set(source, state); apply(source); });
+    link.on('gizmoCamera', c => { cam = c; applyCamera(); });
+    new ResizeObserver(() => draw()).observe(overlay);
+    const api = {
+        shift: false,
+        /** the pointer is on a gizmo (an axis lit) or drags one */
+        get busy() {
+            for (const [source, g] of gizmos) if (states.get(source) && (g.controls.dragging || g.controls.axis !== null)) return true;
+            return false;
+        },
+    };
+    return api;
 }
