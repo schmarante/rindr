@@ -62,13 +62,14 @@ export function createLink(transport) {
                 if (!fn) throw new Error(`unknown call ${msg.m}`);
                 transport.send({ t: 'ret', id: msg.id, v: (await fn(...msg.a)) ?? null });
             } catch (err) {
-                transport.send({ t: 'ret', id: msg.id, e: err?.message || String(err) });
+                // (its name too: a cancel stays an AbortError on the calling side)
+                transport.send({ t: 'ret', id: msg.id, e: err?.message || String(err), en: err?.name || 'Error' });
             }
         } else if (msg?.t === 'ret') {
             const p = pending.get(msg.id);
             if (!p) return;
             pending.delete(msg.id);
-            if ('e' in msg) p.reject(new Error(msg.e)); else p.resolve(msg.v);
+            if ('e' in msg) p.reject(Object.assign(new Error(msg.e), { name: msg.en || 'Error' })); else p.resolve(msg.v);
         }
     };
     transport.onclose = () => {

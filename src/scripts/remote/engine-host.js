@@ -251,6 +251,18 @@ export async function startEngineHost(api) {
         link.handle('quadMenu.action', (panel, item) => { menuActions[panel]?.[item]?.(); });
         link.handle('export.info', () => api.exportInfo());
         link.handle('export.image', (transparent, scale, samples, type) => api.exportImage(transparent, scale, samples, type));
+        // distributed rendering and light passes (EXR/PSD) from the UI's export dialog: rendered here, the file back as
+        // bytes (the UI saves it); the render clients for its settings
+        link.handle('dist.info', () => api.dist.info());
+        link.handle('dist.render', (scale, samples, transparent, type) => api.dist.render(scale, samples, transparent, type));
+        link.handle('dist.passes', (scale, samples, distributed, format) => api.dist.passes(scale, samples, distributed, format));
+        link.handle('dist.state', () => api.dist.state());
+        link.handle('dist.setRenderLocal', on => { api.dist.setRenderLocal(on); });
+        link.handle('dist.setBucket', size => { api.dist.setBucket(size); });
+        link.handle('dist.cancel', () => { api.dist.cancel(); });
+        link.handle('dist.offer', () => api.dist.offer());
+        link.handle('dist.accept', (id, answer) => api.dist.accept(id, answer));
+        link.handle('dist.closeOffer', id => { api.dist.closeOffer(id); });
         link.handle('setup.state', () => api.setup.state());
         link.handle('setup.hq', on => { api.setup.hq(on); });
         link.handle('setup.option', (name, value) => { api.setup.option(name, value); });

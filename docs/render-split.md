@@ -207,12 +207,16 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Panels (Zuweisen, Objekte auswählen, Duplikate zusammenfassen …) als Engine-Befehle (`materials.hook`). Vorschauen:
   Beschreibungen mit `engine/material-previews.js` auf dem Spiegel, gerendert von der Engine (`previews.request` – ein
   schon fertiges Bild schickt sie sofort), Bilder als Bytes → Objekt-URLs. Fallstrick: Getter mit `Object.assign`
-  übernehmen nur ihren Wert (`list` blieb leer) – `Object.defineProperty`. Grenzen: Node-Editor, MaterialX-Export/-Import
+  übernehmen nur ihren Wert (`list` blieb leer) – `Object.defineProperty`. Grenze: MaterialX-Export/-Import
   öffnen sich auf der Engine-Seite.
 - Einstellungen auf der Oberflächen-Seite: dasselbe `setup-menu.js` + `ui/setup-gui.js`, Zahnrad in der Leiste; die
   Render-Einstellungen per Name von der Engine (`setup.state`, `setup.option`, `setup.hq`, `setup.tessellation`, nach
-  `toUi.settings` neu gelesen); KI- und BIM-Einstellungen gehören dem Browser der Oberfläche (wie in der App), das
-  verteilte Rendern bleibt auf der Engine-Seite.
+  `toUi.settings` neu gelesen); KI- und BIM-Einstellungen gehören dem Browser der Oberfläche (wie in der App).
+  Die Render-Clients gehören der Engine (sie ist der Master): „Distributed Rendering“ ist dasselbe
+  `buildDistributedSection` auf einer Kopie ihres Zustands (`dist.state`, neu gelesen nach `toUi.dist`), Schalter als
+  Befehle (`dist.setRenderLocal`, `dist.setBucket`, `dist.cancel`). „Rechner koppeln“ läuft über die Engine – ihr
+  Angebot, ihre Verbindung trägt den Client (`dist.offer`/`dist.accept`, in settings.js über `api.pair`); „Client-Tab
+  öffnen“ nur, wenn die Engine im selben Browser läuft (`?remote=<Sitzung>` – ein Tab erreicht nur einen Master dort).
 - Hinweise und Dialoge: `showNotice`/`confirmDialog`/`choiceDialog` in viewer.js gehen über `toUi.notice/confirm/choice`.
   Mit verbundener Oberfläche zeigt die Engine-Seite den Hinweis weiter selbst und schickt ihn mit (Knöpfe als Beschriftung,
   ihre Rückrufe bleiben auf der Engine und werden per Index ausgelöst – `notice.action`; `close` schließt beide); Dialoge
@@ -228,8 +232,15 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
-  Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
+- Verteiltes Rendern und Licht-Passes (EXR/PSD, transparentes PNG) aus dem Export-Dialog der Oberfläche: die Engine
+  rendert (`dist.render`, `dist.passes` – als Master mit ihren Render-Clients oder allein), die Datei kommt als Bytes
+  zurück, die Oberfläche speichert sie (`encodeLayered` in viewer.js liefert die Datei statt sie selbst
+  herunterzuladen – in der App speichert ebenso der Dialog). Fortschritt und ✕ über die HQ-Anzeige wie beim Bild;
+  Fehlernamen gehen über den Kanal mit (`link.js`: ein Abbruch bleibt `AbortError`, der Dialog meldet ihn nicht).
+  Geprüft (`remote-export-test.cjs`: Engine headless + Render-Client-Tab + Oberfläche): Client in der Liste der
+  Oberfläche, EXR (`v/1`) und PSD (`8BPS`) sowie ein verteiltes PNG als Download auf der Oberfläche (der Client-Tab
+  blieb dabei mehrfach im Kompilieren hängen – Übernahme hängender Buckets, docs/distributed.md „Master“).
+- Offen: Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
 Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).

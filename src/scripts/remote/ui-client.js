@@ -98,9 +98,9 @@ export async function createRemoteUi(options) {
     link.on('noticeClose', id => { notices.get(id)?.close(); notices.delete(id); });
     link.handle('dialog', (kind, o) => (kind === 'confirm' ? dialogs.confirmDialog({ ...o, anchor: options.host }) : dialogs.choiceDialog({ ...o, anchor: options.host })));
     // settings window (gear in the bar): the renderer's settings from the engine by name; AI and BIM settings are this
-    // browser's (as in the app); distributed rendering stays with the engine page
+    // browser's (as in the app); the render clients are the engine's (it is the master)
     const setupState = { value: await link.call('setup.state') };
-    const settingsUi = await createSettings(dom, viewModeBar, setupState, link);
+    const settingsUi = await createSettings(dom, viewModeBar, setupState, link, !!new URLSearchParams(location.search).get('remote'));
     // the play bar of animations: its state from the engine, play/scrub/clip as commands
     const { createPlaybar, showPlaybar } = await import('../animation.js');
     const playbar = createPlaybar(dom.getElementById('playbar'), Object.fromEntries(['onPlay', 'onScrub', 'onScrubEnd', 'onClip']
@@ -134,7 +134,7 @@ export async function createRemoteUi(options) {
     viewModeBar.addTool({ icon: icon('download', 'size-4'), title: t('toolbar.exportGlb'), onClick: () => command('exportGlb'), group: 'scene' });
     const assetsTool = viewModeBar.addTool({ icon: icon('assets', 'size-4'), title: t('toolbar.assets'), onClick: () => (assets.isOpen ? assets.call('hide', []) : command('showAssets')), group: 'scene' });
     tools.assets = (on, title, missing) => { assetsTool(on, title); assetsTool.button.classList.toggle('text-amber-300', missing > 0); };
-    const imageExport = createRemoteExport(options, link);
+    const imageExport = createRemoteExport(options, link, () => settingsUi.showDistributed());
     viewModeBar.addCompanion({ icon: icon('teapot', 'size-4'), title: t('toolbar.render'), onClick: () => imageExport.open() });
     let uiHidden = false;
     const setUiTool = viewModeBar.addTool({ icon: icon('panels', 'size-4'), title: t('toolbar.hideUi'), onClick: () => toggleUi() });
@@ -184,6 +184,7 @@ export async function createRemoteUi(options) {
         nodes: { open: (id, nodeId) => nodes.open(id, nodeId), follow: id => nodes.follow(id) },
         ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
+        dist: () => settingsUi.refreshDistributed(),
         view: matrix => viewCube.update(matrix),
     };
     link.on('toUi', ({ path, args }) => {
@@ -383,9 +384,10 @@ function remotePanelCtx(shape, link) {
 }
 
 // the settings window of the UI page (setup-menu.js + ui/setup-gui.js like the app): values from the engine (state.value)
-async function createSettings(dom, viewModeBar, state, link) {
+async function createSettings(dom, viewModeBar, state, link, sameBrowser) {
     const [{ SetupMenu }, { buildAbout }, { kiSettings }, { floatWindow }, { buildSetupSections }] = await Promise.all([
         import('../setup-menu.js'), import('../about.js'), import('../ki-gemini.js'), import('../float-window.js'), import('../ui/setup-gui.js')]);
+    const clients = state.value.distributed ? await remoteClients(link, sameBrowser) : null;
     const root = dom.getElementById('setup-menu');
     let open = false;
     const setup = new SetupMenu(root, t('setup.title'), { onClose: () => setOpen(false) });
@@ -410,19 +412,76 @@ async function createSettings(dom, viewModeBar, state, link) {
         tessellation: { presets: s().tessellation.presets, get: () => s().tessellation.value, set: q => { s().tessellation.value = q; call('setup.tessellation', q); }, built: () => {} },
         ki: { settings: kiSettings, config: KI },
         bim: { author: bcfAuthor },
-        distributed: null,
+        distributed: clients?.build ?? null,
         about: { build: buildAbout, gpu: s().gpu, onLanguage: null },
     });
     window.addEventListener('keydown', e => { if (e.key === 'Escape' && open) setOpen(false); }, true);
-    return { refresh: () => setup.refresh() };
+    return {
+        refresh: () => setup.refresh(),
+        refreshDistributed: () => clients?.refresh(),
+        showDistributed: () => { if (!clients) return; setOpen(true); setup.show('distributed'); },
+    };
 }
 
-// the export dialog of the UI page (image-export.js): sizes from the engine, the picture rendered there (PNG/JPEG bytes);
-// light passes (EXR/PSD) and distributed rendering stay with the engine page
-function createRemoteExport(options, link) {
+// the render clients of the engine (it is the master) in the settings: distributed/settings.js on a copy of its state
+// (dist.state – anew when the engine reports a change), switches as commands; pairing a render computer in the network
+// through the engine (its connection carries the client); a render client tab only when the engine runs in this browser
+async function remoteClients(link, sameBrowser) {
+    const { buildDistributedSection } = await import('../distributed/settings.js');
+    const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
+    let st = await link.call('dist.state');
+    const settings = { ...st.settings };
+    const master = {
+        get job() {
+            const j = st.job;
+            return j && { ...j, perClient: new Map(j.perClient), pending: new Map(j.pending.map((p, i) => [i, p])) };
+        },
+        list: () => st.clients,
+        get clients() { return { size: st.clients.length }; },
+        get running() { return !!st.job && !st.job.finished; },
+        setRenderLocal: on => call('dist.setRenderLocal', on),
+    };
+    let section = null;
+    return {
+        build: s => {
+            section = buildDistributedSection(s, {
+                master, settings,
+                save: () => call('dist.setBucket', settings.bucket),
+                cancel: () => call('dist.cancel'),
+                openClient: sameBrowser ? () => window.open(`${location.pathname}?render-client`, '_blank') : null,
+                pair: {
+                    async create() {
+                        const { id, code } = await link.call('dist.offer');
+                        return { code, accept: answer => link.call('dist.accept', id, answer), close: () => call('dist.closeOffer', id) };
+                    },
+                },
+                get lastResult() { return st.lastResult; },
+            });
+        },
+        async refresh() {
+            st = await link.call('dist.state').catch(() => st);
+            Object.assign(settings, st.settings);
+            section?.refresh();
+        },
+    };
+}
+
+// the export dialog of the UI page (image-export.js): sizes from the engine, the picture rendered there – also distributed
+// (the engine is the master of the render clients) and as light passes (EXR/PSD, transparent PNG); the file comes back as
+// bytes and is saved here
+function createRemoteExport(options, link, manageClients) {
     let info = { maxSize: 8192, samples: 128, width: 1280, height: 720, name: 'rindr', hasModel: false };
+    let dist = { available: false, passes: false, clients: 0, local: true };
     let dialog = null;
-    const refresh = () => link.call('export.info').then(i => { info = i; }).catch(() => {});
+    const refresh = () => Promise.all([link.call('export.info'), link.call('dist.info')]).then(([i, d]) => { info = i; dist = d; }).catch(() => {});
+    const asCanvas = async bytes => {
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return canvas;
+    };
+    const FILE_TYPES = { png: 'image/png', exr: 'image/x-exr', psd: 'image/vnd.adobe.photoshop' };
     return {
         async open() {
             await refresh();
@@ -445,8 +504,19 @@ function createRemoteExport(options, link) {
                 maxSize: () => info.maxSize,
                 samples: () => info.samples,
                 onError: err => console.warn('[Remote] export:', err?.message || err),
-                distributed: null,
-                renderPasses: null,
+                // (the dialog asks ready() while it draws: the engine's state of its opening)
+                distributed: dist.available ? {
+                    ready: () => ({ clients: dist.clients, local: dist.local }),
+                    render: async (scale, samples, transparent) => {
+                        const bytes = await link.call('dist.render', scale, samples, transparent, 'image/png');
+                        return transparent ? new Blob([bytes], { type: 'image/png' }) : asCanvas(bytes);
+                    },
+                    manage: () => manageClients(),
+                } : null,
+                renderPasses: dist.passes ? async (scale, samples, distributed, format) => {
+                    const bytes = await link.call('dist.passes', scale, samples, distributed, format);
+                    return bytes && new Blob([bytes], { type: FILE_TYPES[format] });
+                } : null,
             });
             dialog.open();
         },

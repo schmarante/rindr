@@ -12,6 +12,9 @@ export const fileKey = f => `${f.path}|${f.file?.size ?? ''}|${f.file?.lastModif
 // client colours (labels of the buckets) – the own computer takes the first
 export const CLIENT_COLORS = ['#38bdf8', '#f59e0b', '#a3e635', '#f472b6', '#c084fc', '#2dd4bf', '#fb7185', '#facc15'];
 export const LOCAL_ID = 'local';
+// a client's bucket at the end of a job is taken over after max(this, 4 × the job's time per bucket) – longer than a
+// client's first kernel compile with the scene's features
+const STALL_MIN_MS = 20000;
 
 /** buckets of a w × h image, size s, ordered by distance of their centre from the image centre */
 export function makeBuckets(w, h, s) {
@@ -133,7 +136,27 @@ export class RenderMaster {
             changed = true;
             this._requeue(c);
         }
+        if (this._takeOver()) changed = true;
         if (changed) { this._dispatch(); this.hooks.onChange?.(); }
+    }
+
+    // end of a job (queue empty): a bucket a client has held far longer than a bucket takes (measured) goes back into the
+    // queue – a free worker renders it (a client whose GPU stalls – its browser answered nothing any more, not even a new
+    // device – kept the job at n − 1 of n for good); the client stays busy until it reports, the first result counts
+    _takeOver() {
+        const job = this.job;
+        if (!job || job.finished || job.queue.length) return false;
+        const now = performance.now();
+        const limit = Math.max(STALL_MIN_MS, 4 * (job.bucketsTimed ? job.bucketMs / job.bucketsTimed : 0));
+        let taken = false;
+        for (const p of job.pending.values()) {
+            if (p.client === LOCAL_ID || now - p.since < limit) continue;
+            console.warn(`[Distributed] ${p.name}: bucket ${p.bucket.id} taken over after ${Math.round((now - p.since) / 1000)} s`);
+            job.pending.delete(p.bucket.id);
+            job.queue.push(p.bucket);
+            taken = true;
+        }
+        return taken;
     }
 
     // the scene to a client: the state, and of its files only those the client does not hold yet (a client keeps the files
@@ -174,7 +197,7 @@ export class RenderMaster {
         const previous = keepScene ? this.job : null;
         this.cancel();
         const queue = makeBuckets(fullW, fullH, bucketSize);
-        this.job = { jobId: newId(), sceneId: previous?.sceneId ?? newId(), fullW, fullH, samples, matte, passes, localOnly, queue, pending: new Map(), done: 0,
+        this.job = { jobId: newId(), sceneId: previous?.sceneId ?? newId(), fullW, fullH, samples, matte, passes, localOnly, queue, pending: new Map(), done: 0, doneIds: new Set(), bucketMs: 0, bucketsTimed: 0,
             total: queue.length, t0: performance.now(), finished: false, perClient: new Map(),
             scene: localOnly ? null : previous?.scene ?? this.hooks.captureScene() };
         for (const c of this.clients.values()) {
@@ -211,7 +234,7 @@ export class RenderMaster {
             if (c.lost || c.busyOther || c.bucket || c.sceneId !== job.sceneId) continue;
             const bucket = job.queue.shift();
             c.bucket = bucket;
-            job.pending.set(bucket.id, { bucket, client: c.id, progress: 0, color: c.color, name: c.name });
+            job.pending.set(bucket.id, { bucket, client: c.id, progress: 0, color: c.color, name: c.name, since: performance.now() });
             this._send(c.id, { type: 'job', jobId: job.jobId, sceneId: job.sceneId, bucket, fullW: job.fullW, fullH: job.fullH, samples: job.samples, matte: job.matte, passes: job.passes });
         }
         this.hooks.onChange?.();
@@ -229,16 +252,30 @@ export class RenderMaster {
 
     _result(c, bucketId, data, passes) {
         const job = this.job;
+        if (c.bucket?.id === bucketId) c.bucket = null;
+        // the first result of a bucket counts: also one taken over meanwhile (back in the queue, or with another client –
+        // its result comes too late then); not one the own computer renders now (its loop counts it)
         const p = job.pending.get(bucketId);
-        if (!p || p.client !== c.id) return;   // late result of a bucket that went to someone else
-        job.pending.delete(bucketId);
-        c.bucket = null;
+        const queued = job.queue.findIndex(b => b.id === bucketId);
+        const taken = p && p.client !== c.id;
+        if (job.doneIds.has(bucketId) || (!p && queued < 0) || (taken && p.client === LOCAL_ID)) { this._dispatch(); return; }
+        const bucket = p?.bucket ?? job.queue[queued];
+        if (p) job.pending.delete(bucketId); else job.queue.splice(queued, 1);
+        if (p && !taken) this._timed(p.since);
+        job.doneIds.add(bucketId);
         c.done++;
         job.done++;
         job.perClient.set(c.id, (job.perClient.get(c.id) || 0) + 1);
-        this.hooks.onBucket(p.bucket, data, true, passes);
+        this.hooks.onBucket(bucket, data, true, passes);
         if (job.done === job.total) this._finish();
         else this._dispatch();
+    }
+
+    // how long a bucket takes (measured on the workers' results – for _takeOver)
+    _timed(since) {
+        const job = this.job;
+        job.bucketMs += performance.now() - since;
+        job.bucketsTimed++;
     }
 
     async _renderLocal() {
@@ -249,7 +286,7 @@ export class RenderMaster {
         try {
             while ((this.renderLocal || job.localOnly) && !job.finished && job.queue.length && !abort.signal.aborted) {
                 const bucket = job.queue.shift();
-                const info = { bucket, client: LOCAL_ID, progress: 0, color: self.color, name: self.name };
+                const info = { bucket, client: LOCAL_ID, progress: 0, color: self.color, name: self.name, since: performance.now() };
                 job.pending.set(bucket.id, info);
                 this.hooks.onChange?.();
                 let data, passes;
@@ -270,7 +307,11 @@ export class RenderMaster {
                     break;
                 }
                 if (job.finished) break;
+                // (a client delivered it first – a bucket taken over from it: counted there)
+                if (job.pending.get(bucket.id) !== info || job.doneIds.has(bucket.id)) continue;
                 job.pending.delete(bucket.id);
+                this._timed(info.since);
+                job.doneIds.add(bucket.id);
                 job.done++;
                 job.perClient.set(LOCAL_ID, (job.perClient.get(LOCAL_ID) || 0) + 1);
                 this.localDone = (this.localDone || 0) + 1;

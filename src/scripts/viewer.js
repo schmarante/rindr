@@ -251,6 +251,8 @@ export async function createPlayer(options = {}) {
             if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) assetsModule.get().then(w => w[method](...(method === 'show' ? [] : args)));
             else assetsModule.now?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
         },
+        /** the render clients or the distributed job changed: the list in the settings anew */
+        dist: () => distSection?.refresh(),
         /** the node editor: open it on a material (a node shown), follow the material opened in the panel */
         nodes: {
             open: (id, nodeId) => nodeEditor.get().then(editor => {
@@ -7214,6 +7216,58 @@ export async function createPlayer(options = {}) {
                 const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
                 return new Uint8Array(await blob.arrayBuffer());
             },
+            // the export dialog of the UI: rendered distributed or as light passes (EXR/PSD, transparent PNG) here, the file
+            // as bytes; the render clients for its settings (list, this computer along, bucket size, pairing a render
+            // computer in the network – the connection is this page's)
+            dist: (() => {
+                const bytes = async (out, type) => {
+                    const blob = out instanceof Blob ? out : await new Promise(resolve => out.toBlob(resolve, type, 0.92));
+                    return new Uint8Array(await blob.arrayBuffer());
+                };
+                const offers = new Map();
+                let offerSeq = 0;
+                return {
+                    info: () => ({
+                        available: !!renderMaster, passes: !!(renderMaster && pathTracing.lightPassesSupported),
+                        clients: renderMaster ? renderMaster.list().filter(c => c.online && !c.busyOther).length : 0,
+                        local: distSettings.renderLocal,
+                    }),
+                    render: async (scale, samples, transparent, type) => bytes(await renderDistributedImage(scale, samples, transparent), type),
+                    passes: async (scale, samples, distributed, format) => {
+                        const out = await renderLightPasses(scale, samples, distributed, format);
+                        return out ? bytes(out) : null;
+                    },
+                    state: () => {
+                        const job = renderMaster?.job;
+                        return {
+                            settings: { renderLocal: distSettings.renderLocal, bucket: distSettings.bucket },
+                            clients: (renderMaster?.list() ?? []).map(c => ({ id: c.id, name: c.name, gpu: c.gpu, color: c.color, online: c.online,
+                                busyOther: !!c.busyOther, error: c.error ? String(c.error) : null, bucket: c.bucket ? { id: c.bucket.id } : null, sceneId: c.sceneId })),
+                            job: job ? { done: job.done, total: job.total, finished: job.finished, sceneId: job.sceneId,
+                                perClient: [...job.perClient], pending: [...job.pending.values()].map(p => ({ client: p.client })) } : null,
+                            lastResult: distLastResult,
+                        };
+                    },
+                    setRenderLocal: on => { distSettings.renderLocal = on; renderMaster?.setRenderLocal(on); saveDistSettings(); distChanged(); },
+                    setBucket: size => { distSettings.bucket = size; saveDistSettings(); },
+                    cancel: () => cancelDistributed(),
+                    offer: async () => {
+                        const o = await dist.createOffer();
+                        const id = ++offerSeq;
+                        offers.set(id, o);
+                        return { id, code: o.code };
+                    },
+                    accept: async (id, answer) => {
+                        const o = offers.get(id);
+                        if (!o) throw new Error('timeout');
+                        try { distHub.add(dist.channelTransport(await o.accept(answer))); offers.delete(id); } catch (err) {
+                            if (err?.message === 'timeout') { o.close(); offers.delete(id); }
+                            throw err;
+                        }
+                    },
+                    closeOffer: id => { offers.get(id)?.close(); offers.delete(id); },
+                };
+            })(),
             // the settings window of the UI: the renderer's settings by name, HQ on/off, tessellation quality
             setup: {
                 state: () => ({
@@ -7221,6 +7275,7 @@ export async function createPlayer(options = {}) {
                     options: Object.fromEntries(Object.keys(PT_OPTIONS).map(name => [name, renderOptions.get(name)])),
                     tessellation: { presets: Object.keys(TESS_PRESETS), value: settings.meshQuality },
                     gpu: adapter ? gpuLabel(adapter.info) : t('about.gpuNone'),
+                    distributed: !!renderMaster,
                 }),
                 hq: on => setViewMode(on ? 'hq' : viewMode === 'hq' ? 'default' : viewMode),
                 option: (name, value) => renderOptions.set(name, value),
@@ -8013,7 +8068,7 @@ export async function createPlayer(options = {}) {
     function distChanged() {
         if (distChangeQueued) return;
         distChangeQueued = true;
-        requestAnimationFrame(() => { distChangeQueued = false; distSection?.refresh(); });
+        requestAnimationFrame(() => { distChangeQueued = false; toUi.dist(); });
     }
     // model files of the scene for the clients (dropped files; models from the server's folder they fetch themselves)
     function sceneFiles() {
@@ -8233,7 +8288,7 @@ export async function createPlayer(options = {}) {
                 if (st.phase === 'error') throw new Error(st.error || t('viewer.ki.ptError'));
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
-            if (!matte) return await saveLayered(lightMix, format, (text, p) => { render.saving = { text, p }; });
+            if (!matte) return await encodeLayered(lightMix, format, (text, p) => { render.saving = { text, p }; });
             render.saving = { text: t('render.saving.compose'), p: 0 };
             const png = await composeMix(lightMix);
             release();
@@ -8286,19 +8341,14 @@ export async function createPlayer(options = {}) {
     }
     // the passes and the helper passes as one file with layers (EXR, PSD), straight into the downloads
     // onStatus(text, 0…1): the step for the status (helper passes, the layer being written)
-    async function saveLayered(mix, format, onStatus) {
-        const name = sceneFileName?.replace(/\.scene\.json$|\.json$/i, '') || model?.name.replace(/\.[^.]+$/, '') || 'rindr';
+    // the layered file (EXR/PSD) of the passes – the export dialog saves it
+    async function encodeLayered(mix, format, onStatus) {
         const FORMAT = format.toUpperCase();
         onStatus?.(t('render.saving.helpers'), 0);
         const [{ encodeLightMix }, helpers] = await Promise.all([import('./light-mix-export.js'), pathTracing.helperPasses(mix.width, mix.height)]);
-        const blob = await encodeLightMix(mix, helpers, renderer, format, (p, step) => onStatus?.(
+        return encodeLightMix(mix, helpers, renderer, format, (p, step) => onStatus?.(
             step?.name ? t('render.saving.layer', { format: FORMAT, name: step.name, n: step.n, total: step.total })
                 : step?.merged ? t('render.saving.merged', { format: FORMAT }) : t('render.saving.writing', { format: FORMAT }), p));
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `${name}.${format}`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
     // one raster frame of the view (fisheye included) into the bucket display's HDR target
     function drawDistPreview(target) {

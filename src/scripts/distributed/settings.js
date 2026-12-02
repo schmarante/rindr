@@ -31,9 +31,9 @@ function copyButton(getText) {
 
 /**
  * Pairing with a computer in the network (rtc.js): link with the offer for the render computer, field for its answer
- * code. addPeer(channel) when connected.
+ * code. pair.create() makes the offer, its accept(answer) connects the render computer.
  */
-function pairingBox(section, addPeer) {
+function pairingBox(section, pair) {
     const box = el('div', 'mt-2 flex flex-col gap-1.5 rounded bg-white/5 p-2');
     box.hidden = true;
     const link = el('input', TEXT);
@@ -60,7 +60,7 @@ function pairingBox(section, addPeer) {
         connect.disabled = true;
         setStatus(t('setup.distributed.pairCreating'));
         try {
-            const o = await createOffer();
+            const o = await pair.create();
             offer = o;
             link.value = `${location.origin}${location.pathname}?render-client#pair=${o.code}`;
             connect.disabled = false;
@@ -75,7 +75,7 @@ function pairingBox(section, addPeer) {
         connect.disabled = true;
         setStatus(t('setup.distributed.pairConnecting'));
         try {
-            addPeer(await o.accept(answer.value));
+            await o.accept(answer.value);
             offer = null;
             link.value = answer.value = '';
             steps.hidden = true;
@@ -96,10 +96,23 @@ function pairingBox(section, addPeer) {
     return { start };
 }
 
+/** pairing on this page: the offer's channel becomes a client of the master here */
+function localPair(addPeer) {
+    return {
+        async create() {
+            const o = await createOffer();
+            return { code: o.code, accept: async answer => addPeer(await o.accept(answer)), close: () => o.close() };
+        },
+    };
+}
+
 /**
  * @param section  setup menu section
  * @param {{ master, settings: { renderLocal, bucket }, save: () => void, cancel: () => void,
- *   openClient: () => void, addPeer: (channel: RTCDataChannel) => void }} api
+ *   openClient?: () => void, addPeer: (channel: RTCDataChannel) => void,
+ *   pair?: { create(): Promise<{ code, accept(answer): Promise<void>, close() }> } }} api
+ *   pair: pairing made elsewhere (the engine of a remote 3D window holds the connection); otherwise here, its channel
+ *   to addPeer; openClient: none – no button (a render client tab reaches a master in this browser only)
  * @returns {{ refresh: () => void }}
  */
 export function buildDistributedSection(section, api) {
@@ -112,9 +125,9 @@ export function buildDistributedSection(section, api) {
         let pairing = null;
         section.button(t('setup.distributed.pair'), () => pairing.start());
         section.hint(t('setup.distributed.pairHint'));
-        pairing = pairingBox(section, api.addPeer);
+        pairing = pairingBox(section, api.pair ?? localPair(api.addPeer));
     }
-    section.button(t('setup.distributed.openClient'), api.openClient);
+    if (api.openClient) section.button(t('setup.distributed.openClient'), api.openClient);
     section.heading(t('setup.distributed.job'));
     section.toggle(t('setup.distributed.renderLocal'), () => settings.renderLocal, v => { settings.renderLocal = v; master.setRenderLocal(v); api.save(); refresh(); });
     section.select(t('setup.distributed.bucketSize'), BUCKET_OPTIONS.map(n => ({ label: `${n} × ${n} px`, value: String(n) })),

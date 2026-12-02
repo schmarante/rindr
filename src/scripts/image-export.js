@@ -5,8 +5,8 @@
 // the render clients (docs/distributed.md) – the window closes so the labelled buckets can be watched, status and ✕
 // bottom left, the file is saved when the image is done. Panel style like the other windows, no darkening.
 // The image itself comes from the viewer (ctx.exportImage → canvas; transparency: exportImage/composeMatte in viewer.js;
-// ctx.distributed.render). EXR/PSD: one layer per light pass – ctx.renderPasses renders and saves them; with it the
-// transparent PNG too (one render, alpha from the transparency pass – returned, saved here).
+// ctx.distributed.render). EXR/PSD: one layer per light pass – ctx.renderPasses renders them and returns the file; with it
+// the transparent PNG too (one render, alpha from the transparency pass). Every file is saved here.
 import { eventTarget, layerFor } from './shadow-dom.js';
 import { t } from './i18n.js';
 import { dialogOpen } from './dialog.js';
@@ -239,7 +239,8 @@ export function createImageExport(ctx) {
             if (err?.name !== 'AbortError') ctx.onError?.(err);
             return;
         }
-        if (png) await saveBlob(png, `${ctx.getName() || 'rindr'}.png`);
+        // (EXR/PSD: the layered file; transparent PNG: the picture)
+        if (png) await saveBlob(png, `${ctx.getName() || 'rindr'}.${format}`);
     }
 
     return {
