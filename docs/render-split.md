@@ -146,7 +146,18 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Panels gleich (Umgebung, Licht, Modell, Kamera, Schnittebene, Lichter-Ordner), Regler und Rückgängig wirken in der
   Engine. Grenzen: Fenster, die ein Panel-Knopf öffnet (HDRI-/IES-Editor, Dateiwahl für .ies), erscheinen auf der
   Engine-Seite; „Pose speichern“ gibt die neue Pose nicht sofort zum Umbenennen frei.
-- Offen: Material-Panel (Material-Daten spiegeln),
+- Material-Panel auf der Oberflächen-Seite: dasselbe `material-panel.js` auf einem Spiegel des Material-Managers
+  (`remote/materials-mirror.js`): die Engine schickt bei jeder Änderung des Managers (einmal je Aufgabe) die
+  Beschreibungen ohne Textur-Objekte (`render.maps` nur als Schlüssel) und die Nutzungszahlen; Namensgleiche und der
+  JSON-Export entstehen im Spiegel. Befehle gehen an die Engine (`materials.call`), was das Panel sofort zeigt (Name,
+  Parameter, ein neues Material) gilt im Spiegel schon vorher; die ID eines neuen Materials (neu, Kopie, aus der
+  Bibliothek) vergibt die Oberfläche (das Panel öffnet es sofort – `fromLibrary(…, { id })` im Manager). Haken des
+  Panels (Zuweisen, Objekte auswählen, Duplikate zusammenfassen …) als Engine-Befehle (`materials.hook`). Vorschauen:
+  Beschreibungen mit `engine/material-previews.js` auf dem Spiegel, gerendert von der Engine (`previews.request` – ein
+  schon fertiges Bild schickt sie sofort), Bilder als Bytes → Objekt-URLs. Fallstrick: Getter mit `Object.assign`
+  übernehmen nur ihren Wert (`list` blieb leer) – `Object.defineProperty`. Grenzen: Node-Editor, MaterialX-Export/-Import
+  öffnen sich auf der Engine-Seite.
+- Offen:
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
   Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).
 

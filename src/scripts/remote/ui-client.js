@@ -14,11 +14,13 @@ import { createDropArea } from '../ui/drop.js';
 import { eventTarget } from '../shadow-dom.js';
 import { t } from '../i18n.js';
 import { PANEL_READS } from './engine-host.js';
+import { createMaterialsMirror } from './materials-mirror.js';
 
 /** @param {object} options  rindr-player.js: { dom, host, preloader, … } */
 export async function createRemoteUi(options) {
     const { dom } = options;
-    const [{ ViewModeBar }, { ViewCube }, { PropertiesPanel }] = await Promise.all([import('../view-mode.js'), import('../view-cube.js'), import('../properties.js')]);
+    const [{ ViewModeBar }, { ViewCube }, { PropertiesPanel }, { MaterialPanel }] = await Promise.all([import('../view-mode.js'), import('../view-cube.js'),
+        import('../properties.js'), import('../material-panel.js')]);
     const preloader = options.preloader ?? dom.getElementById('preloader');
     preloader?.remove();
 
@@ -50,9 +52,30 @@ export async function createRemoteUi(options) {
     const properties = panelCtx && new PropertiesPanel(dom.getElementById('properties'), panelCtx);
     if (panelCtx) panelCtx.onPreview = () => properties.refreshEnvironmentPreview();
     const showPanel = fn => { try { fn(); } catch (err) { console.warn('[Remote] panel:', err.message, panelCtx.misses()); } };
+    // the material panel on a mirror of the engine's materials (remote/materials-mirror.js); its hooks are engine commands
+    let selected = null;   // the selected entry as the panel got it (a part: materials can be assigned)
+    const isPart = () => ['node', 'model', 'surface', 'selection'].includes(selected?.kind);
+    const materialState = await link.call('materials.state');
+    const mirror = materialState && createMaterialsMirror(link, materialState);
+    const hook = name => (...args) => link.call('materials.hook', name, args).catch(err => console.warn(`[Remote] ${name}:`, err.message));
+    const materialPanel = mirror && new MaterialPanel(dom.getElementById('materials'), mirror.manager, {
+        editing: true,
+        hasSelection: () => isPart(),
+        onAssignToSelection: hook('onAssignToSelection'),
+        onOpenNodeEditor: hook('onOpenNodeEditor'),
+        onMergeDuplicates: hook('onMergeDuplicates'),
+        onExportMaterial: hook('onExportMaterial'),
+        onImportMaterials: hook('onImportMaterials'),
+        onSelectUsers: hook('onSelectUsers'),
+        thumbs: mirror.previews,
+    });
+    link.on('materials', m => mirror?.apply(m));
+    link.on('thumbs', m => mirror?.thumbsMessage(m));
     // what the engine reports (viewer.js toUi) – the parts this page has
     const toUi = {
-        panel: item => showPanel(() => properties?.show(item)),
+        panel: item => { selected = item; showPanel(() => properties?.show(item)); },
+        selectionMaterials: (ids, { select = true } = {}) => (select ? materialPanel?.setSelection(ids) : materialPanel?.refresh(ids)),
+        openMaterial: (id, tab) => materialPanel?.open(id, tab),
         cameraValues: () => showPanel(() => properties?.refreshCamera()),
         focusValues: () => showPanel(() => properties?.refreshFocus()),
         viewState: state => showPanel(() => properties?.refreshViewState(state)),

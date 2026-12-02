@@ -146,6 +146,30 @@ export async function startEngineHost(api) {
         }
     }
 
+    // the material panel's data (material-manager.js): descriptions without texture objects (render.maps as keys), usage
+    // counts – sent with every change of the manager (once per task); previews as image bytes
+    const mats = api.materials;
+    const materialState = () => ({
+        defs: mats.manager.list.map(({ def }) => plain({ ...def, render: def.render && { ...def.render, maps: Object.fromEntries(Object.keys(def.render.maps || {}).map(k => [k, true])) } })),
+        usage: [...mats.manager.usageCounts()],
+    });
+    const sendImage = async (key, url) => {
+        const bytes = url ? new Uint8Array(await (await fetch(url)).arrayBuffer()) : null;
+        forward('thumbs', { ready: key, bytes });
+    };
+    if (mats) {
+        let pending = null;
+        const changed = kind => {
+            if (!pending) queueMicrotask(() => { const kindNow = pending; pending = null; forward('materials', { kind: kindNow, ...materialState() }); });
+            pending = pending === 'change' ? 'change' : kind;
+        };
+        mats.manager.addEventListener('change', () => changed('change'));
+        mats.manager.addEventListener('update', () => changed('update'));
+        mats.thumbs?.addEventListener('start', e => forward('thumbs', { start: e.detail.key }));
+        mats.thumbs?.addEventListener('ready', e => { sendImage(e.detail.key, e.detail.url).catch(() => forward('thumbs', { ready: e.detail.key, bytes: null })); });
+        mats.thumbs?.addEventListener('reload', () => forward('thumbs', { reload: true, checker: mats.thumbs.checker }));
+    }
+
     function connect(transport) {
         link?.close();
         link = createLink(transport);
@@ -156,7 +180,7 @@ export async function startEngineHost(api) {
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             api.refreshHq();
-            setTimeout(() => api.showProperties());   // the panel with its values (after this answer)
+            setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); });   // the panels with their values (after this answer)
             return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
         });
         link.handle('viewSize', size => { api.setViewSize(size); video?.keyFrame(); });
@@ -174,6 +198,28 @@ export async function startEngineHost(api) {
         // the properties panel of the UI page: its ctx's form; a command of it (then all values it read anew); build it
         // anew (the panel here shows the selection again – its message carries the reads); the environment preview
         link.handle('panelShape', () => recorder?.shape() ?? null);
+        // material panel: its data now; manager commands (the UI picks the id of a new material – it opens it at once);
+        // the panel's hooks (assign to the selection, select its users, merge duplicates …); previews
+        link.handle('materials.state', () => (mats ? { ...materialState(), checker: mats.thumbs?.checker ?? true } : null));
+        link.handle('materials.call', (name, args) => {
+            const m = mats.manager;
+            if (name === 'create') return !!m.create(args[0]);
+            if (name === 'duplicate') {
+                const src = m.get(args[0]);
+                return !!src && !!m.create({ ...src.def, id: args[1], name: args[2], source: 'custom', libraryId: null });
+            }
+            if (name === 'fromLibrary') return !!m.fromLibrary(args[0], null, { id: args[1] });
+            if (name === 'fromJSON') { m.fromJSON(args[0]); return true; }
+            return plain(m[name](...args));
+        });
+        link.handle('materials.hook', (name, args) => plain(mats.hooks[name]?.(...args)));
+        link.handle('previews.request', d => {
+            if (mats.thumbs?.has(d.key)) sendImage(d.key, mats.thumbs.url(d.key)).catch(() => {});   // already there: no 'ready' would come
+            else mats.previews.request(d);
+        });
+        link.handle('previews.cancel', (group, key) => mats.previews.cancel(group, key));
+        link.handle('previews.setChecker', on => mats.previews.setChecker(on));
+        link.handle('previews.reload', () => mats.previews.reload());
         link.handle('panel.write', async (path, args) => {
             const names = path.split('.');
             const owner = names.slice(0, -1).reduce((o, k) => o[k], recorder.real);

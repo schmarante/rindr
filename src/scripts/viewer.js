@@ -7103,6 +7103,8 @@ export async function createPlayer(options = {}) {
             sceneView: sceneGraph.view,
             panel: properties,
             showProperties: () => showProperties(),
+            refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
+            materials: { manager: materialManager, previews: materialPreviews, thumbs: materialThumbs, hooks: materialPanel?.hooks ?? {} },
             refreshTree: () => refreshSceneGraph(),
             keys: (name, arg) => keyCommands[name](arg),
             cube: cubeCommands,

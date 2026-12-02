@@ -246,15 +246,16 @@ export class MaterialManager extends EventTarget {
 
     /**
      * Bring a library preset into the scene (reuse an existing unmodified instance). fallback: { params, graph } of the
-     * preset when its category is not loaded here yet (a drag from another tab – material-transfer.js)
+     * preset when its category is not loaded here yet (a drag from another tab – material-transfer.js); id: the new one's
+     * (a remote UI names it – it opens it at once)
      */
-    fromLibrary(libraryId, fallback = null) {
+    fromLibrary(libraryId, fallback = null, { id } = {}) {
         for (const e of this.entries.values()) {
             if (e.def.libraryId === libraryId && !e.def.modified) return e;
         }
         const preset = MATERIAL_PRESETS.find(p => p.libraryId === libraryId) || (fallback?.params ? fallback : null);
         if (!preset) return null;
-        return this.create({ name: presetName(libraryId), source: 'library', libraryId, params: preset.params, graph: preset.graph });
+        return this.create({ id, name: presetName(libraryId), source: 'library', libraryId, params: preset.params, graph: preset.graph });
     }
 
     duplicate(id) {
