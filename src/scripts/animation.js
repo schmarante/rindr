@@ -415,6 +415,16 @@ const ICON_PAUSE = icon('pause', 'size-3.5');
  * @param {HTMLElement} root
  * @param {{ onPlay(playing: boolean), onScrub(t: number), onScrubEnd(), onClip(index: number) }} handlers
  */
+/** a play bar (createPlaybar) shows a state { visible, playing, time, duration, clips, clipIndex } (viewer.js updatePlaybar) */
+export function showPlaybar(bar, state) {
+    if (!bar) return;
+    bar.setVisible(state.visible);
+    if (!state.visible) return;
+    bar.setPlaying(state.playing);
+    bar.setTime(state.time, state.duration);
+    bar.setClips(state.clips, state.clipIndex);
+}
+
 export function createPlaybar(root, { onPlay, onScrub, onScrubEnd, onClip }, { t }) {
     root.className = 'pointer-events-auto absolute bottom-16 left-1/2 flex w-[min(36rem,calc(100cqw-2rem))] -translate-x-1/2 items-center gap-2 rounded-full bg-black/60 py-1 pr-4 pl-1 text-xs text-white/80 backdrop-blur-sm';
     const play = document.createElement('button');

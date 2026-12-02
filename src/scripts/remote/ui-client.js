@@ -98,6 +98,11 @@ export async function createRemoteUi(options) {
     // browser's (as in the app); distributed rendering stays with the engine page
     const setupState = { value: await link.call('setup.state') };
     const settingsUi = await createSettings(dom, viewModeBar, setupState, link);
+    // the play bar of animations: its state from the engine, play/scrub/clip as commands
+    const { createPlaybar, showPlaybar } = await import('../animation.js');
+    const playbar = createPlaybar(dom.getElementById('playbar'), Object.fromEntries(['onPlay', 'onScrub', 'onScrubEnd', 'onClip']
+        .map(name => [name, (...args) => call('playbar', name, ...args)])), { t });
+    playbar.setVisible(false);
     // the bar's other tools: undo/redo/reset and explode (engine commands, their state from the engine), render (the export
     // dialog here, the picture from the engine), GLB (the file comes as a download), hide the panels, full screen (this page)
     const command = name => call('command', name);
@@ -152,6 +157,7 @@ export async function createRemoteUi(options) {
         tree: () => sceneView.render(),
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
         tool: (name, ...args) => tools[name]?.(...args),
+        playbar: state => showPlaybar(playbar, state),
         ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),

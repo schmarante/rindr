@@ -169,7 +169,7 @@ export async function startEngineHost(api) {
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             api.refreshHq();
-            setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); });   // the panels with their values (after this answer)
+            setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); api.playbar?.refresh(); });   // the panels with their values (after this answer)
             return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
         });
         link.handle('viewSize', size => { api.setViewSize(size); video?.keyFrame(); });
@@ -214,6 +214,8 @@ export async function startEngineHost(api) {
         link.handle('command', name => { api.commands[name]?.(); });
         // the IES editor of the UI page
         link.handle('ies.state', key => api.ies.state(key));
+        // the play bar of the UI page: play/pause, scrub, clip
+        link.handle('playbar', (name, ...args) => { api.playbar[name]?.(...args); });
         link.on('ies.preview', ({ key, shape }) => api.ies.preview(key, shape));
         link.handle('ies.drag', active => { api.ies.drag(active); });
         link.handle('ies.commit', (key, before, after) => { api.ies.commit(key, before, after); });

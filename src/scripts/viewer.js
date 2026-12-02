@@ -69,7 +69,7 @@ import { GroundProjection } from './ground.js';
 import { BackgroundDome } from './background-dome.js';
 import { CodeBackground, CodePass } from './code-look.js';
 import { ContactShadow } from './contact-shadow.js';
-import { ModelAnimation, createPlaybar } from './animation.js';
+import { ModelAnimation, createPlaybar, showPlaybar } from './animation.js';
 import * as dialogs from './dialog.js';
 import { showNotice as showPageNotice } from './notice.js';
 import { gpuLabel, looksIntegrated } from './gpu-info.js';
@@ -241,6 +241,8 @@ export async function createPlayer(options = {}) {
             reload: key => { if (iesEditor.now?.isOpen && iesEditor.now.lightKey === key) iesEditor.now.load(key); },
             lights: keys => { if (iesEditor.now?.isOpen && !keys.includes(iesEditor.now.lightKey)) iesEditor.now.close(); },
         },
+        /** the play bar's state { visible, playing, time, duration, clips, clipIndex } */
+        playbar: state => showPlaybar(playbar, state),
         /** a file the engine made (GLB export …): the browser saves it */
         download: file => {
             const a = document.createElement('a');
@@ -2987,8 +2989,8 @@ export async function createPlayer(options = {}) {
     const animations = [];   // [{ anim: ModelAnimation, owner: 'main' | extra id }]
     let animPlaying = false, animScrubbing = false, animLast = 0;
     let hqBeforePlay = false;   // HQ was on when playing started (restored on pause)
-    // play bar (feature 'animation')
-    const playbar = has('animation') ? createPlaybar(dom.getElementById('playbar'), {
+    // play bar (feature 'animation'): what it asks for (also from a remote UI) and the bar itself
+    const playbarHooks = {
         onPlay: play => setAnimPlaying(play),
         onScrub: time => {
             if (!animScrubbing) {
@@ -3004,7 +3006,8 @@ export async function createPlayer(options = {}) {
         },
         onScrubEnd: () => { animScrubbing = false; settleAnimation(); },
         onClip: index => { clipAnims()[0]?.anim.setClip(index); settleAnimation(); updatePlaybar(); },
-    }, { t }) : null;
+    };
+    const playbar = has('animation') ? createPlaybar(dom.getElementById('playbar'), playbarHooks, { t }) : null;
     // shared timeline: a newly added animation jumps to the current time of the others (previously it started
     // at 0 and ran offset from then on)
     function addAnimation(anim, owner) {
@@ -3027,14 +3030,12 @@ export async function createPlayer(options = {}) {
         if (!clipAnims().length) animPlaying = false;
         updatePlaybar();
     }
+    // the play bar's state (toUi.playbar): shown with clips, playing, time and length, the clips of the first model
     function updatePlaybar() {
         const list = clipAnims();
-        playbar?.setVisible(list.length > 0);
         const first = list[0]?.anim;
-        if (!first) return;
-        playbar?.setPlaying(animPlaying);
-        playbar?.setTime(first.time, Math.max(...list.map(a => a.anim.duration)));
-        playbar?.setClips(first.clips.map(c => c.name), first.clipIndex);
+        toUi.playbar(first ? { visible: true, playing: animPlaying, time: first.time, duration: Math.max(...list.map(a => a.anim.duration)),
+            clips: first.clips.map(c => c.name), clipIndex: first.clipIndex } : { visible: false });
     }
     // pause playing/scrubbing: pose into our meshes, puppet out of the scene
     function stopAnimation() {
@@ -7145,6 +7146,7 @@ export async function createPlayer(options = {}) {
                 commit: (key, before, after) => iesHooks.onCommit(key, before, after),
                 preset: (key, id) => iesHooks.onPreset(key, id),
             },
+            playbar: { ...playbarHooks, refresh: () => updatePlaybar() },
             refreshTools: () => { updateHistoryTools(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
             treeMenu: key => treeContextMenu(panelEntry(key), 0, 0),
             commands: {

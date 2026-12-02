@@ -144,6 +144,10 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   (`curveValues`/`planesValues`, flüssig) und schickt die Form als Vorschau (`ies.preview`), Loslassen = `ies.commit`;
   Export als Download auf der Oberfläche. Geprüft (remote-test headless): IES-Licht über das Panel der Oberfläche
   angelegt, Editor dort geöffnet, Symmetrie, Vorlage, Strg+Z wirken in der Engine, der Editor liest neu.
+- Abspielleiste: viewer.js `updatePlaybar` meldet den Zustand über `toUi.playbar` ({ visible, playing, time, duration,
+  clips, clipIndex } – `showPlaybar` in animation.js zeigt ihn an), `playbarHooks` (Abspielen, Ziehen, Clip) sind
+  Engine-Befehle. Geprüft (`remote-anim-test.cjs`, Engine ohne Oberfläche): Leiste mit dem Clip sichtbar, Abspielen,
+  Pause, Ziehen wirken in der Engine, die Zeit kommt zurück.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
@@ -201,7 +205,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Fenster (Asset-Fenster, HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Abspielleiste, Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+- Offen: Fenster (Asset-Fenster, HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
   Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
