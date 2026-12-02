@@ -84,6 +84,40 @@ export async function createRemoteUi(options) {
     // browser's (as in the app); distributed rendering stays with the engine page
     const setupState = { value: await link.call('setup.state') };
     const settingsUi = await createSettings(dom, viewModeBar, setupState, link);
+    // the bar's other tools: undo/redo/reset and explode (engine commands, their state from the engine), render (the export
+    // dialog here, the picture from the engine), GLB (the file comes as a download), hide the panels, full screen (this page)
+    const command = name => call('command', name);
+    const tools = {
+        explode: viewModeBar.addTool({ icon: icon('explode', 'size-4'), label: t('toolbar.explodeLabel'), title: t('toolbar.explode'), onClick: () => command('toggleExplode'), start: true }),
+        undo: viewModeBar.addTool({ icon: icon('undo', 'size-4'), title: t('toolbar.undo'), onClick: () => command('undo'), start: true, group: 'history' }),
+        redo: viewModeBar.addTool({ icon: icon('redo', 'size-4'), title: t('toolbar.redo'), onClick: () => command('redo'), start: true, group: 'history' }),
+    };
+    viewModeBar.addTool({ icon: icon('reset', 'size-4'), title: t('toolbar.resetModel'), onClick: () => command('resetModel'), start: true, group: 'history' });
+    viewModeBar.addTool({ icon: icon('download', 'size-4'), title: t('toolbar.exportGlb'), onClick: () => command('exportGlb'), group: 'scene' });
+    const imageExport = createRemoteExport(options, link);
+    viewModeBar.addCompanion({ icon: icon('teapot', 'size-4'), title: t('toolbar.render'), onClick: () => imageExport.open() });
+    let uiHidden = false;
+    const setUiTool = viewModeBar.addTool({ icon: icon('panels', 'size-4'), title: t('toolbar.hideUi'), onClick: () => toggleUi() });
+    function toggleUi(hidden = !uiHidden) {
+        uiHidden = hidden;
+        options.uiRoot?.classList.toggle('ui-hidden', hidden);
+        setUiTool(hidden, t(hidden ? 'toolbar.showUi' : 'toolbar.hideUi'));
+    }
+    const fullscreenEl = document.documentElement;
+    const setFullTool = viewModeBar.addTool({ icon: icon('fullscreen', 'size-4'), title: t('toolbar.fullscreen'),
+        onClick: () => (document.fullscreenElement ? document.exitFullscreen() : fullscreenEl.requestFullscreen()).catch(() => {}) });
+    document.addEventListener('fullscreenchange', () => {
+        const full = document.fullscreenElement === fullscreenEl;
+        setFullTool(full, t(full ? 'toolbar.exitFullscreen' : 'toolbar.fullscreen'));
+        setFullTool.button.innerHTML = icon(full ? 'fullscreen-exit' : 'fullscreen', 'size-4');
+    });
+    link.on('download', file => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file);
+        a.download = file.name || 'rindr';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
     link.on('thumbs', m => mirror?.thumbsMessage(m));
     // what the engine reports (viewer.js toUi) – the parts this page has
     const toUi = {
@@ -103,6 +137,7 @@ export async function createRemoteUi(options) {
         },
         tree: () => sceneView.render(),
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
+        tool: (name, ...args) => tools[name]?.(...args),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
     };
@@ -147,7 +182,7 @@ export async function createRemoteUi(options) {
     // keys: the shortcuts by command name (ui/keys.js), the rest (orbit keys) replayed
     installKeys({
         owns: () => true, targetOf: eventTarget, editing: true, selecting: true, panels: true,
-        run: (name, arg) => { call('key', name, arg); return true; },
+        run: (name, arg) => { if (name === 'toggleUi') toggleUi(); else call('key', name, arg); return true; },
     });
 
     // the size of the 3D area: the engine renders at it (pixel ratio limited – the hardware encoder takes ≤ 1920 × 1080)
@@ -291,3 +326,40 @@ async function createSettings(dom, viewModeBar, state, link) {
     window.addEventListener('keydown', e => { if (e.key === 'Escape' && open) setOpen(false); }, true);
     return { refresh: () => setup.refresh() };
 }
+
+// the export dialog of the UI page (image-export.js): sizes from the engine, the picture rendered there (PNG/JPEG bytes);
+// light passes (EXR/PSD) and distributed rendering stay with the engine page
+function createRemoteExport(options, link) {
+    let info = { maxSize: 8192, samples: 128, width: 1280, height: 720, name: 'rindr', hasModel: false };
+    let dialog = null;
+    const refresh = () => link.call('export.info').then(i => { info = i; }).catch(() => {});
+    return {
+        async open() {
+            await refresh();
+            if (!info.hasModel) return;
+            dialog ??= (await import('../image-export.js')).createImageExport({
+                layer: options.host,
+                // (sent as PNG – lossless; a transparent one is the finished file, otherwise a canvas: the dialog makes
+                // PNG or JPEG from it)
+                exportImage: async (transparent, onProgress, isOpen, scale = 1, samples = 0) => {
+                    const png = new Blob([await link.call('export.image', transparent, scale, samples, 'image/png')], { type: 'image/png' });
+                    if (transparent) return png;
+                    const bitmap = await createImageBitmap(png);
+                    const canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
+                    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+                    bitmap.close();
+                    return canvas;
+                },
+                getName: () => info.name,
+                getSize: () => ({ width: info.width, height: info.height }),
+                maxSize: () => info.maxSize,
+                samples: () => info.samples,
+                onError: err => console.warn('[Remote] export:', err?.message || err),
+                distributed: null,
+                renderPasses: null,
+            });
+            dialog.open();
+        },
+    };
+}
+

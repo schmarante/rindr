@@ -230,6 +230,16 @@ export async function createPlayer(options = {}) {
         status: (state, part) => statusLine.render(state, part),
         /** a notice card (returns { close() }); dialogs (Promise of the answer) – notice.js, dialog.js */
         notice: o => showPageNotice(o),
+        /** a file the engine made (GLB export …): the browser saves it */
+        download: file => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(file);
+            a.download = file.name;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        },
+        /** a tool's state in the bar (undo/redo: active, title, enabled; explode: active, title) */
+        tool: (name, ...args) => toolSetters[name]?.(...args),
         confirm: o => dialogs.confirmDialog(o),
         choice: o => dialogs.choiceDialog(o),
         /** the HQ / render status (ui/hq-status.js): path tracing, distributed rendering, values outdated, distributed over */
@@ -5179,9 +5189,11 @@ export async function createPlayer(options = {}) {
         if (exploder.active) exploder.set(0);
         flashStatus(t('status.modelReset'));
     }
+    // tool states for toUi.tool (a remote UI has its own bar)
+    const toolSetters = { undo: setUndoTool, redo: setRedoTool, explode: (...args) => setExplodeTool(...args) };
     const updateHistoryTools = () => {
-        setUndoTool(false, history.canUndo ? t('toolbar.undoStep', { label: history.undoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToUndo'), history.canUndo);
-        setRedoTool(false, history.canRedo ? t('toolbar.redoStep', { label: history.redoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToRedo'), history.canRedo);
+        toUi.tool('undo', false, history.canUndo ? t('toolbar.undoStep', { label: history.undoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToUndo'), history.canUndo);
+        toUi.tool('redo', false, history.canRedo ? t('toolbar.redoStep', { label: history.redoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToRedo'), history.canRedo);
     };
     history.addEventListener('change', updateHistoryTools);
     updateHistoryTools();
@@ -5198,7 +5210,7 @@ export async function createPlayer(options = {}) {
         if (!exploder.anim && !explodeDragging) pathTracing.updateTransforms();
     });
     exploder.addEventListener('end', () => { transformer?.sync(); pathTracing.resumeAfterEdit('node'); });
-    exploder.addEventListener('change', () => setExplodeTool(exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')));
+    exploder.addEventListener('change', () => toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')));
     document.addEventListener('fullscreenchange', () => {
         const full = document.fullscreenElement === fullscreenEl;
         setFullTool(full, t(full ? 'toolbar.exitFullscreen' : 'toolbar.fullscreen'));
@@ -6621,13 +6633,7 @@ export async function createPlayer(options = {}) {
         showStatus(t('status.exportingGlb'));
         try {
             const { file, warnings } = await buildGlb();
-            if (emit('export', { file, name: file.name, format: 'glb', warnings }, { cancelable: true })) {
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(file);
-                a.download = file.name;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-            }
+            if (emit('export', { file, name: file.name, format: 'glb', warnings }, { cancelable: true })) toUi.download(file);
             const size = file.size >= 2 ** 20 ? formatBytes(file.size, getLocale()) : `${Math.max(1, Math.round(file.size / 1024)).toLocaleString(getLocale())} KB`;
             flashStatus(t('status.glbExported', { name: file.name, size }), 3000);
             if (warnings.length) showNotice({ id: 'glb-export', icon: 'info', title: t('glb.warnings.title'), message: glbWarningText(warnings), timeout: 20000 });
@@ -7109,6 +7115,22 @@ export async function createPlayer(options = {}) {
             panel: properties,
             showProperties: () => showProperties(),
             refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
+            // the bar's tools of the UI: their states now; commands without a key
+            refreshTools: () => { updateHistoryTools(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
+            commands: {
+                resetModel: () => resetModel(),
+                exportGlb: () => exportGlbFile(),
+                toggleExplode: () => toggleExplode(),
+                undo: () => undoRedo(false),
+                redo: () => undoRedo(true),
+            },
+            // the export dialog of the UI: sizes, and the picture (PNG/JPEG bytes)
+            exportInfo: () => ({ maxSize: maxExportSize(), samples: pathTracing.maxSamples, width: canvasEl.width, height: canvasEl.height, name: exportName(), hasModel: !!rootGroup }),
+            exportImage: async (transparent, scale, samples, type) => {
+                const canvas = await exportImage(transparent, null, null, scale, samples);
+                const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
+                return new Uint8Array(await blob.arrayBuffer());
+            },
             // the settings window of the UI: the renderer's settings by name, HQ on/off, tessellation quality
             setup: {
                 state: () => ({

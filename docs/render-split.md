@@ -172,6 +172,12 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihre Rückrufe bleiben auf der Engine und werden per Index ausgelöst – `notice.action`; `close` schließt beide); Dialoge
   beantwortet dann die Oberfläche (der Aufruf `dialog` der Engine an die Oberfläche liefert die Antwort). Geprüft: eine
   kaputte Datei auf die Oberfläche gezogen → Fehlerhinweis der Engine auf beiden Seiten.
+- Leiste der Oberflächen-Seite: Rückgängig/Wiederholen/Zurücksetzen und Explosion als Engine-Befehle (`command`), ihr Zustand
+  über `toUi.tool(name, …)` (viewer.js `toolSetters`); Rendern = Export-Dialog (`image-export.js`) auf der Oberfläche,
+  das Bild rendert die Engine (`export.image`, verlustfrei als PNG; nicht transparent als Leinwand – PNG/JPG macht der
+  Dialog); GLB-Export und andere Dateien der Engine über `toUi.download(file)` (mit verbundener Oberfläche nur dort);
+  Oberfläche ausblenden und Vollbild auf der Oberflächen-Seite selbst. Geprüft: Explosion an (Knopf zeigt den
+  Engine-Zustand), Rückgängig, GLB- und PNG-Download auf der Oberflächen-Seite.
 - Offen:
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
   Abspielleiste.

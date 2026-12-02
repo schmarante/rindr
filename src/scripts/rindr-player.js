@@ -114,7 +114,7 @@ export class RindrPlayer extends HTMLElement {
             if (options.remoteUi) {
                 this._startAttributes = Object.fromEntries(LIVE_ATTRIBUTES.map(name => [name, this.getAttribute(name)]));   // (none applied)
                 const { createRemoteUi } = await import('./remote/ui-client.js');
-                return createRemoteUi({ ...options, element: this, dom: root, host: layer });
+                return createRemoteUi({ ...options, element: this, dom: root, host: layer, uiRoot: root.querySelector('[data-rindr-root]') });
             }
             // (a page full of players waiting for a click or for being scrolled to loads only this small element)
             const { createPlayer } = await loadViewer();
