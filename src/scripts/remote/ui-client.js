@@ -13,6 +13,8 @@ import { installKeys } from '../ui/keys.js';
 import { createDropArea } from '../ui/drop.js';
 import { eventTarget } from '../shadow-dom.js';
 import { t } from '../i18n.js';
+import { icon } from '../icons.js';
+import { KI } from '../config.js';
 import { PANEL_READS } from './engine-host.js';
 import { createMaterialsMirror } from './materials-mirror.js';
 
@@ -70,6 +72,10 @@ export async function createRemoteUi(options) {
         thumbs: mirror.previews,
     });
     link.on('materials', m => mirror?.apply(m));
+    // settings window (gear in the bar): the renderer's settings from the engine by name; AI and BIM settings are this
+    // browser's (as in the app); distributed rendering stays with the engine page
+    const setupState = { value: await link.call('setup.state') };
+    const settingsUi = await createSettings(dom, viewModeBar, setupState, link);
     link.on('thumbs', m => mirror?.thumbsMessage(m));
     // what the engine reports (viewer.js toUi) – the parts this page has
     const toUi = {
@@ -89,6 +95,7 @@ export async function createRemoteUi(options) {
         },
         tree: () => sceneView.render(),
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
+        settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
     };
     link.on('toUi', ({ path, args, reads, full }) => {
@@ -241,3 +248,37 @@ function remotePanelCtx(shape, link) {
     return ctx;
 }
 
+// the settings window of the UI page (setup-menu.js + ui/setup-gui.js like the app): values from the engine (state.value)
+async function createSettings(dom, viewModeBar, state, link) {
+    const [{ SetupMenu }, { buildAbout }, { kiSettings }, { floatWindow }, { buildSetupSections }] = await Promise.all([
+        import('../setup-menu.js'), import('../about.js'), import('../ki-gemini.js'), import('../float-window.js'), import('../ui/setup-gui.js')]);
+    const root = dom.getElementById('setup-menu');
+    let open = false;
+    const setup = new SetupMenu(root, t('setup.title'), { onClose: () => setOpen(false) });
+    const gear = viewModeBar.addTool({ icon: icon('settings', 'size-4'), title: t('toolbar.setup'), onClick: () => setOpen(!open) });
+    const win = floatWindow(root, setup.header, { storeKey: 'rindr.setup.window', width: 560, height: 420, minWidth: 440, minHeight: 240 });
+    function setOpen(on) {
+        open = on;
+        gear(on);
+        root.hidden = !on;
+        if (on) win.apply();
+    }
+    const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
+    const s = () => state.value;
+    const bcfAuthor = {
+        get: () => { try { return localStorage.getItem('rindr.bcf.author') || ''; } catch { return ''; } },
+        set: v => { try { localStorage.setItem('rindr.bcf.author', v); } catch { /* storage blocked */ } },
+    };
+    buildSetupSections(setup, {
+        hq: { supported: s().hq.supported, adaptiveSupported: s().hq.adaptiveSupported, get on() { return s().hq.on; }, set: on => { s().hq.on = on; call('setup.hq', on); } },
+        options: { get: name => s().options[name], set: (name, value) => { s().options[name] = value; call('setup.option', name, value); } },
+        benchmark: null,
+        tessellation: { presets: s().tessellation.presets, get: () => s().tessellation.value, set: q => { s().tessellation.value = q; call('setup.tessellation', q); }, built: () => {} },
+        ki: { settings: kiSettings, config: KI },
+        bim: { author: bcfAuthor },
+        distributed: null,
+        about: { build: buildAbout, gpu: s().gpu, onLanguage: null },
+    });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && open) setOpen(false); }, true);
+    return { refresh: () => setup.refresh() };
+}

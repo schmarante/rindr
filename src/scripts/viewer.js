@@ -7104,6 +7104,18 @@ export async function createPlayer(options = {}) {
             panel: properties,
             showProperties: () => showProperties(),
             refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
+            // the settings window of the UI: the renderer's settings by name, HQ on/off, tessellation quality
+            setup: {
+                state: () => ({
+                    hq: { supported: pathTracing.supported, adaptiveSupported: pathTracing.adaptiveSupported, on: pathTracing.enabled },
+                    options: Object.fromEntries(Object.keys(PT_OPTIONS).map(name => [name, renderOptions.get(name)])),
+                    tessellation: { presets: Object.keys(TESS_PRESETS), value: settings.meshQuality },
+                    gpu: adapter ? gpuLabel(adapter.info) : t('about.gpuNone'),
+                }),
+                hq: on => setViewMode(on ? 'hq' : viewMode === 'hq' ? 'default' : viewMode),
+                option: (name, value) => renderOptions.set(name, value),
+                tessellation: quality => { settings.meshQuality = quality; reloadModel(); },
+            },
             materials: { manager: materialManager, previews: materialPreviews, thumbs: materialThumbs, hooks: materialPanel?.hooks ?? {} },
             refreshTree: () => refreshSceneGraph(),
             keys: (name, arg) => keyCommands[name](arg),

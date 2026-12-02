@@ -157,6 +157,10 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   schon fertiges Bild schickt sie sofort), Bilder als Bytes → Objekt-URLs. Fallstrick: Getter mit `Object.assign`
   übernehmen nur ihren Wert (`list` blieb leer) – `Object.defineProperty`. Grenzen: Node-Editor, MaterialX-Export/-Import
   öffnen sich auf der Engine-Seite.
+- Einstellungen auf der Oberflächen-Seite: dasselbe `setup-menu.js` + `ui/setup-gui.js`, Zahnrad in der Leiste; die
+  Render-Einstellungen per Name von der Engine (`setup.state`, `setup.option`, `setup.hq`, `setup.tessellation`, nach
+  `toUi.settings` neu gelesen); KI- und BIM-Einstellungen gehören dem Browser der Oberfläche (wie in der App), das
+  verteilte Rendern bleibt auf der Engine-Seite.
 - Offen:
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
   Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).

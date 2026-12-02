@@ -220,6 +220,11 @@ export async function startEngineHost(api) {
         link.handle('previews.cancel', (group, key) => mats.previews.cancel(group, key));
         link.handle('previews.setChecker', on => mats.previews.setChecker(on));
         link.handle('previews.reload', () => mats.previews.reload());
+        // settings window of the UI page
+        link.handle('setup.state', () => api.setup.state());
+        link.handle('setup.hq', on => { api.setup.hq(on); });
+        link.handle('setup.option', (name, value) => { api.setup.option(name, value); });
+        link.handle('setup.tessellation', quality => { api.setup.tessellation(quality); });
         link.handle('panel.write', async (path, args) => {
             const names = path.split('.');
             const owner = names.slice(0, -1).reduce((o, k) => o[k], recorder.real);
