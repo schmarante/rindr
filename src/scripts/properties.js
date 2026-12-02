@@ -57,7 +57,7 @@ const ICON_BUTTON = ' flex items-center justify-center px-1.5 py-1';
 export class PropertiesPanel {
     /**
      * @param {HTMLElement} root
-     * @param {object} ctx  { params (engine/panel-params.js), record(step) – record a change for undo (history.js),
+     * @param {object} ctx  { params (engine/panel-params.js – undo steps are recorded there: set(…, { undo })),
      *                        lights/cameraViews/… – commands of the areas }
      */
     constructor(root, ctx) {
@@ -443,7 +443,8 @@ export class PropertiesPanel {
         const light = params.get(key);
         const { kind } = light;
         // undo-tracked setter of one parameter
-        const tracked = (label, mergeKey, name) => this._tracked(label, mergeKey, () => params.get(key)[name], v => params.set(key, { [name]: v }));
+        // a parameter changed with an undo step (recorded by the engine – engine/panel-params.js)
+        const tracked = (label, mergeKey, name) => v => params.set(key, { [name]: v }, { undo: { label, mergeKey } });
         const rows = [];
         if (!light.ambient) {
             const name = el('input', INPUT.replace('text-right', 'text-left'));
@@ -468,7 +469,7 @@ export class PropertiesPanel {
             input.step = 'any';
             input.value = fmt(light[name]);
             if (title) input.title = title;
-            const set = this._tracked(label, `light-${name}:${key}`, () => params.get(key)[name], v => params.set(key, { [name]: Math.max(v, min) }));
+            const set = v => params.set(key, { [name]: Math.max(v, min) }, { undo: { label, mergeKey: `light-${name}:${key}` } });
             input.addEventListener('change', () => set(Number(input.value) || 0));
             draggable(input, { perPixel: () => perPixel, min, onDrag: v => set(v), onStart: () => this.ctx.onSliderDrag?.(true), onEnd: () => this.ctx.onSliderDrag?.(false) });
             return this._row(label, input);
@@ -501,18 +502,18 @@ export class PropertiesPanel {
             rows.push(number(t('properties.light.height'), 'height', size / 500, size * 1e-4));
         }
         if (light.shadow && kind !== 'ambient') {
-            rows.push(this._checkRow(t('properties.light.shadow'), t('properties.light.shadowTitle'), light.castShadow, this._tracked(t('properties.light.undo.shadow'), null,
-                () => params.get(key).castShadow, v => { params.set(key, { castShadow: v }); this._rebuild(); })));
+            rows.push(this._checkRow(t('properties.light.shadow'), t('properties.light.shadowTitle'), light.castShadow,
+                v => { params.set(key, { castShadow: v }, { undo: { label: t('properties.light.undo.shadow') } }); this._rebuild(); }));
         } else if (light.area) {
             rows.push(el('div', 'mb-1 text-white/40', t('properties.light.areaShadowHint')));
         }
         if (light.spot || light.area) {
             const target = this._vectorRow(t('properties.light.target'), 'lt', v => setTarget(JSON.stringify(v)));
-            const setTarget = this._tracked(t('properties.light.undo.target'), 'light-target:' + key, () => JSON.stringify(params.get(key).target), v => {
+            const setTarget = v => {
                 const value = JSON.parse(v);
-                params.set(key, { target: value });
+                params.set(key, { target: value }, { undo: { label: t('properties.light.undo.target'), mergeKey: 'light-target:' + key } });
                 value.forEach((x, i) => { if (this.fields['lt' + i] && focusedIn(this.fields['lt' + i]) !== this.fields['lt' + i]) this.fields['lt' + i].value = fmt(x); });
-            });
+            };
             light.target.forEach((x, i) => { this.fields['lt' + i].value = fmt(x); });
             target.title = t('properties.light.targetTitle');
             rows.push(target);
@@ -597,7 +598,7 @@ export class PropertiesPanel {
         const params = this.ctx.params.environment;
         const env = params.get();
         // undo-tracked setter of one parameter
-        const tracked = (label, mergeKey, key) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
+        const tracked = (label, mergeKey, key) => v => params.set({ [key]: v }, { undo: { label, mergeKey } });
         const rows = [
             this._hdriPreview(env),
             this._hdriRow(env),
@@ -650,7 +651,7 @@ export class PropertiesPanel {
     _shaftsSection() {
         const lens = this.ctx.params.lens;
         const sh = lens.get('shafts');
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => lens.get('shafts')[key], v => lens.set('shafts', { [key]: v }));
+        const set = (label, key, mergeKey) => v => lens.set('shafts', { [key]: v }, { undo: { label, mergeKey } });
         return this._section('shafts', t('properties.lens.shafts'), t('properties.lens.shaftsTitle'), sh.enabled, v => {
             set(t('properties.lens.undo.shafts'), 'enabled')(v);
             this._rebuild();
@@ -674,15 +675,11 @@ export class PropertiesPanel {
         const params = this.ctx.params.environment;
         const DEFAULT = { type: 'radial', colors: ['#3a3a3a', '#000000'] };
         const read = () => { const v = params.get(); return { background: v.background, backdrop: v.backdrop }; };
-        const restore = json => params.set(JSON.parse(json));
-        // one undo step per change (colour drags merge): mutate(draft) changes { background, backdrop }
+        // one undo step per change (colour drags merge – recorded by the engine): mutate(draft) changes { background, backdrop }
         const change = (mutate, mergeKey = null, redraw = false) => {
             const draft = read();
-            const before = JSON.stringify(draft);
             mutate(draft);
-            params.set(draft);
-            const after = JSON.stringify(read());
-            if (before !== after) this.ctx.record?.({ label: t('properties.environment.undo.background'), mergeKey: mergeKey || undefined, undo: () => restore(before), redo: () => restore(after) });
+            params.set(draft, { undo: { label: t('properties.environment.undo.background'), mergeKey } });
             if (redraw) this._rebuild();
         };
         const gradient = env.backdrop && env.backdrop.type !== 'solid' ? env.backdrop : DEFAULT;
@@ -754,9 +751,8 @@ export class PropertiesPanel {
             const previous = this.ctx.params.environment.get().hdri, next = select.value;
             if (next === NEW) { select.value = previous; editor.create(); return; }
             if (next === LOAD) { select.value = previous; editor.load(); return; }
-            const load = name => this.ctx.params.environment.select(name).catch(e => this.ctx.onHdriError?.(name, e));
-            this.ctx.record?.({ label: t('properties.environment.undo.hdri'), undo: () => load(previous), redo: () => load(next) });
-            await load(next);   // loading/decoding progress: status monitor bottom left (environment.select)
+            // loading/decoding progress: status monitor bottom left (environment.select); failing: a message
+            await this.ctx.params.environment.select(next, { undo: { label: t('properties.environment.undo.hdri') } });
         };
         const wrap = el('div');
         wrap.append(this._row(t('properties.environment.hdri'), select));
@@ -775,12 +771,10 @@ export class PropertiesPanel {
             axes.append(b);
         }
         const flip = actionButton(BUTTON + ' ml-auto', 'flip', t('properties.slicer.flip'));
-        const doFlip = () => slicer.flip();
-        flip.onclick = () => { doFlip(); this.ctx.record?.({ label: t('properties.slicer.undo.flip'), undo: doFlip, redo: doFlip }); };
+        flip.onclick = () => slicer.flip({ undo: { label: t('properties.slicer.undo.flip') } });
         axes.append(flip);
 
-        const setCapColor = this._tracked(t('properties.slicer.undo.capColor'), 'slicer-color',
-            () => slicer.get().capColor, v => slicer.set({ capColor: v }));
+        const setCapColor = v => slicer.set({ capColor: v }, { undo: { label: t('properties.slicer.undo.capColor'), mergeKey: 'slicer-color' } });
         const color = colorField(state.capColor, { onInput: setCapColor });
 
         const rows = [this._row(t('properties.slicer.axis'), axes), ...this._transformSection(true), this._row(t('properties.slicer.capColor'), color)];
@@ -871,8 +865,7 @@ export class PropertiesPanel {
         save.onclick = () => this.ctx.cameraViews.save();
         // view angle: above PERSPECTIVE_LIMIT the picture continues as a fisheye (fisheye.js)
         // down to the nearly orthographic side views; follows their transition (refreshCamera)
-        const fov = this._rangeRow(t('properties.camera.fov'), camera.get().fov, MIN_VIEW_ANGLE, MAX_VIEW_ANGLE, 1, this._tracked(t('properties.camera.undo.fov'), 'camera-fov',
-            () => camera.get().fov, v => camera.set({ fov: v })), this._dragHooks());
+        const fov = this._rangeRow(t('properties.camera.fov'), camera.get().fov, MIN_VIEW_ANGLE, MAX_VIEW_ANGLE, 1, v => camera.set({ fov: v }, { undo: { label: t('properties.camera.undo.fov'), mergeKey: 'camera-fov' } }), this._dragHooks());
         fov.title = t('properties.camera.fovTitle', { limit: PERSPECTIVE_LIMIT });
         [this.fields.fovRange, this.fields.fovNum] = fov.querySelectorAll('input');
         const rows = [
@@ -882,7 +875,7 @@ export class PropertiesPanel {
         ];
         const splats = !!this.ctx.splats?.();   // Gaussian splats: blurred in the raster view, no bokeh shape
         // depth of field: focus plane (distance along the view direction), aperture, shape of the opening
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
+        const set = (label, key, mergeKey) => v => params.set({ [key]: v }, { undo: { label, mergeKey } });
         rows.push(...this._section('dof', t('properties.dof.label'), t(splats ? 'properties.dof.titleSplats' : 'properties.dof.title'), dof.enabled, v => {
             if (v && !params.get().focusSet) this.ctx.focusOnTarget({ record: false });
             set(t('properties.dof.undo.enabled'), 'enabled')(v);
@@ -941,7 +934,7 @@ export class PropertiesPanel {
     // modes, no path tracing restart; a section without checkbox (always applies)
     _lookSection() {
         const params = this.ctx.params.look, l = params.get();
-        const set = (label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get()[key], v => params.set({ [key]: v }));
+        const set = (label, key, mergeKey) => v => params.set({ [key]: v }, { undo: { label, mergeKey } });
         return this._section('look', t('properties.look.title'), null, true, null, () => {
             const exposure = this._rangeRow(t('properties.look.exposure'), l.exposure, -4, 4, 0.05, set(t('properties.look.undo.exposure'), 'exposure', 'look-exposure'));
             exposure.title = t('properties.look.exposureTitle');
@@ -949,7 +942,7 @@ export class PropertiesPanel {
             for (const k of l.toneMappings) curve.append(new Option(t(`properties.look.toneMappings.${k}`), k));
             curve.value = l.toneMapping;
             curve.title = t('properties.look.toneMappingTitle');
-            const setCurve = this._tracked(t('properties.look.undo.toneMapping'), null, () => params.get().toneMapping, v => { params.set({ toneMapping: v }); curve.value = v; });
+            const setCurve = v => { params.set({ toneMapping: v }, { undo: { label: t('properties.look.undo.toneMapping') } }); curve.value = v; };
             curve.onchange = () => setCurve(curve.value);
             const temperature = this._rangeRow(t('properties.look.temperature'), l.temperature, 2000, 12000, 50, set(t('properties.look.undo.temperature'), 'temperature', 'look-temperature'));
             temperature.title = t('properties.look.temperatureTitle');
@@ -957,11 +950,9 @@ export class PropertiesPanel {
             tint.title = t('properties.look.tintTitle');
             const reset = el('button', BUTTON + ' mt-0.5', t('properties.look.reset'));
             reset.onclick = () => {
-                const { toneMappings, ...before } = params.get();
                 const neutral = { temperature: 6500, tint: 0, contrast: 1, saturation: 1, exposure: 0, toneMapping: 'neutral' };
-                const apply = values => { params.set(values); this._rebuild(); };
-                apply(neutral);
-                this.ctx.record?.({ label: t('properties.look.undo.reset'), undo: () => apply(before), redo: () => apply(neutral) });
+                params.set(neutral, { undo: { label: t('properties.look.undo.reset'), always: true } });
+                this._rebuild();
             };
             return [
                 exposure,
@@ -979,7 +970,7 @@ export class PropertiesPanel {
         const params = this.ctx.params.lens;
         const lens = Object.fromEntries(['bloom', 'glare', 'flare', 'chromatic'].map(g => [g, params.get(g)]));
         const rows = [el('div', 'mt-2 border-t border-white/10 pt-2 text-white/60', t('properties.lens.title'))];
-        const set = (group, label, key, mergeKey) => this._tracked(label, mergeKey, () => params.get(group)[key], v => params.set(group, { [key]: v }));
+        const set = (group, label, key, mergeKey) => v => params.set(group, { [key]: v }, { undo: { label, mergeKey } });
         const effect = (group, build) => {
             rows.push(...this._section(group, t(`properties.lens.${group}`), t(`properties.lens.${group}Title`), lens[group].enabled, v => {
                 set(group, t(`properties.lens.undo.${group}`), 'enabled')(v);
@@ -1039,7 +1030,7 @@ export class PropertiesPanel {
         for (const k of STYLE_MODES) mode.append(new Option(t(`properties.style.modes.${k}`), k));
         mode.value = style.mode;
         mode.title = t('properties.style.modeTitle');
-        const setMode = this._tracked(t('properties.style.undo.mode'), null, () => params.get('style').mode, v => { params.set('style', { mode: v }); this._rebuild(); });
+        const setMode = v => { params.set('style', { mode: v }, { undo: { label: t('properties.style.undo.mode') } }); this._rebuild(); };
         mode.onchange = () => setMode(mode.value);
         // sliders per look: [key, label, min, max, step]
         const SLIDERS = {
@@ -1061,9 +1052,8 @@ export class PropertiesPanel {
             if (!values) return rows;
             // the values of this look (also when undone after the look changed)
             const look = style.mode;
-            const write = (key, v) => params.set('style', { settings: { [look]: { [key]: v } } });
-            const set = (label, key) => this._tracked(t('properties.style.undo.param', { name: label }), `style-${look}-${key}`,
-                () => params.get('style').settings[look][key], v => write(key, v));
+            const write = (key, v, undo) => params.set('style', { settings: { [look]: { [key]: v } } }, { undo });
+            const set = (label, key) => v => write(key, v, { label: t('properties.style.undo.param', { name: label }), mergeKey: `style-${look}-${key}` });
             if (style.mode === 'codeSpace') {
                 rows.push(el('div', 'mb-1 text-white/40', t('properties.style.codeHint')));
                 const name = t('properties.style.codeColor');
@@ -1077,8 +1067,7 @@ export class PropertiesPanel {
                 const palette = el('select', INPUT.replace('text-right', 'text-left') + ' cursor-pointer');
                 for (const k of ['green', 'grey']) palette.append(new Option(t(`properties.style.palettes.${k}`), k));
                 palette.value = values.palette;
-                const setPalette = this._tracked(t('properties.style.undo.param', { name: t('properties.style.palette') }), null,
-                    () => params.get('style').settings[look].palette, v => { write('palette', v); palette.value = v; });
+                const setPalette = v => { write('palette', v, { label: t('properties.style.undo.param', { name: t('properties.style.palette') }) }); palette.value = v; };
                 palette.onchange = () => setPalette(palette.value);
                 rows.push(this._row(t('properties.style.palette'), palette));
             }
@@ -1109,18 +1098,13 @@ export class PropertiesPanel {
         const { own, inherited, from, below } = api.get(entry.key);
         const shown = own || inherited || DEFAULT_MAPPING;
         // undo/redo on the mappings of this node and the nodes below (a change replaces those below – undo brings them
-        // back), as JSON – comparable. A new value = { own, below: [] }.
-        // The panel is rebuilt unless a slider of it is being dragged (undo/redo and type changes rebuild it)
-        const write = this._tracked(t('properties.mapping.undo'), `mapping-${entry.key}`,
-            () => JSON.stringify(api.snapshot(entry.key)), json => {
-                const before = api.get(entry.key).own;
-                const list = JSON.parse(json);
-                if (Array.isArray(list)) api.restore(entry.key, list);
-                else api.set(entry.key, list.own);
-                const after = api.get(entry.key).own;
-                if (!live || !before !== !after || before?.type !== after?.type) this._rebuild();
-            });
-        const set = mapping => write(JSON.stringify({ own: mapping }));
+        // back; recorded by the engine). The panel is rebuilt unless a slider of it is being dragged (type changes rebuild it)
+        const set = mapping => {
+            const before = api.get(entry.key).own;
+            api.set(entry.key, mapping, { undo: { label: t('properties.mapping.undo'), mergeKey: `mapping-${entry.key}` } });
+            const after = api.get(entry.key).own;
+            if (!live || !before !== !after || before?.type !== after?.type) this._rebuild();
+        };
         let live = false;
         const change = patch => {
             live = true;
@@ -1235,18 +1219,6 @@ export class PropertiesPanel {
     }
 
     // --- Building blocks ---
-
-    // Setter with undo: get() returns the current value, set(v) sets it including the update.
-    // Same mergeKey -> continuous changes (dragging a slider) result in one step.
-    _tracked(label, mergeKey, get, set) {
-        return v => {
-            const before = get();
-            set(v);
-            const after = get();
-            if (before === after) return;
-            this.ctx.record?.({ label, mergeKey: mergeKey || undefined, undo: () => set(before), redo: () => set(after) });
-        };
-    }
 
     _row(label, ...controls) {
         const row = el('div', 'mb-1 grid grid-cols-[4.5rem_1fr] items-center gap-1.5');

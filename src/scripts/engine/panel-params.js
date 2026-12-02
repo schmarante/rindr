@@ -1,13 +1,14 @@
 // Parameter objects of the properties panel (engine side, docs/render-split.md stage 1): per area the values as plain
 // data (get) and changes as plain patches (set) – the panel touches no scene objects. Locally direct calls; a remote engine
-// answers the same calls (values mirrored on the UI side). Undo stays in the panel (it records get/set pairs).
+// answers the same calls (values mirrored on the UI side). Undo is recorded here: set(…, patch, { undo: { label,
+// mergeKey, always } }) – the changed keys before and after (equal: no step unless `always`), undo/redo set them again.
 //   light        get(key) / set(key, patch)    a light of the Scene Graph by its key ('light-<n>')
-//   environment  get() / set(patch), select(hdri) (Promise), preview(width, height) → ImageData | null
+//   environment  get() / set(patch), select(hdri, { undo }) (Promise), preview(width, height) → ImageData | null
 //   camera       get() / set({ position, rotation, fov })
 //   dof          get() / set(patch)             depth of field (showPlane only draws – no path tracing restart)
 //   look         get() / set(patch)             exposure, tone curve, white balance, contrast, saturation
 //   lens         get(group) / set(group, patch) bloom, glare, shafts, flare, chromatic; 'style' { mode, settings }
-//   slicer       get() / set({ capColor }), flip()
+//   slicer       get() / set({ capColor }), flip({ undo })
 //   explode      get() / set({ target })
 //   transform    get() → { mode, attached, values } / set(values, { merge }), setMode(mode), reset(), onChange(fn) – the
 //                gizmo's object (selection, light, section plane)
@@ -29,11 +30,23 @@ const LOOK_KEYS = ['temperature', 'tint', 'contrast', 'saturation'];
 
 /**
  * @param {object} ctx { scene, camera, environment, dof, lens, look, slicer, exploder(), lightByKey(key), entryByKey(key), lights (lightApi),
+ *   record(step) – an undo step (history.js), onHdriError(name, err),
  *   onLightChange(), onEnvironmentChange(options), onCameraChange(), onDofChange(), setCameraPose({ position, rotation }),
  *   onSlicerChange(), transformer }
  */
 export function createPanelParams(ctx) {
     const { scene, camera, environment: env, dof, lens, look, slicer } = ctx;
+    // a change with its undo step (see above): read() → the area's values, write(patch) applies a patch
+    const undoable = (read, write, patch, undo) => {
+        if (!undo) { write(patch); return; }
+        const keys = Object.keys(patch);
+        const pick = () => { const values = read(); return Object.fromEntries(keys.map(k => [k, copy(values[k])])); };
+        const before = pick();
+        write(patch);
+        const after = pick();
+        if (!undo.always && JSON.stringify(before) === JSON.stringify(after)) return;
+        ctx.record({ label: undo.label, mergeKey: undo.mergeKey || undefined, undo: () => write(before), redo: () => write(after) });
+    };
     const lightOf = key => {
         const light = ctx.lightByKey(key);
         if (!light) throw new Error(`no light ${key}`);
@@ -54,7 +67,10 @@ export function createPanelParams(ctx) {
                 ies: ies && { id: ies.id, name: ies.name, file: !!ies.text, edited: !!(ies.curve || ies.planes) },
             };
         },
-        set(key, patch) {
+        set(key, patch, { undo } = {}) {
+            undoable(() => light.get(key), p => light._set(key, p), patch, undo);
+        },
+        _set(key, patch) {
             const l = lightOf(key), api = ctx.lights;
             for (const [k, v] of Object.entries(patch)) {
                 if (k === 'strength') api.setStrength(l, v);
@@ -76,7 +92,10 @@ export function createPanelParams(ctx) {
             return { ...values, hdris: [...env.hdris], canMirror: !!env.setMirror, rotation: scene.environmentRotation.y * 180 / Math.PI,
                 credit: env.texture?.userData?.credit ?? null };
         },
-        set(patch) {
+        set(patch, { undo } = {}) {
+            undoable(() => environment.get(), p => environment._set(p), patch, undo);
+        },
+        _set(patch) {
             let apply = false, full = false, geometry = false;
             for (const [k, v] of Object.entries(patch)) {
                 if (k === 'mirror') { env.setMirror(v); continue; }   // turns the texture itself (no apply)
@@ -90,7 +109,13 @@ export function createPanelParams(ctx) {
             if (!apply) return;
             ctx.onEnvironmentChange(full ? undefined : geometry ? { geometry: true, params: true } : { params: true });
         },
-        select: name => env.select(name),
+        // another HDRI ('' = studio): loading/decoding progress in the status line; failing: a message
+        select(name, { undo } = {}) {
+            const previous = env.hdri;
+            const load = n => env.select(n).catch(err => ctx.onHdriError(n, err));
+            if (undo) ctx.record({ label: undo.label, undo: () => load(previous), redo: () => load(name) });
+            return load(name);
+        },
         preview: (width, height) => env.preview?.(width, height) ?? null,
     };
 
@@ -99,25 +124,32 @@ export function createPanelParams(ctx) {
             const e = new Euler().setFromQuaternion(camera.quaternion, 'YXZ');
             return { position: camera.position.toArray(), rotation: [e.x * 180 / Math.PI, e.y * 180 / Math.PI, camera.userData.roll || 0], fov: viewAngle(camera) };
         },
-        set({ position, rotation, fov }) {
-            if (position || rotation) ctx.setCameraPose({ position, rotation });
-            if (fov !== undefined) { setViewAngle(camera, fov); ctx.onCameraChange(); }
+        set(patch, { undo } = {}) {
+            undoable(() => cameraParams.get(), ({ position, rotation, fov }) => {
+                if (position || rotation) ctx.setCameraPose({ position, rotation });
+                if (fov !== undefined) { setViewAngle(camera, fov); ctx.onCameraChange(); }
+            }, patch, undo);
         },
     };
 
     const dofParams = {
         get: () => Object.fromEntries(DOF_KEYS.map(k => [k, dof[k]])),
-        set(patch) {
-            Object.assign(dof, patch);
-            // the focus plane drawn over the picture only – no restart of the path tracer
-            if (Object.keys(patch).some(k => k !== 'showPlane')) ctx.onDofChange();
+        set(patch, { undo } = {}) {
+            undoable(() => dofParams.get(), p => {
+                Object.assign(dof, p);
+                // the focus plane drawn over the picture only – no restart of the path tracer
+                if (Object.keys(p).some(k => k !== 'showPlane')) ctx.onDofChange();
+            }, patch, undo);
         },
     };
 
     const lookParams = {
         get: () => ({ exposure: look.exposure, toneMapping: look.toneMapping, toneMappings: [...look.toneMappings],
             ...Object.fromEntries(LOOK_KEYS.map(k => [k, lens.look[k]])) }),
-        set(patch) {
+        set(patch, { undo } = {}) {
+            undoable(() => lookParams.get(), p => lookParams._set(p), patch, undo);
+        },
+        _set(patch) {
             let lensLook = false;
             for (const [k, v] of Object.entries(patch)) {
                 if (k === 'exposure' || k === 'toneMapping') look[k] = v;
@@ -133,7 +165,10 @@ export function createPanelParams(ctx) {
             if (group === 'style') return { mode: lens.style.mode, settings: copy(lens.style.settings) };
             return copy(lens[group]);
         },
-        set(group, patch) {
+        set(group, patch, { undo } = {}) {
+            undoable(() => lensParams.get(group), p => lensParams._set(group, p), patch, undo);
+        },
+        _set(group, patch) {
             if (group === 'style') {
                 if (patch.mode !== undefined) lens.style.mode = patch.mode;
                 for (const [mode, values] of Object.entries(patch.settings ?? {})) Object.assign(lens.style.settings[mode], values);
@@ -144,10 +179,15 @@ export function createPanelParams(ctx) {
 
     const slicerParams = {
         get: () => ({ enabled: slicer.enabled, capColor: '#' + slicer.capMaterial.color.getHexString() }),
-        set({ capColor }) {
-            if (capColor !== undefined) slicer.capMaterial.color.set(capColor);
+        set(patch, { undo } = {}) {
+            undoable(() => slicerParams.get(), ({ capColor }) => { if (capColor !== undefined) slicer.capMaterial.color.set(capColor); }, patch, undo);
         },
-        flip() { slicer.flip(); ctx.onSlicerChange(); },
+        /** the other side of the plane */
+        flip({ undo } = {}) {
+            const flip = () => { slicer.flip(); ctx.onSlicerChange(); };
+            flip();
+            if (undo) ctx.record({ label: undo.label, undo: flip, redo: flip });
+        },
     };
 
     const explode = {

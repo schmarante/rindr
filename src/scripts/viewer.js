@@ -1174,6 +1174,8 @@ export async function createPlayer(options = {}) {
     // look, lens, section plane, explosion, transform
     const panelParams = createPanelParams({
         scene, camera, environment, dof, lens, slicer, transformer,
+        record: step => history.record(step),
+        onHdriError: (name, err) => hdriError(name, err),
         exploder: () => exploder,   // defined further down
         lightByKey: key => lightByKey(key),
         entryByKey: key => panelEntry(key),
@@ -1273,7 +1275,6 @@ export async function createPlayer(options = {}) {
         get hdriEditor() { return hdriApi; },   // defined further down
         onHdriError: (name, err) => hdriError(name, err),
         missingModels: { relink: () => assetsWindow.show(), remove: key => removeMissingModel(panelEntry(key)) },
-        record: step => history.record(step),
         isHidden: key => isHiddenEntry(panelEntry(key)),
         lock: { isLocked: key => sceneGraph.isLocked(panelEntry(key)), set: (key, locked) => setEntryLocked(panelEntry(key), locked) },
         // dragging the explode slider: raster preview, update the path tracing scene once on release
@@ -1288,7 +1289,20 @@ export async function createPlayer(options = {}) {
             presets: Object.keys(TESS_PRESETS),
             ...byKey(() => partQuality, ['available', 'get', 'inherited', 'set']),
         },
-        uvMapping: byKey(() => uvMappingApi, ['available', 'get', 'set', 'snapshot', 'restore']),
+        uvMapping: {
+            ...byKey(() => uvMappingApi, ['available', 'get']),
+            // a change with its undo step: the mappings of the node and those below before and after (the node by its key
+            // when undone)
+            set(key, mapping, { undo } = {}) {
+                const snapshot = () => JSON.stringify(uvMappingApi.snapshot(panelEntry(key)));
+                const restore = json => { const entry = panelEntry(key); if (entry) uvMappingApi.restore(entry, JSON.parse(json)); };
+                const before = undo && snapshot();
+                uvMappingApi.set(panelEntry(key), mapping);
+                if (!undo) return;
+                const after = snapshot();
+                if (before !== after) history.record({ label: undo.label, mergeKey: undo.mergeKey || undefined, undo: () => restore(before), redo: () => restore(after) });
+            },
+        },
         instances: byKey(() => ({ info: entry => instanceInfo(entry), makeUnique: entry => makeInstanceUnique(entry) }), ['info', 'makeUnique']),
         // grid volumes of a model (smoke, clouds, fire – VDB files, pbrt media): their look (volumes/volume-look.js) as
         // [{ name, look (null until the look module is loaded) }]
