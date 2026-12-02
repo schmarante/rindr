@@ -188,6 +188,10 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
 Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).
 
+Stand Stufe 5: Clients behalten Szene und Dateien zwischen Aufträgen (Master schickt nur fehlende Dateien + Zustand –
+docs/distributed.md). Ein Render-Client ist die Engine mit seiner Statusseite (`?render-client`), die Oberfläche fehlt dort
+schon. Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.md Punkt 2).
+
 **Stufe 6 – Render-Rechner als Programm.** Paket wie der Test (Chrome/Edge im Hintergrund + Starter), später native
 Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
 

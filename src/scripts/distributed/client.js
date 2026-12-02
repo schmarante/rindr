@@ -56,7 +56,7 @@ export class RenderClient {
             this.loading = msg.sceneId;
             this._status('loading');
             try {
-                await this.hooks.loadScene(msg.state, msg.files || []);
+                await this.hooks.loadScene(msg.state, msg.files || [], msg.keep ?? null);
                 if (this.loading !== msg.sceneId) return;   // a newer scene came meanwhile
                 this.sceneId = msg.sceneId;
                 this.sceneFrom = msg.from;

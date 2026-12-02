@@ -53,7 +53,8 @@ Fertiges HDRI laden oder eigene Varianten der prozeduralen HDRIs anlegen (Vorlag
 [X] Master + Render-Clients (Tabs, `?render-client`), Buckets aus einer Warteschlange, Neuverteilung bei Ausfall, beschriftete Buckets je Client, „Dieser Rechner rendert mit“
 [X] Ergebnis entrauschen/exportieren, Zwischenstände je Bucket, transparentes PNG (Durchlässigkeits-Pass)
 [X] Rechner im lokalen Netz per WebRTC (Kopplung per Link + Antwort-Code), Szene samt Modelldateien über den Kanal, Übertragungsanzeige je Client
-[ ] Aufbereitete Szenendaten übertragen / Szene auf den Clients behalten, QR-Code für den Link
+[X] Szene auf den Clients behalten (nur fehlende Dateien, sonst der Zustand)
+[ ] Aufbereitete Szenendaten übertragen, QR-Code für den Link
 
 ### KI-Rendering (`docs/export-ki.md`)
 [X] KI-Button neben HQ: schickt das aktuelle HQ-Bild an eine Bildgenerierungs-KI, im Prompt mit den Namen aller verwendeten Materialien

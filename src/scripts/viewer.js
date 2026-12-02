@@ -7868,10 +7868,11 @@ export async function createPlayer(options = {}) {
         let disconnected = false;
         const hooks = {
             id, name, renderer,
-            loadScene: async (state, files) => {
+            loadScene: async (state, files, keep = null) => {
                 // a client holds exactly the master's current scene: its files replace those of the previous one (appended,
-                // every render kept another copy of the model files in memory – ~150 MB each for a large assembly)
-                filePool = [];
+                // every render kept another copy of the model files in memory – ~150 MB each for a large assembly); the
+                // master sends only the files this client does not hold yet and names all the scene needs (keep)
+                filePool = keep ? filePool.filter(f => keep.includes(dist.fileKey(f))) : [];
                 await openSceneFile(state, files, { reload: !rootGroup });
                 await settleMaterials();
                 controls.update();

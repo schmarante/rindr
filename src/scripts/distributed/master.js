@@ -6,6 +6,9 @@
 // Buckets: square tiles of the full image, ordered from the centre outwards (the subject shows first).
 import { HEARTBEAT_MS, LOST_MS, newId } from './protocol.js';
 
+/** a scene file's identity between master and client: path, size, last change */
+export const fileKey = f => `${f.path}|${f.file?.size ?? ''}|${f.file?.lastModified ?? ''}`;
+
 // client colours (labels of the buckets) – the own computer takes the first
 export const CLIENT_COLORS = ['#38bdf8', '#f59e0b', '#a3e635', '#f472b6', '#c084fc', '#2dd4bf', '#fb7185', '#facc15'];
 export const LOCAL_ID = 'local';
@@ -97,6 +100,7 @@ export class RenderMaster {
         } else if (msg.type === 'scene-error') {
             c.sending = false;
             c.transfer = null;
+            c.files = null;   // what it holds is unclear: the next scene goes whole
             c.error = msg.message;
             this.hooks.onChange?.();
         } else if (!job || msg.jobId !== job.jobId) {
@@ -124,6 +128,7 @@ export class RenderMaster {
             if (c.lost || now - c.lastSeen < LOST_MS) continue;
             c.lost = true;
             c.sceneId = null;
+            c.files = null;   // (a client that comes back may be a new page)
             c.transfer = null;
             changed = true;
             this._requeue(c);
@@ -131,13 +136,19 @@ export class RenderMaster {
         if (changed) { this._dispatch(); this.hooks.onChange?.(); }
     }
 
+    // the scene to a client: the state, and of its files only those the client does not hold yet (a client keeps the files
+    // of the scenes it got – `keep` names all the scene needs; the next job with the same models sends the state alone)
     async _sendScene(c) {
         c.sending = true;
         const transfer = c.transfer = { sent: 0, total: 0 };
         this.hooks.onChange?.();
         try {
             const { state, files } = await this.job.scene;
-            this._send(c.id, { type: 'scene', sceneId: this.job.sceneId, state, files }, {
+            c.files ??= new Set();
+            const keep = files.map(fileKey);
+            const missing = files.filter((f, i) => !c.files.has(keep[i]));
+            for (const k of keep) c.files.add(k);
+            this._send(c.id, { type: 'scene', sceneId: this.job.sceneId, state, files: missing, keep }, {
                 onProgress: (sent, total) => {
                     if (c.transfer !== transfer) return;   // done, cancelled or sent anew
                     transfer.sent = sent;
