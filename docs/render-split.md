@@ -133,6 +133,10 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
   `tests/render-server`).
+- Kopplung zweier Rechner geprüft mit `tests/render-split/remote-pair-test.cjs` (Oberfläche `?remote` zeigt den Link, die
+  Engine-Seite daraus den Antwort-Code, der in die Oberfläche geht – WebRTC-Datenkanal statt BroadcastChannel: Video,
+  Scene Graph, Befehle, Drehen). Elemente des Kopplungsfensters mit `data-pair-*` (das Einstellungsfenster hat auch
+  schreibgeschützte Felder).
 - Prüfweg: `tests/render-split/remote-test.cjs` (Engine + Oberfläche in zwei Fenstern: Video kommt an, Scene Graph
   gespiegelt, Zeilen-Klick wählt in der Engine, Ziehen dreht, Rad zoomt, Tasten 2/3, Klick ins Modell wählt).
 - Eigenschaften-Panel auf der Oberflächen-Seite: dasselbe `properties.js`. Rückgängig nimmt die Engine auf

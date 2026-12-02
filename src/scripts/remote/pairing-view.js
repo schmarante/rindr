@@ -9,13 +9,15 @@ const BUTTON = 'rounded bg-white/10 px-3 py-1 text-white/90 hover:bg-white/20';
 
 export function showPairing(layer, { role, link = '' }) {
     const box = document.createElement('div');
+    box.dataset.pairing = role;
     box.className = 'pointer-events-auto absolute top-1/2 left-1/2 z-50 w-[min(34rem,90%)] -translate-x-1/2 -translate-y-1/2 rounded-lg bg-black/60 p-4 text-sm text-white backdrop-blur-sm';
     const title = el('div', 'mb-2 font-medium', t(role === 'ui' ? 'remote.pairTitleUi' : 'remote.pairTitleEngine'));
     const message = el('div', 'mt-2 text-red-300');
     message.hidden = true;
     box.append(title);
-    const copyRow = (text) => {
+    const copyRow = (text, name) => {
         const field = el('input', INPUT.replace('text-right', 'text-left') + ' min-w-0 flex-1 select-all');
+        field.dataset[name] = '';
         field.readOnly = true;
         field.value = text;
         const copy = el('button', BUTTON + ' shrink-0', t('remote.copy'));
@@ -29,10 +31,12 @@ export function showPairing(layer, { role, link = '' }) {
     const close = () => box.remove();
 
     if (role === 'ui') {
-        box.append(el('div', 'mb-1 text-white/70', t('remote.pairLinkHint')), copyRow(link).row);
+        box.append(el('div', 'mb-1 text-white/70', t('remote.pairLinkHint')), copyRow(link, 'pairLink').row);
         const label = el('div', 'mt-3 mb-1 text-white/70', t('remote.answerLabel'));
         const code = el('input', INPUT.replace('text-right', 'text-left') + ' min-w-0 flex-1');
+        code.dataset.pairAnswer = '';
         const connect = el('button', BUTTON + ' shrink-0', t('remote.connect'));
+        connect.dataset.pairConnect = '';
         const row = el('div', 'flex items-center gap-2');
         row.append(code, connect);
         box.append(label, row, message);
@@ -46,7 +50,7 @@ export function showPairing(layer, { role, link = '' }) {
         };
     }
     const hint = el('div', 'mb-1 text-white/70', t('remote.waiting'));
-    const { row, field } = copyRow('');
+    const { row, field } = copyRow('', 'pairCode');
     row.hidden = true;
     box.append(hint, row, message);
     return {
