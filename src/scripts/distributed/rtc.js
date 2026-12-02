@@ -194,10 +194,12 @@ export async function answerOffer(offerCode, { extra = [] } = {}) {
  * Transport over an open data channel: send(msg, { onProgress(sent, total) }) – bytes that left this computer (handed
  * to the channel minus its buffer) of the message's binary parts; onmessage(msg), onclose(), onprogress(received, total)
  * while a large message comes in, close().
+ * buffer: how much may wait in the channel ({ high, low } bytes) – the channels of one connection share its way: what
+ * waits in one goes before the messages of the others (a file next to commands: a small buffer)
  */
-export function channelTransport(channel) {
+export function channelTransport(channel, { buffer = { high: BUFFER_HIGH, low: BUFFER_LOW } } = {}) {
     channel.binaryType = 'arraybuffer';
-    channel.bufferedAmountLowThreshold = BUFFER_LOW;
+    channel.bufferedAmountLowThreshold = buffer.low;
     let queue = Promise.resolve();
     let incoming = null;   // { header, index, parts, got, bins, received, total }
     const transport = {
@@ -209,7 +211,7 @@ export function channelTransport(channel) {
     };
 
     const drain = async () => {
-        while (channel.readyState === 'open' && channel.bufferedAmount > BUFFER_HIGH) {
+        while (channel.readyState === 'open' && channel.bufferedAmount > buffer.high) {
             await new Promise(resolve => channel.addEventListener('bufferedamountlow', resolve, { once: true }));
         }
     };
@@ -219,7 +221,7 @@ export function channelTransport(channel) {
             const frame = bytes.subarray(o, o + FRAME);
             channel.send(frame);
             sent?.(frame.byteLength);
-            if (channel.bufferedAmount > BUFFER_HIGH) await drain();
+            if (channel.bufferedAmount > buffer.high) await drain();
         }
     };
     async function sendMessage(msg, onProgress) {

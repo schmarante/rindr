@@ -17,6 +17,8 @@ import { icon } from '../icons.js';
 import { KI } from '../config.js';
 import { PANEL_READS } from './engine-host.js';
 import { createMaterialsMirror } from './materials-mirror.js';
+import { MATERIAL_MIME } from '../material-mime.js';
+import { TAB_ID } from '../material-transfer.js';
 
 /** @param {object} options  rindr-player.js: { dom, host, preloader, … } */
 export async function createRemoteUi(options) {
@@ -26,7 +28,7 @@ export async function createRemoteUi(options) {
     const preloader = options.preloader ?? dom.getElementById('preloader');
     preloader?.remove();
 
-    const { transport, video: videoTransport } = await transportFor(options);
+    const { transport, video: videoTransport, files: filesTransport } = await transportFor(options);
     const link = createLink(transport);
     const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
 
@@ -35,6 +37,22 @@ export async function createRemoteUi(options) {
     fileInput.onchange = () => { sendFiles([...fileInput.files].map(file => ({ path: file.name, file }))); fileInput.value = ''; };
     options.host.append(fileInput);
     const statusLine = createStatusLine(dom, { onOpenFile: () => fileInput.click() });
+    // calls with files (models, pictures to relink …): over their own channel when there is one – input, panels and
+    // commands go on meanwhile; their transfer as progress (then the engine's own status again)
+    let engineStatus = null;
+    if (filesTransport) {
+        const fileLink = createLink(filesTransport);
+        const plainCall = link.call;
+        link.call = (method, ...args) => {
+            const file = firstFile(args);
+            if (!file) return plainCall(method, ...args);
+            const label = t('remote.uploading', { name: file.name || '' });
+            const show = (sent, total) => statusLine.render({ progress: { visible: true, label, fraction: total ? sent / total : null } }, 'progress');
+            show(0, 0);
+            const done = () => statusLine.render(engineStatus ?? { progress: { visible: false } }, 'progress');
+            return fileLink.callWith(method, args, { onProgress: show }).finally(done);
+        };
+    }
     const hqStatus = createHqStatus(dom, { onCancel: () => call('cancel') });
     const viewModeBar = new ViewModeBar(dom.getElementById('view-mode'), mode => call('mode', mode));
     const viewCube = new ViewCube(dom.getElementById('view-cube'), {
@@ -168,7 +186,7 @@ export async function createRemoteUi(options) {
         focusValues: () => refreshPanel(['params.dof'], () => properties?.refreshFocus()),
         viewState: state => showPanel(() => properties?.refreshViewState(state)),
         environmentPreview: () => refreshPanel(['params.environment'], () => properties?.refreshEnvironmentPreview()),
-        status: (state, part) => statusLine.render(state, part),
+        status: (state, part) => { engineStatus = state; statusLine.render(state, part); },
         hq: {
             pathTracing: data => hqStatus.showPathTracing(data),
             distributed: data => hqStatus.showDistributed(data),
@@ -223,7 +241,7 @@ export async function createRemoteUi(options) {
     let queue = [];
     const flush = () => { if (queue.length) { link.notify('input', queue); queue = []; } };
     const send = e => {
-        if (e.type === 'pointermove' && queue.at(-1)?.type === 'pointermove') queue.pop();
+        if ((e.type === 'pointermove' || e.type === 'dragover') && queue.at(-1)?.type === e.type) queue.pop();
         queue.push(e);
         if (queue.length === 1) requestAnimationFrame(flush);
     };
@@ -240,6 +258,42 @@ export async function createRemoteUi(options) {
     canvas.addEventListener('wheel', e => { e.preventDefault(); send({ type: 'wheel', ...where(e), deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ...mods(e) }); }, { passive: false });
     canvas.addEventListener('dblclick', e => send({ type: 'dblclick', ...where(e), button: e.button, ...mods(e) }));
     canvas.addEventListener('contextmenu', e => { e.preventDefault(); send({ type: 'contextmenu', ...where(e), button: 2, ...mods(e) }); });
+    // a material dragged onto the 3D view: the engine picks the part under the pointer (lit in the picture), assigns it on
+    // the drop – dragover only when the pointer or Alt changed (it fires ~every 50 ms)
+    let dragKey = '';
+    canvas.addEventListener('dragover', e => {
+        if (!isMaterialDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        const key = `${e.clientX},${e.clientY},${e.altKey}`;
+        if (key !== dragKey) { dragKey = key; send({ type: 'dragover', ...where(e), ...mods(e) }); }
+    });
+    canvas.addEventListener('dragleave', e => { dragKey = ''; send({ type: 'dragleave', ...where(e), ...mods(e) }); });
+    canvas.addEventListener('drop', e => {
+        if (!isMaterialDrag(e)) return;
+        e.preventDefault();
+        dragKey = '';
+        send({ type: 'drop', ...where(e), ...mods(e), data: materialDropData(e) });
+    });
+    // … and onto a row of the Scene Graph (by its key)
+    const treeList = dom.querySelector('#scene-graph [data-tree-list]');
+    let treeKey = null;
+    const rowKey = e => e.target?.closest?.('[data-key]')?.dataset.key ?? null;
+    treeList.addEventListener('dragover', e => {
+        if (!isMaterialDrag(e)) return;
+        const key = rowKey(e);
+        if (!key) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (key !== treeKey) { treeKey = key; call('materialDrop.over', key); }
+    });
+    treeList.addEventListener('dragleave', () => { treeKey = null; call('materialDrop.over', null); });
+    treeList.addEventListener('drop', e => {
+        if (!isMaterialDrag(e)) return;
+        e.preventDefault();
+        treeKey = null;
+        call('materialDrop.drop', rowKey(e), materialDropData(e), e.altKey);
+    });
     // keys: the shortcuts by command name (ui/keys.js), the rest (orbit keys) replayed
     installKeys({
         owns: () => true, targetOf: eventTarget, editing: true, selecting: true, panels: true,
@@ -266,12 +320,13 @@ export async function createRemoteUi(options) {
     createDropArea(dom, {
         owns: () => true, enabled: () => true, hasModel: () => assets.rows.some(r => r.kind === 'model' && r.status === 'ok'),
         assets: { get isOpen() { return assets.isOpen; }, setDragActive: on => assets.call('setDragActive', [on]) },
-        hasMissingAssets: () => assets.rows.some(r => r.status === 'missing'), isMaterialDrag: () => false, viewport, viewWidth: () => viewport.clientWidth,
+        hasMissingAssets: () => assets.rows.some(r => r.status === 'missing'), isMaterialDrag, viewport, viewWidth: () => viewport.clientWidth,
         onCover: covered => statusLine.setCovered(covered), onFiles: (files, how) => sendFiles(files, how),
     });
 
     // the engine's state now: status line, view mode, Scene Graph
     const hello = await link.call('hello');
+    engineStatus = hello.status;
     for (const part of ['message', 'progress', 'dark']) statusLine.render(hello.status, part);
     viewModeBar.set(hello.mode.mode, hello.mode.options);
     if (hello.tree.prepare) sceneView.prepare({ ...hello.tree.prepare, reset: true });
@@ -287,15 +342,15 @@ async function transportFor(options) {
     const session = new URLSearchParams(location.search).get('remote');
     if (session) return { transport: broadcastTransport(session, 'ui') };
     const [{ createOffer, channelTransport }, { showPairing }] = await Promise.all([import('../distributed/rtc.js'), import('./pairing-view.js')]);
-    const offer = await createOffer({ extra: ['video'] });
+    const offer = await createOffer({ extra: ['video', 'files'] });
     const link = `${location.origin}${location.pathname}?engine#pair=${offer.code}`;
     const view = showPairing(options.host, { role: 'ui', link });
     for (;;) {
         const code = await view.answer();
         try {
-            const [channel, videoChannel] = await Promise.all([offer.accept(code), offer.channels.video]);
+            const [channel, videoChannel, filesChannel] = await Promise.all([offer.accept(code), offer.channels.video, offer.channels.files]);
             view.close();
-            return { transport: channelTransport(channel), video: channelTransport(videoChannel) };
+            return { transport: channelTransport(channel), video: channelTransport(videoChannel), files: channelTransport(filesChannel, { buffer: FILES_BUFFER }) };
         } catch (err) {
             view.fail(err?.message || String(err));
         }
@@ -671,3 +726,29 @@ function createRemoteNodes(dom, link, mirror, panel) {
     };
 }
 
+// the files channel waits with little (1 MB): its waiting bytes go before the commands on the shared connection
+const FILES_BUFFER = { high: 1024 * 1024, low: 256 * 1024 };
+
+// the first file among a call's arguments (also in lists and { path, file } entries)
+function firstFile(value, depth = 0) {
+    if (value instanceof Blob) return value;
+    if (depth > 3 || !value || typeof value !== 'object') return null;
+    for (const v of Array.isArray(value) ? value : Object.values(value)) {
+        const f = firstFile(v, depth + 1);
+        if (f) return f;
+    }
+    return null;
+}
+
+const isMaterialDrag = e => !!e.dataTransfer?.types.includes(MATERIAL_MIME);
+
+// the drag data of a dropped material for the engine: a material of this page's panel is one of the engine's (the panel
+// mirrors them) – by its id there, not as a copy from another tab (the data names this page as its source)
+function materialDropData(e) {
+    const text = e.dataTransfer.getData(MATERIAL_MIME);
+    try {
+        const data = JSON.parse(text);
+        if (data.id && data.tab === TAB_ID) return JSON.stringify({ id: data.id });
+    } catch { /* not ours */ }
+    return text;
+}

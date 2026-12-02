@@ -7174,6 +7174,23 @@ export async function createPlayer(options = {}) {
             // the HDRI editor of the UI: a description to render here and show (live small, final in its resolution), its
             // other hooks, a light set by a click into the view (the hit goes back to the UI)
             history,
+            // a material dragged onto a Scene Graph row of the UI (by its key): the part lit while over it, assigned on the
+            // drop (data: the drag data – MATERIAL_MIME); the 3D view gets the UI's drag events replayed
+            materialDrop: {
+                over: key => {
+                    const entry = key && panelEntry(key);
+                    if (!isModelEntry(entry)) { setDropTarget(null); return false; }
+                    const target = dropEntryFor(entry);
+                    const locked = fullyLocked(target);
+                    setDropTarget(locked ? null : target);
+                    return !locked;
+                },
+                drop: (key, data, altKey) => {
+                    setDropTarget(null);
+                    const entry = key && panelEntry(key);
+                    if (entry) dropOnto(entry, { altKey, dataTransfer: { getData: type => (type === MATERIAL_MIME ? data : '') } });
+                },
+            },
             // the node editor of the UI: node previews, the pictures from the file, relinking/replacing them
             nodes: {
                 // (the UI's description has the file's pictures as keys only: the material's own here, by the id it adds)

@@ -171,6 +171,23 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   vorher geholt (`nodes.importMaps`), Neu-Verknüpfen/Ersetzen als Befehle (Dateien hochgeladen); Esc schließt den offenen
   Editor zuerst. Geprüft (`remote-nodes-test.cjs`, car.glb): Editor aus dem Material-Panel der Oberfläche, Vorschauen wie
   lokal (Helligkeit gleich), Knoten verschoben → Graph der Engine, Strg+Z → zurück auf beiden Seiten.
+- Zwei Rechner (WebRTC): drei Datenkanäle einer Verbindung – Befehle (`rindr-render`), Video, Dateien (`files`). Aufrufe
+  mit Dateien (Modelle, Bilder zum Neu-Verknüpfen …) gehen über den Datei-Kanal (`link.call` in ui-client.js erkennt die
+  Datei, `callWith(…, { onProgress })`; die Engine beantwortet sie mit den Handlern des Befehlskanals – `createLink(…, {
+  fallback })`), Fortschritt „Wird übertragen: <Name>“ in der Statuszeile, danach wieder der Status der Engine. Der
+  Datei-Kanal hält höchstens 1 MB im Puffer (`channelTransport(…, { buffer })`): die Kanäle teilen sich den Weg, was in
+  einem wartet, geht vor die Nachrichten der anderen – mit 8 MB wartete ein Klick während des Hochladens 3,4 s, mit 1 MB
+  0,5 s. Fallstrick: der HQ-Status ging jedes Bild an die Oberfläche (ohne Bildratenbremse ~3000 Nachrichten/s, ~1 MB/s)
+  – die Datei in der Gegenrichtung kam kaum durch (2 MB in 40 s). Jetzt nur bei Änderung, neue Phase sofort, Fortschritt
+  höchstens alle 100 ms (`THROTTLED` in engine-host.js; ein neues `hello` bekommt ihn trotzdem). Ohne `how` (Datei-Dialog)
+  kommt `null` über den Kanal – `openFiles(files, how ?? undefined)`. Geprüft (`remote-upload-test.cjs`: gekoppelt wie
+  zwei Rechner, Bytes je Kanal auf beiden Seiten gezählt): 19 MB in ~2 s übertragen, IFC geladen.
+- Material ziehen auf der Oberfläche: aufs 3D-Bild als nachgespielte Drag-Ereignisse (`dragover` nur bei geänderter
+  Position, `drop` mit den Daten – die Engine sucht das Teil, hebt es hervor und weist zu wie in der App); auf eine
+  Scene-Graph-Zeile per Schlüssel (`materialDrop.over/drop`). Ein Material aus dem Panel der Oberfläche ist eines der
+  Engine (Spiegel) – es geht mit seiner ID hinüber, nicht als Kopie aus einem fremden Tab (`materialDropData`). Die
+  Drop-Fläche der Oberfläche erkennt Material-Züge (sonst hielt sie sie für Dateien). Geprüft im selben Test: aufs größte
+  Teil gezogen → 40 Flächen, ein Rückgängig-Schritt; auf die Modell-Zeile → alle 154.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in

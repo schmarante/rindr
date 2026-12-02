@@ -6,6 +6,7 @@
 // computer (WebRTC, the code from its pairing link; the answer code is shown here).
 import { broadcastTransport, createLink } from './link.js';
 import { startVideoSender } from './video.js';
+import { MATERIAL_MIME } from '../material-mime.js';
 
 // properties panel (properties.js) of the UI page: which calls into its ctx only read – the UI asks their values
 // (panel.read), every other function is a command (panel.write); viewer.js panelCtx answers both, no panel here
@@ -48,14 +49,42 @@ export async function startEngineHost(api) {
     // gizmo moved (values of the selection): the UI's panel reads them anew
     ctx.params.transform.onChange(() => forward('panelRefresh'));
 
+    // state the engine reports every frame (the HQ status): to the UI only when it changed – a new phase at once, progress
+    // within one at most every THROTTLED ms (the last state always follows). Every frame flooded the channel: ~3000
+    // messages a second without a frame limit, the files from the UI hardly got through the other way
+    const THROTTLED = { 'hq.pathTracing': 100 };
+    const forgetSent = [];   // a new UI gets the state even if it did not change
+    const throttled = path => {
+        const every = THROTTLED[path.join('.')];
+        let last = '', lastPhase = null, sentAt = 0, pending = null, timer = 0;
+        forgetSent.push(() => { last = ''; lastPhase = null; });
+        const flush = () => {
+            clearTimeout(timer);
+            timer = 0;
+            if (!pending) return;
+            forward('toUi', { path, args: pending });
+            pending = null;
+            sentAt = performance.now();
+        };
+        return args => {
+            const json = JSON.stringify(args);
+            if (json === last) return;
+            last = json;
+            pending = args;
+            const phase = args[0]?.status?.phase ?? null;
+            if (phase !== lastPhase || performance.now() - sentAt >= every) { lastPhase = phase; flush(); } else if (!timer) timer = setTimeout(flush, every - (performance.now() - sentAt));
+        };
+    };
     // everything the engine tells its UI (toUi, also nested groups like hq.*) – here and to the remote UI
     const wrap = (target, path) => {
         for (const [name, value] of Object.entries(target)) {
             if (typeof value === 'function') {
                 const shown = local(value);
+                const full = [...path, name];
+                const send = THROTTLED[full.join('.')] ? throttled(full) : args => forward('toUi', { path: full, args });
                 target[name] = (...args) => {
                     const result = shown(...args);
-                    forward('toUi', { path: [...path, name], args });
+                    send(args);
                     return result;
                 };
             } else if (value && typeof value === 'object') wrap(value, [...path, name]);
@@ -125,6 +154,11 @@ export async function startEngineHost(api) {
             canvas.dispatchEvent(new WheelEvent('wheel', { ...base, ...at, deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode }));
         } else if (e.type === 'keydown' || e.type === 'keyup') {
             (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(e.type, { ...base, key: e.key, code: e.code, repeat: !!e.repeat }));
+        } else if (e.type === 'dragover' || e.type === 'dragleave' || e.type === 'drop') {
+            // a material dragged over the 3D view of the UI (only its type while over it, its data on the drop)
+            const dataTransfer = new DataTransfer();
+            dataTransfer.setData(MATERIAL_MIME, e.data ?? '{}');
+            canvas.dispatchEvent(new DragEvent(e.type, { ...base, ...at, dataTransfer }));
         } else if (e.type === 'dblclick' || e.type === 'contextmenu') {
             canvas.dispatchEvent(new MouseEvent(e.type, { ...base, ...at, button: e.button ?? 0, buttons: e.buttons ?? 0 }));
         } else {
@@ -159,9 +193,12 @@ export async function startEngineHost(api) {
 
     // video over its own transport when there is one (another computer: its own data channel – frames not held up behind a
     // large file), else as messages of the link
-    function connect(transport, videoTransport = null) {
+    // files from the UI (models, pictures …) the same: over their own channel when there is one – its calls answered by
+    // the link's handlers
+    function connect(transport, videoTransport = null, filesTransport = null) {
         link?.close();
         link = createLink(transport);
+        if (filesTransport) createLink(filesTransport, { fallback: link });
         link.onclose = () => { video?.stop(); video = null; link = null; };
         const sendVideo = videoTransport ? m => videoTransport.send(m) : m => forward('video', m);
         link.handle('hello', () => {
@@ -169,6 +206,7 @@ export async function startEngineHost(api) {
             video ??= startVideoSender(canvas, sendVideo);
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
+            forgetSent.forEach(forget => forget());
             api.refreshHq();
             setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); api.playbar?.refresh(); });   // the panels with their values (after this answer)
             return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
@@ -183,8 +221,11 @@ export async function startEngineHost(api) {
         link.handle('cube', (name, ...args) => { api.cube[name](...args); });
         link.handle('mode', mode => { api.setViewMode(mode); });
         link.handle('cancel', () => { api.cancel(); });
-        link.handle('files', (files, how) => { api.openFiles(files, how); });
+        // (opened by the UI's file dialog: no replace/add – null over the channel, the default here)
+        link.handle('files', (files, how) => { api.openFiles(files, how ?? undefined); });
         link.on('input', events => events.forEach(replay));
+        link.handle('materialDrop.over', key => api.materialDrop.over(key));
+        link.handle('materialDrop.drop', (key, data, altKey) => { api.materialDrop.drop(key, data, altKey); });
         // the properties panel of the UI page: its ctx's form; a command of it (then all values it read anew); build it
         // anew (the panel here shows the selection again – its message carries the reads); the environment preview
         link.handle('panelShape', () => shapeOf(ctx));
@@ -302,11 +343,11 @@ export async function startEngineHost(api) {
     const { showPairing } = await import('./pairing-view.js');
     const view = showPairing(api.layer, { role: 'engine' });
     try {
-        const answer = await answerOffer(offer, { extra: ['video'] });
+        const answer = await answerOffer(offer, { extra: ['video', 'files'] });
         view.showCode(answer.code);
-        const [channel, videoChannel] = await Promise.all([answer.channel, answer.channels.video]);
+        const [channel, videoChannel, filesChannel] = await Promise.all([answer.channel, answer.channels.video, answer.channels.files]);
         view.close();
-        connect(channelTransport(channel), channelTransport(videoChannel));
+        connect(channelTransport(channel), channelTransport(videoChannel), channelTransport(filesChannel));
     } catch (err) {
         view.fail(err?.message || String(err));
     }

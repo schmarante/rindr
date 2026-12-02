@@ -3697,6 +3697,7 @@
         }
     },
     "remote": {
+        "uploading": "Wird übertragen: {name}",
         "disconnected": "Verbindung zur Engine getrennt",
         "pairTitleUi": "Mit dem Render-Rechner verbinden",
         "pairLinkHint": "Diesen Link auf dem Render-Rechner öffnen:",

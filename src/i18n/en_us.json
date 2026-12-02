@@ -3697,6 +3697,7 @@
         }
     },
     "remote": {
+        "uploading": "Sending: {name}",
         "disconnected": "Connection to the engine lost",
         "pairTitleUi": "Connect to the render computer",
         "pairLinkHint": "Open this link on the render computer:",
