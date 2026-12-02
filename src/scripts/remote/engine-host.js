@@ -214,6 +214,9 @@ export async function startEngineHost(api) {
         link.handle('command', name => { api.commands[name]?.(); });
         // the IES editor of the UI page
         link.handle('ies.state', key => api.ies.state(key));
+        // the asset window of the UI page: loading textures from their servers
+        link.handle('assets.remoteStart', urls => { api.assets.remoteStart(urls); });
+        link.handle('assets.remoteCancel', () => { api.assets.remoteCancel(); });
         // the play bar of the UI page: play/pause, scrub, clip
         link.handle('playbar', (name, ...args) => { api.playbar[name]?.(...args); });
         link.on('ies.preview', ({ key, shape }) => api.ies.preview(key, shape));

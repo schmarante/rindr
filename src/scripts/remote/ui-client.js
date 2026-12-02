@@ -103,6 +103,9 @@ export async function createRemoteUi(options) {
     const playbar = createPlaybar(dom.getElementById('playbar'), Object.fromEntries(['onPlay', 'onScrub', 'onScrubEnd', 'onClip']
         .map(name => [name, (...args) => call('playbar', name, ...args)])), { t });
     playbar.setVisible(false);
+    // the asset window: its rows from the engine (with show/render/refresh), relinking = dropping files on it (sent with
+    // { relink }), loading textures from their servers as engine commands
+    const assets = createRemoteAssets(options, link);
     // the bar's other tools: undo/redo/reset and explode (engine commands, their state from the engine), render (the export
     // dialog here, the picture from the engine), GLB (the file comes as a download), hide the panels, full screen (this page)
     const command = name => call('command', name);
@@ -113,6 +116,8 @@ export async function createRemoteUi(options) {
     };
     viewModeBar.addTool({ icon: icon('reset', 'size-4'), title: t('toolbar.resetModel'), onClick: () => command('resetModel'), start: true, group: 'history' });
     viewModeBar.addTool({ icon: icon('download', 'size-4'), title: t('toolbar.exportGlb'), onClick: () => command('exportGlb'), group: 'scene' });
+    const assetsTool = viewModeBar.addTool({ icon: icon('assets', 'size-4'), title: t('toolbar.assets'), onClick: () => (assets.isOpen ? assets.call('hide', []) : command('showAssets')), group: 'scene' });
+    tools.assets = (on, title, missing) => { assetsTool(on, title); assetsTool.button.classList.toggle('text-amber-300', missing > 0); };
     const imageExport = createRemoteExport(options, link);
     viewModeBar.addCompanion({ icon: icon('teapot', 'size-4'), title: t('toolbar.render'), onClick: () => imageExport.open() });
     let uiHidden = false;
@@ -158,6 +163,7 @@ export async function createRemoteUi(options) {
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
         tool: (name, ...args) => tools[name]?.(...args),
         playbar: state => showPlaybar(playbar, state),
+        assets: (method, ...args) => assets.call(method, args),
         ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
@@ -234,8 +240,9 @@ export async function createRemoteUi(options) {
     // files dropped or opened: sent to the engine, which opens them as if dropped there
     function sendFiles(files, how) { call('files', files, how); }
     createDropArea(dom, {
-        owns: () => true, enabled: () => true, hasModel: () => false, assets: { isOpen: false, setDragActive() {} },
-        hasMissingAssets: () => false, isMaterialDrag: () => false, viewport, viewWidth: () => viewport.clientWidth,
+        owns: () => true, enabled: () => true, hasModel: () => assets.rows.some(r => r.kind === 'model' && r.status === 'ok'),
+        assets: { get isOpen() { return assets.isOpen; }, setDragActive: on => assets.call('setDragActive', [on]) },
+        hasMissingAssets: () => assets.rows.some(r => r.status === 'missing'), isMaterialDrag: () => false, viewport, viewWidth: () => viewport.clientWidth,
         onCover: covered => statusLine.setCovered(covered), onFiles: (files, how) => sendFiles(files, how),
     });
 
@@ -459,3 +466,28 @@ function createRemoteIes(dom, link) {
         lights: keys => { if (editor?.isOpen && !keys.includes(editor.lightKey)) editor.close(); },
     };
 }
+
+// the asset window on the UI page (assets.js) on the rows the engine sends with show/render/refresh
+function createRemoteAssets(options, link) {
+    let rows = [], win = null;
+    const get = async () => (win ??= (await import('../assets.js')).createAssetsWindow({
+        layer: options.host,
+        rows: () => rows,
+        onFiles: files => link.call('files', files, { relink: true }).catch(() => {}),
+        remote: {
+            count: () => rows.filter(r => r.url && r.status === 'missing').length,
+            start: urls => link.call('assets.remoteStart', urls).catch(() => {}),
+            cancel: () => link.call('assets.remoteCancel').catch(() => {}),
+        },
+    }));
+    return {
+        get rows() { return rows; },
+        get isOpen() { return !!win?.isOpen; },
+        call(method, args) {
+            if (['show', 'render', 'refresh'].includes(method) && args[0]) rows = args[0];
+            if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) get().then(w => w[method](...(method === 'show' ? [] : args)));
+            else win?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
+        },
+    };
+}
+

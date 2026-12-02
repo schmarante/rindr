@@ -148,6 +148,12 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   clips, clipIndex } – `showPlaybar` in animation.js zeigt ihn an), `playbarHooks` (Abspielen, Ziehen, Clip) sind
   Engine-Befehle. Geprüft (`remote-anim-test.cjs`, Engine ohne Oberfläche): Leiste mit dem Clip sichtbar, Abspielen,
   Pause, Ziehen wirken in der Engine, die Zeit kommt zurück.
+- Asset-Fenster: viewer.js ruft es über `toUi.assets(methode, …)` (show/render/refresh mit den Zeilen von `assetRows()`,
+  hide, Zieh-Hervorhebung, Fortschritt des Ladens vom Server); die Oberfläche hat ihr eigenes Fenster auf diesen Zeilen
+  (`createRemoteAssets`), Dateien darauf = Neuverknüpfen (`files` mit `{ relink: true }`), Laden vom Server als
+  Engine-Befehle; der Knopf in der Leiste mit Zustand (fehlende Dateien, `toUi.tool('assets')` – `toolSetters` entstehen
+  früh, gefüllt wo die Werkzeuge entstehen). Die Drop-Fläche der Oberfläche kennt ihr Fenster, fehlende Dateien und ob ein
+  Modell geladen ist (aus den Zeilen).
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
@@ -205,7 +211,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Fenster (Asset-Fenster, HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+- Offen: Fenster (HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
   Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den

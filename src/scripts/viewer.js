@@ -227,6 +227,8 @@ export async function createPlayer(options = {}) {
     const statusLine = createStatusLine(dom, { onOpenFile: () => modelFileInput.click() });
     // engine → UI: what the engine reports to the UI – here direct calls into the panels; a remote engine would send the
     // same messages (docs/render-split.md). More of it further down, where those panels are made.
+    // the bar's tools by name (toUi.tool) – filled where each tool is made
+    const toolSetters = {};
     const toUi = {
         /** the status line changed (part: 'message' | 'progress' | 'dark') */
         status: (state, part) => statusLine.render(state, part),
@@ -243,6 +245,12 @@ export async function createPlayer(options = {}) {
         },
         /** the play bar's state { visible, playing, time, duration, clips, clipIndex } */
         playbar: state => showPlaybar(playbar, state),
+        /** the asset window: show/render/refresh (with the rows), hide, drag highlight, the progress of loading textures
+         *  from their servers (setRemoteBusy, setRemoteFile, clearRemoteFiles) */
+        assets: (method, ...args) => {
+            if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) assetsModule.get().then(w => w[method](...(method === 'show' ? [] : args)));
+            else assetsModule.now?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
+        },
         /** a file the engine made (GLB export …): the browser saves it */
         download: file => {
             const a = document.createElement('a');
@@ -4887,23 +4895,25 @@ export async function createPlayer(options = {}) {
     // nothing; state for the loading bar waits for the module (in order)
     const assetsModule = lazy(async () => (await import('./assets.js')).createAssetsWindow({ layer: host, rows: () => assetRows(), onFiles: files => relinkFiles(files),
         remote: { count: () => remoteTextureUrls().length, start: urls => loadRemoteTextures(urls), cancel: () => remoteAbort?.abort() } }));
+    // the window's calls go through toUi.assets (a remote UI has its own window – the rows travel with show/render/refresh)
+    const assetCall = (method, ...args) => toUi.assets(method, ...args);
     assetsWindow = {
-        show: () => { assetsModule.get().then(w => w.show()); },
-        hide: () => assetsModule.now?.hide(),
-        render: () => assetsModule.now?.render(),
-        refresh: () => assetsModule.now?.refresh(),
-        setDragActive: on => assetsModule.now?.setDragActive(on),
-        setRemoteBusy: state => { assetsModule.get().then(w => w.setRemoteBusy(state)); },
-        setRemoteFile: (url, state) => { assetsModule.get().then(w => w.setRemoteFile(url, state)); },
-        clearRemoteFiles: () => { assetsModule.get().then(w => w.clearRemoteFiles()); },
+        show: () => assetCall('show', assetRows()),
+        hide: () => assetCall('hide'),
+        render: () => assetCall('render', assetRows()),
+        refresh: () => assetCall('refresh', assetRows()),
+        setDragActive: on => assetCall('setDragActive', on),
+        setRemoteBusy: state => assetCall('setRemoteBusy', state),
+        setRemoteFile: (url, state) => assetCall('setRemoteFile', url, state),
+        clearRemoteFiles: () => assetCall('clearRemoteFiles'),
         get isOpen() { return !!assetsModule.now?.isOpen; },
     };
     const ICON_ASSETS = icon('assets', 'size-4');
     const setAssetsTool = addTool(has('save') || has('open'), { icon: ICON_ASSETS, title: t('toolbar.assets'), onClick: () => (assetsWindow.isOpen ? assetsWindow.hide() : assetsWindow.show()), group: 'scene' });
+    toolSetters.assets = (on, title, missing) => { setAssetsTool(on, title); setAssetsTool.button.classList.toggle('text-amber-300', missing > 0); };
     updateAssetsTool = () => {
         const missing = assetRows().filter(r => r.status === 'missing').length;
-        setAssetsTool(false, missing ? t('toolbar.assetsMissing', { count: missing }) : t('toolbar.assets'));
-        setAssetsTool.button.classList.toggle('text-amber-300', missing > 0);
+        toUi.tool('assets', false, missing ? t('toolbar.assetsMissing', { count: missing }) : t('toolbar.assets'), missing);
     };
     updateAssetsTool();
 
@@ -5211,7 +5221,7 @@ export async function createPlayer(options = {}) {
         flashStatus(t('status.modelReset'));
     }
     // tool states for toUi.tool (a remote UI has its own bar)
-    const toolSetters = { undo: setUndoTool, redo: setRedoTool, explode: (...args) => setExplodeTool(...args) };
+    Object.assign(toolSetters, { undo: setUndoTool, redo: setRedoTool, explode: (...args) => setExplodeTool(...args) });
     const updateHistoryTools = () => {
         toUi.tool('undo', false, history.canUndo ? t('toolbar.undoStep', { label: history.undoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToUndo'), history.canUndo);
         toUi.tool('redo', false, history.canRedo ? t('toolbar.redoStep', { label: history.redoStack.at(-1)?.label ?? '' }) : t('toolbar.nothingToRedo'), history.canRedo);
@@ -7147,9 +7157,12 @@ export async function createPlayer(options = {}) {
                 preset: (key, id) => iesHooks.onPreset(key, id),
             },
             playbar: { ...playbarHooks, refresh: () => updatePlaybar() },
-            refreshTools: () => { updateHistoryTools(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
+            refreshTools: () => { updateHistoryTools(); updateAssetsTool(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
             treeMenu: key => treeContextMenu(panelEntry(key), 0, 0),
+            // the asset window of the UI: its rows now, loading textures from their servers
+            assets: { rows: () => assetRows(), remoteStart: urls => loadRemoteTextures(urls), remoteCancel: () => remoteAbort?.abort() },
             commands: {
+                showAssets: () => assetsWindow.show(),
                 resetModel: () => resetModel(),
                 exportGlb: () => exportGlbFile(),
                 toggleExplode: () => toggleExplode(),
