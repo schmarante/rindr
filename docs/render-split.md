@@ -195,6 +195,16 @@ schon. Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.m
 **Stufe 6 – Render-Rechner als Programm.** Paket wie der Test (Chrome/Edge im Hintergrund + Starter), später native
 Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
 
+Stand Stufe 6: `RINDR-Engine.exe` (Quelle `tests/render-server/engine-launcher/launcher.cpp`, nicht in git; gebaut mit
+MSVC über `build.bat`) – öffnet den Kopplungs-Link der Oberfläche (`…?engine#pair=…`, als Argument oder eingefügt) in
+Chrome oder Edge als eigenes App-Fenster mit eigenem Profil, Hochleistungs-GPU (`--force_high_performance_gpu`,
+`--use-webgpu-power-preference=default-high-performance`) und ohne Drosselung im Hintergrund
+(`--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling` – sonst
+steht das Video, wenn das Fenster verdeckt ist); listet die GPUs der Sitzung (Remotedesktop-Hinweis), Browser im
+Job-Objekt (Fenster schließen beendet alles). `--base <adresse>`: die Render-Seite von einer anderen Adresse (der
+Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC). Kein Node, kein eigener
+Server. Offen: native Engine mit Hardware-Raytracing (`tests/render-server`).
+
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
 
 - Eingabe → Bild im LAN-Test ≈ 80 ms (WebCodecs H.264, Software-Decoder); WebRTC-Videospur 117–175 ms
