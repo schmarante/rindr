@@ -10,7 +10,7 @@
 import { buildMaterial } from '../material-manager.js';
 import { thumbKey } from '../material-thumb-key.js';
 import { shadingGraph } from '../material-graph.js';
-import { MATERIAL_PRESETS } from '../material-presets.js';
+import { MATERIAL_PRESETS, loadLibraryPresets } from '../material-presets.js';
 
 /**
  * @param {import('../material-thumbs.js').MaterialThumbs} thumbs  renders the images
@@ -52,9 +52,12 @@ export function createMaterialPreviews(thumbs, manager, graphApplier = null) {
             // the previous maps under the new key
             return { material: async () => { await graphApplier?.settled(d.id); return entry.material; }, release: null };
         }
-        const p = preset(d.id);
         return {
             material: async () => {
+                // a category this page's panel never showed (a remote UI shows the library – its presets are loaded
+                // there): loaded here first; otherwise the image was an empty sphere (wood, crystal glass …)
+                const p = preset(d.id) ?? (await loadLibraryPresets(), preset(d.id));
+                if (!p) throw new Error(`no library material ${d.id}`);
                 const material = buildMaterial(p.params);
                 if (p.graph && graphApplier) {
                     await graphApplier.applyNow({ material, preview: true, def: { id: `thumb:${p.libraryId}`, params: p.params, graph: p.graph } });

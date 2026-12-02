@@ -202,6 +202,13 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   `remote-joint-test.cjs` (Gelenk gedreht, Schritt „Gelenk …“, Strg+Z).
 - Tiefenschärfe von der Oberfläche geprüft (`remote-dof-test.cjs`): Kamera im Scene Graph der Oberfläche, DOF an, Blende,
   Autofokus aus, Fokus per Klick ins Modell, Drehpunkt, Schärfe-Regler, 0 getippt → 1 mm; HQ-Bild mit Unschärfe.
+- Bibliothek: die Kategorien lädt eine Seite erst beim ersten Blick auf die Bibliothek (`loadLibraryPresets`) – die
+  Bibliothek zeigt nur die Oberfläche, die Engine kannte sie nie. Ihre Vorschauen (Holz, Kristallglas …: nur der
+  CSS-Ersatz mit Glanzpunkt, „Material thumbnail failed“) und das Übernehmen in die Szene (Doppelklick: nichts angelegt)
+  scheiterten; nur die Grund-Presets gingen. Jetzt lädt die Engine sie, wenn ein Preset fehlt
+  (`engine/material-previews.js` `source`, engine-host `fromLibrary`); die Material-Befehle laufen dafür nacheinander
+  (ein Befehl direkt nach dem Übernehmen gilt diesem Material). Geprüft (`remote-library-test.cjs`): Holz 13/13
+  sichtbare Kacheln mit Bild (vorher 0), Glas 13/13 (vorher 7), „Eiche geölt“ per Doppelklick mit Graph angelegt.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in

@@ -7,6 +7,7 @@
 import { broadcastTransport, createLink } from './link.js';
 import { startVideoSender } from './video.js';
 import { MATERIAL_MIME } from '../material-mime.js';
+import { MATERIAL_PRESETS, loadLibraryPresets } from '../material-presets.js';
 
 // properties panel (properties.js) of the UI page: which calls into its ctx only read – the UI asks their values
 // (panel.read), every other function is a command (panel.write); viewer.js panelCtx answers both, no panel here
@@ -269,8 +270,17 @@ export async function startEngineHost(api) {
         // material panel: its data now; manager commands (the UI picks the id of a new material – it opens it at once);
         // the panel's hooks (assign to the selection, select its users, merge duplicates …); previews
         link.handle('materials.state', () => (mats ? { ...materialState(), checker: mats.thumbs?.checker ?? true } : null));
+        // (one after another: a command right after a library material waiting for its presets is for that material)
+        let materialCalls = Promise.resolve();
         link.handle('materials.call', (name, args) => {
+            const run = materialCalls.then(() => materialCall(name, args));
+            materialCalls = run.catch(() => {});
+            return run;
+        });
+        const materialCall = async (name, args) => {
             const m = mats.manager;
+            // a library material of a category this page never loaded (the UI shows the library): its presets first
+            if (name === 'fromLibrary' && !MATERIAL_PRESETS.some(p => p.libraryId === args[0])) await loadLibraryPresets();
             if (name === 'create') return !!m.create(args[0]);
             if (name === 'duplicate') {
                 const src = m.get(args[0]);
@@ -280,7 +290,7 @@ export async function startEngineHost(api) {
             if (name === 'fromJSON') { m.fromJSON(args[0]); return true; }
             if (name === 'setGraph') { m.setGraph(...args); return true; }
             return plain(m[name](...args));
-        });
+        };
         link.handle('materials.hook', (name, args) => plain(mats.hooks[name]?.(...args)));
         link.handle('previews.request', d => {
             if (mats.thumbs?.has(d.key)) sendImage(d.key, mats.thumbs.url(d.key)).catch(() => {});   // already there: no 'ready' would come
