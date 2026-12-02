@@ -54,7 +54,21 @@ export async function createRemoteUi(options) {
     const panelCtx = panelShape && remotePanelCtx(panelShape, link);
     const properties = panelCtx && new PropertiesPanel(dom.getElementById('properties'), panelCtx);
     if (panelCtx) panelCtx.onPreview = () => properties.refreshEnvironmentPreview();
-    const showPanel = fn => { try { fn(); } catch (err) { console.warn('[Remote] panel:', err.message, panelCtx.misses()); } };
+    // the panel built from the engine's values: what it reads and is not here yet is fetched, then it is built again
+    const showPanel = fn => panelCtx?.render(fn);
+    // values that changed on the engine (camera, focus, gizmo …): fetched anew, then the panel's fields refreshed
+    // (one per kind at a time – while orbiting the camera values come every frame: the newest is fetched after the running one)
+    const refreshing = new Map();   // kind → 'running' | 'again'
+    const refreshPanel = (prefixes, fn) => {
+        const kind = prefixes.join();
+        if (refreshing.has(kind)) { refreshing.set(kind, 'again'); return; }
+        refreshing.set(kind, 'running');
+        panelCtx?.refresh(prefixes).then(() => showPanel(fn)).finally(() => {
+            const again = refreshing.get(kind) === 'again';
+            refreshing.delete(kind);
+            if (again) refreshPanel(prefixes, fn);
+        });
+    };
     // the material panel on a mirror of the engine's materials (remote/materials-mirror.js); its hooks are engine commands
     let selected = null;   // the selected entry as the panel got it (a part: materials can be assigned)
     const isPart = () => ['node', 'model', 'surface', 'selection'].includes(selected?.kind);
@@ -121,13 +135,13 @@ export async function createRemoteUi(options) {
     link.on('thumbs', m => mirror?.thumbsMessage(m));
     // what the engine reports (viewer.js toUi) – the parts this page has
     const toUi = {
-        panel: item => { selected = item; showPanel(() => properties?.show(item)); },
+        panel: item => { selected = item; panelCtx?.clear(); showPanel(() => properties?.show(item)); },
         selectionMaterials: (ids, { select = true } = {}) => (select ? materialPanel?.setSelection(ids) : materialPanel?.refresh(ids)),
         openMaterial: (id, tab) => materialPanel?.open(id, tab),
-        cameraValues: () => showPanel(() => properties?.refreshCamera()),
-        focusValues: () => showPanel(() => properties?.refreshFocus()),
+        cameraValues: () => refreshPanel(['params.camera'], () => properties?.refreshCamera()),
+        focusValues: () => refreshPanel(['params.dof'], () => properties?.refreshFocus()),
         viewState: state => showPanel(() => properties?.refreshViewState(state)),
-        environmentPreview: () => showPanel(() => properties?.refreshEnvironmentPreview()),
+        environmentPreview: () => refreshPanel(['params.environment'], () => properties?.refreshEnvironmentPreview()),
         status: (state, part) => statusLine.render(state, part),
         hq: {
             pathTracing: data => hqStatus.showPathTracing(data),
@@ -141,13 +155,12 @@ export async function createRemoteUi(options) {
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
     };
-    link.on('toUi', ({ path, args, reads, full }) => {
-        if (reads) panelCtx?.merge(reads, full);
+    link.on('toUi', ({ path, args }) => {
         const fn = path.reduce((o, k) => o?.[k], toUi);
         if (typeof fn === 'function') fn(...args);
     });
     link.on('tree', ({ m, a }) => sceneView[m](...a));
-    link.on('panelRefresh', ({ reads }) => { panelCtx?.merge(reads); panelCtx?.transformChanged(); });
+    link.on('panelRefresh', () => refreshPanel(['params.transform', 'params.partSize'], () => panelCtx.transformChanged()));
 
     // the right-click menu: the engine says what is in it, shown here at the pointer (3D area or a Scene Graph row)
     const { QuadMenu } = await import('../quad-menu.js');
@@ -252,21 +265,30 @@ async function transportFor(options) {
 }
 
 /**
- * The properties panel's ctx on the UI page, built from the engine's form (engine-host.js shape): reads come from the
- * values the engine's panel read (merge), commands go to the engine (their answer brings the values anew); rebuilding the
- * panel asks the engine to show the selection again (reshow). The environment preview is fetched as pixels.
+ * The properties panel's ctx on the UI page, built from the engine's form (engine-host.js shape): reads come from values
+ * fetched from the engine (panel.read) – render(fn) builds the panel, fetches what it read and was missing, and builds it
+ * again until nothing is missing (a few rounds: what a panel reads can depend on what it read before); commands go to the
+ * engine (panel.write), then every value read so far is fetched anew; rebuilding asks the engine to show the selection
+ * again (reshow – its panel message rebuilds this one). The environment preview comes as pixels, BIM properties on demand.
  */
 function remotePanelCtx(shape, link) {
     const cache = new Map();   // JSON [path, args] → value
-    const missed = new Set();
+    let missing = new Map();   // JSON [path, args] → [path, args] read but not here
     const transformListeners = [];
+    const bimOpen = new Set();
     let preview = null, previewWanted = null;   // { key, image } of the environment preview
+    let generation = 0;
     const read = (path, args) => {
         const key = JSON.stringify([path, args]);
-        if (!cache.has(key)) { missed.add(key); return undefined; }
+        if (!cache.has(key)) { missing.set(key, [path, args]); return undefined; }
         return structuredClone(cache.get(key));
     };
-    const write = (path, args) => link.call('panel.write', path, args).then(r => { ctx.merge(r.reads); return r.value; })
+    const fetchValues = async calls => {
+        const values = await link.call('panel.read', calls);
+        calls.forEach((c, i) => cache.set(JSON.stringify(c), values[i]));
+    };
+    const write = (path, args) => link.call('panel.write', path, args)
+        .then(async value => { await ctx.refresh(['']); return value; })
         .catch(err => console.warn(`[Remote] ${path}:`, err.message));
     const build = (form, path) => {
         const o = {};
@@ -275,10 +297,12 @@ function remotePanelCtx(shape, link) {
             if (v === 'f') {
                 if (at === 'params.transform.onChange') o[name] = fn => transformListeners.push(fn);
                 else if (at === 'params.environment.preview') o[name] = (w, h) => previewImage(w, h);
+                // IFC properties: whether there are some (a value), the sections loaded on demand
+                else if (at === 'bim') o[name] = key => (read(at, [key]) ? { openSections: bimOpen, load: () => link.call('panel.bim', key) } : null);
                 else if (PANEL_READS.has(name)) o[name] = (...args) => read(at, args);
                 else o[name] = (...args) => write(at, args);
             } else if (v && typeof v === 'object' && !('value' in v)) o[name] = build(v, at);
-            else Object.defineProperty(o, name, { get: () => (cache.has(JSON.stringify([at, null])) ? read(at, null) : v.value), enumerable: true });
+            else o[name] = v.value;   // plain values (kinds, presets …) as the engine has them
         }
         return o;
     };
@@ -297,13 +321,26 @@ function remotePanelCtx(shape, link) {
     }
     const ctx = build(shape, '');
     Object.assign(ctx, {
-        merge(entries, full = false) {
-            if (full) cache.clear();
-            for (const [key, value] of entries) cache.set(key, value);
+        clear() { cache.clear(); },
+        /** build (fn) with the engine's values – the newest call wins */
+        async render(fn) {
+            const mine = ++generation;
+            for (let round = 0; round < 8; round++) {
+                missing = new Map();
+                let error = null;
+                try { fn(); } catch (err) { error = err; }
+                if (!missing.size) { if (error) console.warn('[Remote] panel:', error.message); return; }
+                await fetchValues([...missing.values()]);
+                if (mine !== generation) return;
+            }
+        },
+        /** fetch again the values read so far whose path starts with one of the prefixes ('' = all) */
+        async refresh(prefixes) {
+            const calls = [...cache.keys()].map(k => JSON.parse(k)).filter(([path]) => prefixes.some(p => path.startsWith(p)));
+            if (calls.length) await fetchValues(calls);
         },
         reshow: () => link.call('panel.reshow').catch(() => {}),
         transformChanged: () => transformListeners.forEach(fn => fn()),
-        misses: () => [...missed].slice(0, 12),
     });
     return ctx;
 }

@@ -167,6 +167,8 @@ export async function createPlayer(options = {}) {
     // the player is the whole page (the RINDR app, app.js): it may reload the page and change its URL (language switch,
     // GPU reset, render client pairing) and offers distributed rendering – an embedded player never touches the page
     const APP_MODE = !!options.appMode;
+    // ?engine[=session]: this page is the engine of a remote 3D window (remote/engine-host.js) – the app only
+    const ENGINE_PAGE = APP_MODE && new URLSearchParams(location.search).has('engine');
     // the player's own element (<rindr-player>) – keys and file drops count for the whole page with the app (keyScope
     // 'page') or without an element; an embedded player only reacts to events inside it (focus / pointer over it)
     const playerEl = options.element ?? null;
@@ -372,11 +374,13 @@ export async function createPlayer(options = {}) {
     const uiLoading = Promise.all([
         has('properties') ? import('./properties.js') : null,
         has('materials') ? Promise.all([import('./material-panel.js'), import('./material-thumbs.js')]) : null,
+        // material previews: an engine part (also for the engine of a remote 3D window, which has no panels)
+        has('materials') || ENGINE_PAGE ? import('./material-thumbs.js') : null,
         has('setup') ? Promise.all([import('./setup-menu.js'), import('./about.js'), import('./ki-gemini.js'), import('./float-window.js'), import('./ui/setup-gui.js')]).then(m => Object.assign({}, ...m)) : null,
         toolbarWanted ? import('./view-mode.js') : null,
         has('view-cube') ? import('./view-cube.js') : null,
         has('transform') ? Promise.all([import('./transform.js'), import('./quad-menu.js')]).then(m => Object.assign({}, ...m)) : null,
-    ]).then(([propertiesModule, materialModules, setupModules, toolbarModule, viewCubeModule, transformModules]) => ({ propertiesModule, materialModules, setupModules, toolbarModule, viewCubeModule, transformModules }));
+    ]).then(([propertiesModule, materialModules, thumbsModule, setupModules, toolbarModule, viewCubeModule, transformModules]) => ({ propertiesModule, materialModules, thumbsModule, setupModules, toolbarModule, viewCubeModule, transformModules }));
     let runtime;
     try {
         runtime = await getRuntime({
@@ -1237,7 +1241,8 @@ export async function createPlayer(options = {}) {
     // (an entry no longer there – undo after the scene changed: nothing)
     const byKey = (api, methods) => Object.fromEntries(methods.map(m => [m, (key, ...args) => { const entry = panelEntry(key); return entry ? api()[m](entry, ...args) : null; }]));
     // properties panel (feature 'properties') – without it null: every call below is optional
-    const properties = uiModules.propertiesModule && new uiModules.propertiesModule.PropertiesPanel(dom.getElementById('properties'), {
+    // what the properties panel works with (engine side – also without the panel: a remote UI's panel asks it)
+    const panelCtx = {
         params: panelParams,
         item: key => { const entry = panelEntry(key); return entry && panelItem(entry); },   // an entry anew (rebuilding)
         splats: key => (key != null ? !!splatMesh && holdsSplat(panelEntry(key)?.object) : !!splatMesh),
@@ -1330,7 +1335,8 @@ export async function createPlayer(options = {}) {
             load: () => loadVolumeLook(),
             set: (key, index, patch, options) => setVolumeLook(volumesOf(panelEntry(key))[index], patch, options),
         },
-    });
+    };
+    const properties = uiModules.propertiesModule && new uiModules.propertiesModule.PropertiesPanel(dom.getElementById('properties'), panelCtx);
     /** the properties panel shows the selection: its entry as plain data (properties.js show) */
     function showProperties() {
         toUi.panel(selection && panelItem(selection));
@@ -2189,7 +2195,7 @@ export async function createPlayer(options = {}) {
     const isModelEntry = e => e && (e.kind === 'node' || e.kind === 'model' || e.kind === 'surface' || e.kind === 'selection');
     // material previews (feature 'materials'): rendered under the current environment, as bright as in the scene
     // (switched off: the studio)
-    const materialThumbs = uiModules.materialModules && new uiModules.materialModules[1].MaterialThumbs(renderer, () => {
+    const materialThumbs = uiModules.thumbsModule && new uiModules.thumbsModule.MaterialThumbs(renderer, () => {
         const e = environment.on
             ? { texture: environment.texture, intensity: environment.intensity * environment.lightBoost, rotation: scene.environmentRotation.y }
             : { texture: studioTexture, intensity: 0.8, rotation: 0 };
@@ -2205,7 +2211,8 @@ export async function createPlayer(options = {}) {
     // material list, library and editor (feature 'materials') – without it null: every call below is optional
     // ids of the selected part's materials (the material panel marks them)
     const selectionMaterials = () => (isModelEntry(selection) ? materialManager.materialsOf(selection.object) : []);
-    const materialPanel = uiModules.materialModules && new uiModules.materialModules[0].MaterialPanel(dom.getElementById('materials'), materialManager, {
+    // what the material panel works with (engine side – also without the panel: a remote UI's panel calls it)
+    const materialHooks = {
         editing: has('material-editor'),   // parameters, node editor, new/copy (player feature)
         hasSelection: () => isModelEntry(selection),
         onAssignToSelection: id => {
@@ -2229,7 +2236,8 @@ export async function createPlayer(options = {}) {
             rootGroup.traverse(c => { if (c.isMesh && c.material === entry.material) meshes.push(c); });
             if (meshes.length) sceneGraph.selectMeshes(meshes, t('viewer.objectsWithMaterial', { name: entry.def.name }));
         },
-    });
+    };
+    const materialPanel = uiModules.materialModules && new uiModules.materialModules[0].MaterialPanel(dom.getElementById('materials'), materialManager, materialHooks);
     // HQ pauses (shows its picture, traces nothing) while material previews or node graph bakes use the GPU – their
     // readbacks waited behind the samples (user: "pathtracer anhalten wenn sich materials aktualisieren")
     pathTracing.yieldTo = () => materialThumbs?.busy || graphApplier.baking.size > 0 || graphApplier.previewing > 0;
@@ -7112,11 +7120,12 @@ export async function createPlayer(options = {}) {
     initDistributed();
     // ?engine=<session>: this page is the engine of a remote 3D window – a UI page (?remote=<session>) shows the panels and
     // the picture as video (remote/engine-host.js, docs/render-split.md stage 4); the app only
-    if (APP_MODE && new URLSearchParams(location.search).has('engine')) {
+    if (ENGINE_PAGE) {
         import('./remote/engine-host.js').then(m => m.startEngineHost({
             toUi,
             sceneView: sceneGraph.view,
             panel: properties,
+            panelCtx,
             showProperties: () => showProperties(),
             refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
             // the bar's tools of the UI: their states now; commands without a key
@@ -7148,7 +7157,7 @@ export async function createPlayer(options = {}) {
                 option: (name, value) => renderOptions.set(name, value),
                 tessellation: quality => { settings.meshQuality = quality; reloadModel(); },
             },
-            materials: { manager: materialManager, previews: materialPreviews, thumbs: materialThumbs, hooks: materialPanel?.hooks ?? {} },
+            materials: { manager: materialManager, previews: materialPreviews, thumbs: materialThumbs, hooks: materialHooks },
             refreshTree: () => refreshSceneGraph(),
             keys: (name, arg) => keyCommands[name](arg),
             cube: cubeCommands,
