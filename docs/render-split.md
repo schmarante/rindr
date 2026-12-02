@@ -136,6 +136,14 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   an (Hinweise, Menüs, Status gehen nur an die Oberfläche); Dialoge ohne verbundene Oberfläche bleiben auf der
   Engine-Seite. `&panels` behält die Panels (Tests vergleichen sie mit denen der Oberfläche: `remote-test.cjs <port> <dir>
   panels`; `headless` vergleicht die Oberfläche mit diesem Lauf).
+- Fenster mit eigener Logik auf der Oberflächen-Seite – Muster: die Engine meldet (`toUi.<fenster>.*`: öffnen, „hat sich
+  geändert“ mit Schlüssel, Liste des Vorhandenen), die Oberfläche entscheidet, ob ihr offenes Fenster betroffen ist; das
+  Fenster holt seinen Zustand per Schlüssel und schickt Änderungen als Befehle (Rückgängig in der Engine).
+  IES-Editor: `iesHooks` in viewer.js (per Licht-Schlüssel), `toUi.ies.open/reload/lights`; die Oberfläche holt
+  `ies.state` (Name, Lichtverteilung, Form, Vorlagen), rechnet beim Ziehen die Verteilung selbst aus der Form
+  (`curveValues`/`planesValues`, flüssig) und schickt die Form als Vorschau (`ies.preview`), Loslassen = `ies.commit`;
+  Export als Download auf der Oberfläche. Geprüft (remote-test headless): IES-Licht über das Panel der Oberfläche
+  angelegt, Editor dort geöffnet, Symmetrie, Vorlage, Strg+Z wirken in der Engine, der Editor liest neu.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
@@ -193,7 +201,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor – öffnen sich auf der Engine-Seite), Abspielleiste, Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+- Offen: Fenster (Asset-Fenster, HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Abspielleiste, Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
   Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den

@@ -234,6 +234,13 @@ export async function createPlayer(options = {}) {
         notice: o => showPageNotice(o),
         /** the right-click menu at a position (panels with items { label, shortcut, active, disabled, onClick }) */
         quadMenu: (x, y, panels) => quadMenu?.open(x, y, panels),
+        /** the IES editor (by the light's key): open it; a light's distribution changed (undo …) – read it again if it is
+         *  the one open; the lights now (an editor whose light is gone closes) */
+        ies: {
+            open: async key => (await iesEditor.get()).open(key),
+            reload: key => { if (iesEditor.now?.isOpen && iesEditor.now.lightKey === key) iesEditor.now.load(key); },
+            lights: keys => { if (iesEditor.now?.isOpen && !keys.includes(iesEditor.now.lightKey)) iesEditor.now.close(); },
+        },
         /** a file the engine made (GLB export …): the browser saves it */
         download: file => {
             const a = document.createElement('a');
@@ -2440,7 +2447,7 @@ export async function createPlayer(options = {}) {
         // order as in the list (the path tracer's light order: light passes, shadow catcher)
         lightsGroup.children.sort((a, b) => (list.indexOf(a) + 1 || 1e9) - (list.indexOf(b) + 1 || 1e9));
         if (selection?.kind === 'light' && !list.includes(selection.object)) sceneGraph.select(null);
-        if (iesEditor.now?.isOpen && !list.some(l => l.userData.key === iesEditor.now.lightKey)) iesEditor.now.close();   // its light was deleted
+        toUi.ies.lights(list.map(l => l.userData.key));   // an IES editor whose light was deleted closes
         lightsChanged();
     }
     const lightNameOf = kind => {
@@ -2506,7 +2513,7 @@ export async function createPlayer(options = {}) {
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
                 if (selection?.kind === 'light' && selection.object === light) showProperties();
-                if (iesEditor.now?.isOpen && iesEditor.now.lightKey === light.userData.key) iesEditor.now.load(light.userData.key);
+                toUi.ies.reload(light.userData.key);
             };
             try { await apply(ies); } catch (err) {
                 showError(err, { title: t('status.iesFailed', { name: ies.name ?? '' }) });
@@ -2522,7 +2529,7 @@ export async function createPlayer(options = {}) {
         },
         // IES editor (ies-editor.js): light distribution of this light – edited live, one undo step per change
         async editIes(light) {
-            (await iesEditor.get()).open(lightEntry(light).key);
+            toUi.ies.open(lightEntry(light).key);
         },
         // file picker for an .ies file
         pickIes(light = null) {
@@ -2578,7 +2585,8 @@ export async function createPlayer(options = {}) {
     }
 
     // IES editor window (loaded on first use)
-    const iesEditor = lazy(async () => new (await import('./ies-editor.js')).IesEditor(dom.getElementById('ies-editor'), {
+    // what the IES editor works with (by the light's key – also for the editor of a remote UI)
+    const iesHooks = {
         // the light by its Scene Graph key (lightByKey)
         name: key => lightByKey(key)?.name ?? '',
         profile: key => profileValues(lightByKey(key)),
@@ -2610,7 +2618,7 @@ export async function createPlayer(options = {}) {
                 setIesShape(light, shape);
                 fitLocalShadow(light, lightSize);
                 lightsChanged();
-                if (iesEditor.now?.isOpen && iesEditor.now.lightKey === light.userData.key) iesEditor.now.load(light.userData.key);
+                toUi.ies.reload(light.userData.key);
                 if (selection?.kind === 'light' && selection.object === light) showProperties();
             };
             apply(after);
@@ -2619,13 +2627,10 @@ export async function createPlayer(options = {}) {
         onPreset: (key, id) => lightApi.setIes(lightByKey(key), { id }),
         onExport: (key, text) => {
             const light = lightByKey(key);
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-            a.download = `${light.name.replace(/[\\/:*?"<>|]+/g, '_') || 'rindr'}.ies`;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            toUi.download(new File([text], `${light.name.replace(/[\\/:*?"<>|]+/g, '_') || 'rindr'}.ies`, { type: 'text/plain' }));
         },
-    }));
+    };
+    const iesEditor = lazy(async () => new (await import('./ies-editor.js')).IesEditor(dom.getElementById('ies-editor'), iesHooks));
 
     function viewEntry(view) {
         return (view.entry ??= { key: 'view-' + view.id, kind: 'view', view, children: [], get name() { return view.name; },
@@ -7132,6 +7137,14 @@ export async function createPlayer(options = {}) {
             showProperties: () => showProperties(),
             refreshSelectionMaterials: () => toUi.selectionMaterials(selectionMaterials(), { select: false }),
             // the bar's tools of the UI: their states now; commands without a key
+            // the IES editor of the UI: its starting state by key, the editor's changes
+            ies: {
+                state: key => ({ name: iesHooks.name(key), profile: iesHooks.profile(key), shape: iesHooks.shape(key), presets: iesHooks.presets }),
+                preview: (key, shape) => iesHooks.onPreview(key, shape),
+                drag: active => iesHooks.onDrag(active),
+                commit: (key, before, after) => iesHooks.onCommit(key, before, after),
+                preset: (key, id) => iesHooks.onPreset(key, id),
+            },
             refreshTools: () => { updateHistoryTools(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
             treeMenu: key => treeContextMenu(panelEntry(key), 0, 0),
             commands: {

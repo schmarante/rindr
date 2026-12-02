@@ -212,6 +212,12 @@ export async function startEngineHost(api) {
         // settings window of the UI page
         link.handle('notice.action', (id, index) => { noticeActions.get(id)?.[index]?.onClick?.(); });
         link.handle('command', name => { api.commands[name]?.(); });
+        // the IES editor of the UI page
+        link.handle('ies.state', key => api.ies.state(key));
+        link.on('ies.preview', ({ key, shape }) => api.ies.preview(key, shape));
+        link.handle('ies.drag', active => { api.ies.drag(active); });
+        link.handle('ies.commit', (key, before, after) => { api.ies.commit(key, before, after); });
+        link.handle('ies.preset', (key, id) => api.ies.preset(key, id));
         link.handle('treeMenu', key => { api.treeMenu(key); });
         link.handle('quadMenu.action', (panel, item) => { menuActions[panel]?.[item]?.(); });
         link.handle('export.info', () => api.exportInfo());

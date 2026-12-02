@@ -152,6 +152,7 @@ export async function createRemoteUi(options) {
         tree: () => sceneView.render(),
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
         tool: (name, ...args) => tools[name]?.(...args),
+        ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
     };
@@ -416,3 +417,39 @@ function createRemoteExport(options, link) {
     };
 }
 
+// the IES editor on the UI page (ies-editor.js): its starting state from the engine by the light's key; while a point is
+// dragged the distribution is computed here from the shape (scene-lights.js), the shape goes to the engine as a preview;
+// a release is one change with its undo step there. toUi.ies of the engine: open, reload (undo …), lights (gone → close)
+function createRemoteIes(dom, link) {
+    const states = new Map();   // key → { name, profile, shape, presets, preview }
+    let editor = null;
+    const fetchState = async key => { const st = await link.call('ies.state', key); states.set(key, st); return st; };
+    const get = async () => {
+        if (editor) return editor;
+        const [{ IesEditor }, { curveValues, planesValues }] = await Promise.all([import('../ies-editor.js'), import('../scene-lights.js')]);
+        const fromShape = shape => (shape.planes ? { rows: 360, values: planesValues(shape.planes) } : { rows: 1, values: curveValues(shape.curve) });
+        editor = new IesEditor(dom.getElementById('ies-editor'), {
+            name: key => states.get(key)?.name ?? '',
+            profile: key => { const st = states.get(key); return st.preview ? fromShape(st.preview) : st.profile; },
+            shape: key => states.get(key).shape,
+            presets: [...states.values()][0]?.presets ?? [],
+            onPreview: (key, shape) => { states.get(key).preview = shape; link.notify('ies.preview', { key, shape }); },
+            onDrag: active => link.call('ies.drag', active).catch(() => {}),
+            onCommit: (key, before, after) => link.call('ies.commit', key, before, after).catch(() => {}),
+            onPreset: async (key, id) => { await link.call('ies.preset', key, id); await fetchState(key); },
+            onExport: (key, text) => {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+                a.download = `${(states.get(key)?.name || 'rindr').replace(/[\\/:*?"<>|]+/g, '_')}.ies`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            },
+        });
+        return editor;
+    };
+    return {
+        open: async key => { await fetchState(key); (await get()).open(key); },
+        reload: async key => { if (editor?.isOpen && editor.lightKey === key) { await fetchState(key); editor.load(key); } },
+        lights: keys => { if (editor?.isOpen && !keys.includes(editor.lightKey)) editor.close(); },
+    };
+}
