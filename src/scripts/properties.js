@@ -136,6 +136,8 @@ export class PropertiesPanel {
 
     // the panel builds itself again after an own change: the entry's data read anew (a camera's unsaved state …)
     _rebuild() {
+        // on the UI page of a remote engine: the engine shows the selection again (its message brings the values)
+        if (this.ctx.reshow) { this.ctx.reshow(); return; }
         this.show(this.entry && (this.ctx.item?.(this.entry.key) ?? this.entry));
     }
 

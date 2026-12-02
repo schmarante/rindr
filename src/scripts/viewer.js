@@ -7101,6 +7101,8 @@ export async function createPlayer(options = {}) {
         import('./remote/engine-host.js').then(m => m.startEngineHost({
             toUi,
             sceneView: sceneGraph.view,
+            panel: properties,
+            showProperties: () => showProperties(),
             refreshTree: () => refreshSceneGraph(),
             keys: (name, arg) => keyCommands[name](arg),
             cube: cubeCommands,

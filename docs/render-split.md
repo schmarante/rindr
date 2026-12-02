@@ -135,7 +135,18 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   `tests/render-server`).
 - Prüfweg: `tests/render-split/remote-test.cjs` (Engine + Oberfläche in zwei Fenstern: Video kommt an, Scene Graph
   gespiegelt, Zeilen-Klick wählt in der Engine, Ziehen dreht, Rad zoomt, Tasten 2/3, Klick ins Modell wählt).
-- Offen: Eigenschaften-Panel (Rückgängig der Panel-Werte in die Engine), Material-Panel (Material-Daten spiegeln),
+- Eigenschaften-Panel auf der Oberflächen-Seite: dasselbe `properties.js`. Rückgängig nimmt die Engine auf
+  (`panel-params.js` `set(…, { undo })`, Sonderfälle als Engine-Befehle). Die Engine-Seite hat ein echtes Panel; ein
+  Aufzeichner um dessen ctx (`engine-host.js` `panelRecorder`) merkt sich jedes Lesen (Pfad + Argumente → Wert –
+  welche Aufrufe lesen: `PANEL_READS`) und schickt es mit den Panel-Meldungen von `toUi` (`panel` vollständig, die
+  übrigen als Änderungen). Das Panel der Oberfläche bekommt einen ctx aus der Form des Engine-ctx (`panelShape`):
+  Lesen aus diesen Werten, jeder andere Aufruf ein Befehl `panel.write` (die Antwort bringt alle gelesenen Werte neu
+  ausgewertet), Neuaufbau = `panel.reshow` (die Engine zeigt die Auswahl neu – ihre Meldung baut das Panel der
+  Oberfläche), Gizmo-Änderungen als `panelRefresh`, Umgebungs-Vorschau als Pixel (`panel.preview`). Geprüft: beide
+  Panels gleich (Umgebung, Licht, Modell, Kamera, Schnittebene, Lichter-Ordner), Regler und Rückgängig wirken in der
+  Engine. Grenzen: Fenster, die ein Panel-Knopf öffnet (HDRI-/IES-Editor, Dateiwahl für .ies), erscheinen auf der
+  Engine-Seite; „Pose speichern“ gibt die neue Pose nicht sofort zum Umbenennen frei.
+- Offen: Material-Panel (Material-Daten spiegeln),
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
   Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).
 

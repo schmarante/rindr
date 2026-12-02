@@ -13,11 +13,12 @@ import { installKeys } from '../ui/keys.js';
 import { createDropArea } from '../ui/drop.js';
 import { eventTarget } from '../shadow-dom.js';
 import { t } from '../i18n.js';
+import { PANEL_READS } from './engine-host.js';
 
 /** @param {object} options  rindr-player.js: { dom, host, preloader, … } */
 export async function createRemoteUi(options) {
     const { dom } = options;
-    const [{ ViewModeBar }, { ViewCube }] = await Promise.all([import('../view-mode.js'), import('../view-cube.js')]);
+    const [{ ViewModeBar }, { ViewCube }, { PropertiesPanel }] = await Promise.all([import('../view-mode.js'), import('../view-cube.js'), import('../properties.js')]);
     const preloader = options.preloader ?? dom.getElementById('preloader');
     preloader?.remove();
 
@@ -42,8 +43,20 @@ export async function createRemoteUi(options) {
         ...Object.fromEntries(['visible', 'select', 'toggleSelect', 'activate', 'warn', 'skeleton', 'hover']
             .map(name => [name, (...args) => call('tree', name, ...args)])),
     });
+    // the properties panel: its ctx from the engine's form – reads from what the engine's panel read (sent with each panel
+    // message, after each command anew), every other call a command to the engine
+    const panelShape = await link.call('panelShape');
+    const panelCtx = panelShape && remotePanelCtx(panelShape, link);
+    const properties = panelCtx && new PropertiesPanel(dom.getElementById('properties'), panelCtx);
+    if (panelCtx) panelCtx.onPreview = () => properties.refreshEnvironmentPreview();
+    const showPanel = fn => { try { fn(); } catch (err) { console.warn('[Remote] panel:', err.message, panelCtx.misses()); } };
     // what the engine reports (viewer.js toUi) – the parts this page has
     const toUi = {
+        panel: item => showPanel(() => properties?.show(item)),
+        cameraValues: () => showPanel(() => properties?.refreshCamera()),
+        focusValues: () => showPanel(() => properties?.refreshFocus()),
+        viewState: state => showPanel(() => properties?.refreshViewState(state)),
+        environmentPreview: () => showPanel(() => properties?.refreshEnvironmentPreview()),
         status: (state, part) => statusLine.render(state, part),
         hq: {
             pathTracing: data => hqStatus.showPathTracing(data),
@@ -55,11 +68,13 @@ export async function createRemoteUi(options) {
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
         view: matrix => viewCube.update(matrix),
     };
-    link.on('toUi', ({ path, args }) => {
+    link.on('toUi', ({ path, args, reads, full }) => {
+        if (reads) panelCtx?.merge(reads, full);
         const fn = path.reduce((o, k) => o?.[k], toUi);
         if (typeof fn === 'function') fn(...args);
     });
     link.on('tree', ({ m, a }) => sceneView[m](...a));
+    link.on('panelRefresh', ({ reads }) => { panelCtx?.merge(reads); panelCtx?.transformChanged(); });
 
     // --- the 3D area: the engine's picture, input back to it ---
     const viewport = dom.getElementById('viewport');
@@ -145,3 +160,61 @@ async function transportFor(options) {
         }
     }
 }
+
+/**
+ * The properties panel's ctx on the UI page, built from the engine's form (engine-host.js shape): reads come from the
+ * values the engine's panel read (merge), commands go to the engine (their answer brings the values anew); rebuilding the
+ * panel asks the engine to show the selection again (reshow). The environment preview is fetched as pixels.
+ */
+function remotePanelCtx(shape, link) {
+    const cache = new Map();   // JSON [path, args] → value
+    const missed = new Set();
+    const transformListeners = [];
+    let preview = null, previewWanted = null;   // { key, image } of the environment preview
+    const read = (path, args) => {
+        const key = JSON.stringify([path, args]);
+        if (!cache.has(key)) { missed.add(key); return undefined; }
+        return structuredClone(cache.get(key));
+    };
+    const write = (path, args) => link.call('panel.write', path, args).then(r => { ctx.merge(r.reads); return r.value; })
+        .catch(err => console.warn(`[Remote] ${path}:`, err.message));
+    const build = (form, path) => {
+        const o = {};
+        for (const [name, v] of Object.entries(form)) {
+            const at = path ? `${path}.${name}` : name;
+            if (v === 'f') {
+                if (at === 'params.transform.onChange') o[name] = fn => transformListeners.push(fn);
+                else if (at === 'params.environment.preview') o[name] = (w, h) => previewImage(w, h);
+                else if (PANEL_READS.has(name)) o[name] = (...args) => read(at, args);
+                else o[name] = (...args) => write(at, args);
+            } else if (v && typeof v === 'object' && !('value' in v)) o[name] = build(v, at);
+            else Object.defineProperty(o, name, { get: () => (cache.has(JSON.stringify([at, null])) ? read(at, null) : v.value), enumerable: true });
+        }
+        return o;
+    };
+    // the preview at the canvas size asked for: the last one while a new one comes, then drawn again
+    function previewImage(width, height) {
+        const key = `${width}x${height}`;
+        if (previewWanted !== key) {
+            previewWanted = key;
+            link.call('panel.preview', width, height).then(p => {
+                previewWanted = null;
+                preview = p && { key, image: new ImageData(new Uint8ClampedArray(p.data.buffer, p.data.byteOffset, p.data.byteLength), p.width, p.height) };
+                ctx.onPreview?.();
+            }).catch(() => { previewWanted = null; });
+        }
+        return preview?.key === key ? preview.image : null;
+    }
+    const ctx = build(shape, '');
+    Object.assign(ctx, {
+        merge(entries, full = false) {
+            if (full) cache.clear();
+            for (const [key, value] of entries) cache.set(key, value);
+        },
+        reshow: () => link.call('panel.reshow').catch(() => {}),
+        transformChanged: () => transformListeners.forEach(fn => fn()),
+        misses: () => [...missed].slice(0, 12),
+    });
+    return ctx;
+}
+

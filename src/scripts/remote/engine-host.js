@@ -7,22 +7,96 @@
 import { broadcastTransport, createLink } from './link.js';
 import { startVideoSender } from './video.js';
 
+// properties panel (properties.js): which calls into its ctx only read (their results are recorded and sent with the panel
+// messages – the UI page's panel builds from them); every other function is a command the UI sends back
+export const PANEL_READS = new Set(['get', 'list', 'available', 'shown', 'posed', 'poses', 'joint', 'inherited', 'info', 'only',
+    'isLocked', 'isHidden', 'isOpen', 'partSize', 'splats', 'item', 'sceneSize', 'focusRange', 'currentLook', 'bim']);
+// toUi messages of the panel: they carry the reads made while the panel here handled them
+const PANEL_MESSAGES = new Set(['panel', 'cameraValues', 'focusValues', 'viewState', 'environmentPreview']);
+const plain = value => { try { return value === undefined ? null : JSON.parse(JSON.stringify(value)); } catch { return null; } };
+const readKey = (path, args) => JSON.stringify([path, args]);
+
+// the panel's ctx with its reads recorded: { ctx (use instead of the panel's own), reads (key → entry), flush() → changed
+// entries since the last flush, refresh() – evaluate all recorded reads anew (after a command), shape (functions/values) }
+function panelRecorder(real) {
+    const reads = new Map();   // key → { path, args, value, call }
+    let changed = new Set();
+    const record = (path, args, value, call) => {
+        const key = readKey(path, args);
+        const v = plain(value);
+        const old = reads.get(key);
+        if (!old || JSON.stringify(old.value) !== JSON.stringify(v)) changed.add(key);
+        reads.set(key, { path, args: plain(args), value: v, call });
+    };
+    const wrap = (target, path) => new Proxy(target, {
+        get(obj, prop) {
+            const value = Reflect.get(obj, prop);
+            if (typeof prop !== 'string') return value;
+            const at = path ? `${path}.${prop}` : prop;
+            if (typeof value === 'function') {
+                if (!PANEL_READS.has(prop)) return value.bind(obj);
+                return (...args) => {
+                    const result = value.apply(obj, args);
+                    record(at, args, result, () => value.apply(obj, args));
+                    return result;
+                };
+            }
+            if (value && typeof value === 'object' && !Array.isArray(value)) return wrap(value, at);
+            record(at, null, value, () => Reflect.get(obj, prop));
+            return value;
+        },
+    });
+    // the ctx's form for the UI page: functions ('f') and objects, plain values as such
+    const shapeOf = (obj, depth) => Object.fromEntries(Object.keys(obj).map(k => {
+        const v = obj[k];
+        if (typeof v === 'function') return [k, 'f'];
+        if (v && typeof v === 'object' && !Array.isArray(v) && depth < 3) return [k, shapeOf(v, depth + 1)];
+        return [k, { value: plain(v) }];
+    }));
+    return {
+        real,
+        ctx: wrap(real, ''),
+        shape: () => shapeOf(real, 0),
+        clear() { reads.clear(); changed.clear(); },
+        flush() {
+            const out = [...changed].filter(k => reads.has(k)).map(k => [k, reads.get(k).value]);
+            changed = new Set();
+            return out;
+        },
+        refresh() {
+            for (const [key, entry] of reads) {
+                try { record(entry.path, entry.args, entry.call(), entry.call); } catch { reads.delete(key); }
+            }
+        },
+    };
+}
+
 /**
- * @param {object} api  viewer.js: { toUi, sceneView, refreshTree(), keys(name, arg), cube, setViewMode(mode), mode(),
+ * @param {object} api  viewer.js: { toUi, sceneView, panel (properties.js PropertiesPanel | null), showProperties(), refreshTree(),
+ *                      keys(name, arg), cube, setViewMode(mode), mode(),
  *                      openFiles(files, how), cancel(), status(), refreshHq(), canvas, element, layer (windows), setViewSize({ width,
  *                      height, dpr }) }
  */
 export async function startEngineHost(api) {
     let link = null, video = null, lastPrepare = null;
     const forward = (type, data) => { if (link) link.notify(type, data); };
+    // the properties panel here records what it reads (the UI page's panel builds from that)
+    const recorder = api.panel && panelRecorder(api.panel.ctx);
+    if (recorder) {
+        api.panel.ctx = recorder.ctx;
+        // gizmo moved (values of the selection): the panel here refreshed its fields – the UI's too
+        recorder.real.params.transform.onChange(() => forward('panelRefresh', { reads: recorder.flush() }));
+    }
 
     // everything the engine tells its UI (toUi, also nested groups like hq.*) – here and to the remote UI
     const wrap = (target, path) => {
         for (const [name, value] of Object.entries(target)) {
             if (typeof value === 'function') {
+                const panelMessage = !path.length && PANEL_MESSAGES.has(name);
                 target[name] = (...args) => {
+                    if (name === 'panel') recorder?.clear();   // a new panel: only what it reads now
                     const result = value(...args);
-                    forward('toUi', { path: [...path, name], args });
+                    forward('toUi', { path: [...path, name], args, ...(panelMessage && recorder ? { reads: recorder.flush(), full: name === 'panel' } : {}) });
                     return result;
                 };
             } else if (value && typeof value === 'object') wrap(value, [...path, name]);
@@ -82,6 +156,7 @@ export async function startEngineHost(api) {
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             api.refreshHq();
+            setTimeout(() => api.showProperties());   // the panel with its values (after this answer)
             return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
         });
         link.handle('viewSize', size => { api.setViewSize(size); video?.keyFrame(); });
@@ -96,6 +171,21 @@ export async function startEngineHost(api) {
         link.handle('cancel', () => { api.cancel(); });
         link.handle('files', (files, how) => { api.openFiles(files, how); });
         link.on('input', events => events.forEach(replay));
+        // the properties panel of the UI page: its ctx's form; a command of it (then all values it read anew); build it
+        // anew (the panel here shows the selection again – its message carries the reads); the environment preview
+        link.handle('panelShape', () => recorder?.shape() ?? null);
+        link.handle('panel.write', async (path, args) => {
+            const names = path.split('.');
+            const owner = names.slice(0, -1).reduce((o, k) => o[k], recorder.real);
+            const value = await owner[names.at(-1)](...args);
+            recorder.refresh();
+            return { value: plain(value), reads: recorder.flush() };
+        });
+        link.handle('panel.reshow', () => { api.showProperties(); });
+        link.handle('panel.preview', (width, height) => {
+            const image = recorder.real.params.environment.preview(width, height);
+            return image && { width: image.width, height: image.height, data: new Uint8Array(image.data.buffer) };
+        });
     }
 
     const params = new URLSearchParams(location.search);
