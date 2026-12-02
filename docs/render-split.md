@@ -110,6 +110,35 @@ verbindet sich (Kopplung wie beim verteilten Rendern); Befehle/Zustand über den
 (WebCodecs H.264 über Datenkanal, Größe folgt dem 3D-Bereich der Oberfläche, Eingaben zurück – Erfahrungen aus
 `tests/render-server/remote`); Dateien hochladen, Exporte zurück.
 
+Stand Stufe 4: Entferntes 3D-Fenster läuft (Engine-Seite `?engine=<sitzung>`, Oberflächen-Seite `?remote=<sitzung>` –
+zwei Tabs dieses Browsers über BroadcastChannel; ohne Sitzung: Kopplung zweier Rechner per Link + Antwort-Code wie beim
+verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
+- `remote/link.js`: Aufrufe mit Antwort (`call`/`handle`) und Meldungen (`notify`/`on`) über einen Transport
+  (BroadcastChannel oder `distributed/rtc.js` `channelTransport` – Binärteile wie Video-Chunks und Dateien inklusive).
+- `remote/engine-host.js` (Engine): leitet alles aus `toUi` weiter (auch `hq.*`; die View-Matrix nur geändert) und die
+  Aufrufe der Scene-Graph-Ansicht (`render`, `prepare`, `expand`, `scrollTo`, `clearHover` – die letzte Vorbereitung
+  gemerkt für eine später verbundene Oberfläche); beantwortet Befehle per Name: `tree` (die Befehle der Ansicht:
+  `rows` mit dem aufgeklappten Satz der Oberfläche, `visible`, `select` …), `key` (Tastenbefehle), `cube`, `mode`,
+  `cancel`, `files` (wie abgelegt), `viewSize` (Spieler-Element auf die CSS-Größe des 3D-Bereichs der Oberfläche,
+  Pixelverhältnis `pixelRatioOverride` in viewer.js); Eingaben (`input`: Zeiger, Rad, Doppelklick, Kontextmenü, Tasten
+  als Bruchteile des 3D-Bereichs) als synthetische Ereignisse auf der Leinwand – `setPointerCapture` dort abgefangen
+  (kein echter Zeiger). `hello` liefert Statuszeile, Darstellungsart, Scene-Graph-Vorbereitung + aufgeklappte Einträge.
+- `remote/video.js`: Leinwand → `captureStream` → WebCodecs H.264 (Hardware wenn möglich, sonst Software; Schlüsselbild
+  bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern) → Oberfläche: Software-Decoder → 2D-Leinwand.
+  Die Oberfläche begrenzt das Pixelverhältnis auf ≤ 1920 × 1080 (hochkant 1080 × 1920 – Grenze des Hardware-Encoders).
+- `remote/ui-client.js` (Oberfläche; `rindr-player.js` mit `remoteUi` statt `createPlayer`): Statuszeile, HQ-Status,
+  Darstellungsarten, View-Cube, Scene Graph (Zeilen asynchron – `SceneGraphView.render` nimmt auch ein Promise), Tasten,
+  Datei-Drop, 3D-Bereich (Video + Eingaben, Zeigerbewegungen je Bild zusammengefasst).
+- Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
+  `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
+  Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
+  `tests/render-server`).
+- Prüfweg: `tests/render-split/remote-test.cjs` (Engine + Oberfläche in zwei Fenstern: Video kommt an, Scene Graph
+  gespiegelt, Zeilen-Klick wählt in der Engine, Ziehen dreht, Rad zoomt, Tasten 2/3, Klick ins Modell wählt).
+- Offen: Eigenschaften-Panel (Rückgängig der Panel-Werte in die Engine), Material-Panel (Material-Daten spiegeln),
+  Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
+  Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).
+
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
 Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).
 

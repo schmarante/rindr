@@ -3695,5 +3695,18 @@
             "texture": "Textures left out (compressed or floating point)",
             "animation": "Animation left out (the current pose is saved)"
         }
+    },
+    "remote": {
+        "disconnected": "Connection to the engine lost",
+        "pairTitleUi": "Connect to the render computer",
+        "pairLinkHint": "Open this link on the render computer:",
+        "copy": "Copy",
+        "copied": "Copied",
+        "answerLabel": "Answer code of the render computer",
+        "connect": "Connect",
+        "pairTitleEngine": "Render computer",
+        "answerHint": "Enter this code in the interface:",
+        "waiting": "Waiting for the connection …",
+        "failed": "Connection failed: {message}"
     }
 }

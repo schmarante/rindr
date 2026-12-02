@@ -3695,5 +3695,18 @@
             "texture": "Texturen ausgelassen (komprimiert oder Gleitkomma)",
             "animation": "Animation fehlt (gespeichert ist die aktuelle Pose)"
         }
+    },
+    "remote": {
+        "disconnected": "Verbindung zur Engine getrennt",
+        "pairTitleUi": "Mit dem Render-Rechner verbinden",
+        "pairLinkHint": "Diesen Link auf dem Render-Rechner öffnen:",
+        "copy": "Kopieren",
+        "copied": "Kopiert",
+        "answerLabel": "Antwort-Code des Render-Rechners",
+        "connect": "Verbinden",
+        "pairTitleEngine": "Render-Rechner",
+        "answerHint": "Diesen Code in die Oberfläche eintragen:",
+        "waiting": "Warte auf die Verbindung …",
+        "failed": "Verbindung fehlgeschlagen: {message}"
     }
 }

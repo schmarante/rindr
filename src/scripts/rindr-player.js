@@ -110,6 +110,12 @@ export class RindrPlayer extends HTMLElement {
         // an embedded player takes keys while it has the focus (click into the view, or Tab)
         if (!options.appMode && !this.hasAttribute('tabindex')) this.tabIndex = 0;
         const create = async () => {
+            // the UI of a remote 3D window (?remote – the engine renders on another page, remote/ui-client.js)
+            if (options.remoteUi) {
+                this._startAttributes = Object.fromEntries(LIVE_ATTRIBUTES.map(name => [name, this.getAttribute(name)]));   // (none applied)
+                const { createRemoteUi } = await import('./remote/ui-client.js');
+                return createRemoteUi({ ...options, element: this, dom: root, host: layer });
+            }
             // (a page full of players waiting for a click or for being scrolled to loads only this small element)
             const { createPlayer } = await loadViewer();
             // the attributes as they are when the player starts (the page may change them while it waits for activation)

@@ -43,6 +43,8 @@ export class SceneGraph {
     set deleted(keys) { this._tree.deleted = keys; }
     // what the view has expanded
     get expanded() { return this._view.expanded; }
+    /** the view (a remote UI mirrors its calls and answers its commands – remote/engine-host.js) */
+    get view() { return this._view; }
 
     setContent(...args) { return this._tree.setContent(...args); }
     isVisible(entry) { return this._tree.isVisible(entry); }

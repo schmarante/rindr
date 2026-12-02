@@ -416,7 +416,9 @@ export async function createPlayer(options = {}) {
     // the canvas' pixels per CSS pixel: the screen's, unless the view is larger than the GPU's biggest texture (a very tall
     // embedded player – its box is the page's business) – then less, instead of a validation error and no picture
     const maxTextureSize = () => renderer.backend?.device?.limits?.maxTextureDimension2D || 8192;
-    const bufferRatio = () => { const { width, height } = viewSize(); return Math.min(window.devicePixelRatio || 1, maxTextureSize() / Math.max(width, height)); };
+    // pixel ratio: the screen's – or, as the engine of a remote 3D window, the one the UI asks for (remote/engine-host.js)
+    let pixelRatioOverride = null;
+    const bufferRatio = () => { const { width, height } = viewSize(); return Math.min(pixelRatioOverride ?? (window.devicePixelRatio || 1), maxTextureSize() / Math.max(width, height)); };
     renderer.setSize(viewSize().width, viewSize().height);
     renderer.setPixelRatio(bufferRatio());
     // ambient occlusion of the raster view: its hook into the materials' lighting goes in before any shader is built
@@ -3824,12 +3826,14 @@ export async function createPlayer(options = {}) {
         controls.update();   // 'change' → path tracing reduced like orbiting with the mouse
     }
     // view cube (feature 'view-cube'); the view keys T/F/B/D/L/R work without it
-    const viewCube = uiModules.viewCubeModule && new uiModules.viewCubeModule.ViewCube(dom.getElementById('view-cube'), {
+    // what the view cube asks for (also from a remote UI)
+    const cubeCommands = {
         onSelect: dir => flyToDirection(new THREE.Vector3(...dir)),
         onOrbitStart: () => { cancelFlight(); controls.dispatchEvent({ type: 'start' }); },
-        onOrbit: orbitCamera,
+        onOrbit: (dx, dy) => orbitCamera(dx, dy),
         onOrbitEnd: () => controls.dispatchEvent({ type: 'end' }),
-    });
+    };
+    const viewCube = uiModules.viewCubeModule && new uiModules.viewCubeModule.ViewCube(dom.getElementById('view-cube'), cubeCommands);
 
     // Gaussian splats: one cloud without parts – double click flies towards the point hit instead (it becomes the
     // orbit centre, the camera keeps its direction and covers 60 % of the way; again = closer)
@@ -4486,8 +4490,8 @@ export async function createPlayer(options = {}) {
     const viewModeBar = uiModules.toolbarModule && new uiModules.toolbarModule.ViewModeBar(dom.getElementById('view-mode'), mode => setViewMode(mode));
     // engine → UI (continued, see toUi above)
     Object.assign(toUi, {
-        /** the view mode shown (toolbar; HQ greyed out without WebGPU) */
-        mode: m => viewModeBar?.set(m, { unavailable: pathTracing.supported ? [] : ['hq'] }),
+        /** the view mode shown (toolbar; options.unavailable: HQ greyed out without WebGPU) */
+        mode: (m, modeOptions) => viewModeBar?.set(m, modeOptions),
         /** settings changed from elsewhere (scene loaded, HQ on/off, import): the settings window reads them again */
         settings: () => setup?.refresh(),
         /** the camera of a frame: its view matrix (world → view, 16 numbers column-major) – the view cube turns with it */
@@ -5230,7 +5234,7 @@ export async function createPlayer(options = {}) {
         pathTracing.setEnabled(mode === 'hq');
         if (mode === 'hq') checkPathTracingScene();
         updatePathTracingScene();
-        toUi.mode(mode);
+        toUi.mode(mode, { unavailable: pathTracing.supported ? [] : ['hq'] });
         toUi.settings();   // "Active" checkbox in the path tracing folder
         loadRender.force = true;
         // first Basic/Default with these batches: compiles their shader variants → "taking over scene" first
@@ -5373,7 +5377,7 @@ export async function createPlayer(options = {}) {
             if (toneMappingBeforeSplats !== null && tone.toneMapping === splatToneSet) tone.toneMapping = toneMappingBeforeSplats;
             toneMappingBeforeSplats = splatToneSet = null;
             applySplatUi();
-            toUi.mode(viewMode);   // HQ possible again
+            toUi.mode(viewMode, { unavailable: pathTracing.supported ? [] : ['hq'] });   // HQ possible again
         }
         if (!rootGroup) return;
         invalidatePathTracing();
@@ -7077,6 +7081,34 @@ export async function createPlayer(options = {}) {
     })();
     // Start: empty scene or ?model=<file from public/models>
     initDistributed();
+    // ?engine=<session>: this page is the engine of a remote 3D window – a UI page (?remote=<session>) shows the panels and
+    // the picture as video (remote/engine-host.js, docs/render-split.md stage 4); the app only
+    if (APP_MODE && new URLSearchParams(location.search).has('engine')) {
+        import('./remote/engine-host.js').then(m => m.startEngineHost({
+            toUi,
+            sceneView: sceneGraph.view,
+            refreshTree: () => refreshSceneGraph(),
+            keys: (name, arg) => keyCommands[name](arg),
+            cube: cubeCommands,
+            setViewMode: mode => setViewMode(mode),
+            mode: () => ({ mode: viewMode, options: { unavailable: pathTracing.supported ? [] : ['hq'] } }),
+            openFiles: (files, how) => openFiles(files, how),
+            cancel: () => statusCancel(),
+            status: () => status.state,
+            refreshHq: () => updatePathTracingStatus(),
+            canvas: canvasEl,
+            element: playerEl,
+            layer: host,
+            // the 3D area of the UI: this page's player gets its size (CSS pixels) and the UI's pixel ratio
+            setViewSize: ({ width, height, dpr }) => {
+                playerEl.style.width = `${width}px`;
+                playerEl.style.height = `${height}px`;
+                playerEl.style.right = playerEl.style.bottom = 'auto';
+                pixelRatioOverride = dpr;
+                window.dispatchEvent(new Event('resize'));
+            },
+        })).catch(err => console.error('[Remote] engine:', err));
+    }
     setupGUI();
     setViewMode(viewMode);   // start mode (config: PATHTRACING.enabled -> HQ, otherwise Default)
     qualityController?.enable(false);

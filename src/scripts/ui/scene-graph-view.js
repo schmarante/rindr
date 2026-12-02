@@ -1,7 +1,7 @@
 // Scene Graph view (UI): draws the rows the scene tree reports (engine/scene-tree.js rows – plain data) and turns clicks
 // into commands by key. Keeps what is only the view's: which entries are expanded, the row under the mouse, double
 // clicks. Children are only rendered when expanded (large models: tens of thousands of nodes).
-//   new SceneGraphView(root, { rows(expanded), visible(key, on), select(key), toggleSelect(key), activate(key), warn(key),
+//   new SceneGraphView(root, { rows(expanded) (rows or a Promise of them), visible(key, on), select(key), toggleSelect(key), activate(key), warn(key),
 //                              skeleton(key), hover(key|null) })
 //   root: container with [data-tree-list], [data-tree-count]
 import { t } from '../i18n.js';
@@ -71,10 +71,17 @@ export class SceneGraphView {
         this.commands.hover(key);
     }
 
+    /** draw the rows anew – rows(expanded) gives them at once (engine here) or as a Promise (a remote engine) */
     render() {
+        const rows = this.commands.rows(this.expanded);
+        if (typeof rows?.then === 'function') rows.then(r => this._draw(r)).catch(err => console.warn('[Scene Graph] rows:', err.message));
+        else this._draw(rows);
+    }
+
+    _draw(rows) {
         const frag = document.createDocumentFragment();
         this._hasChildren.clear();
-        for (const row of this.commands.rows(this.expanded)) {
+        for (const row of rows) {
             this._hasChildren.set(row.key, row.hasChildren);
             frag.appendChild(this._row(row));
         }

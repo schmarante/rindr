@@ -30,6 +30,7 @@ if (appPage) {
         model: params.get('model'),
         sampleScene: params.has('samplescene'),
         hdr: params.get('hdr'),
+        remoteUi: params.has('remote'),   // the UI of a remote 3D window (?remote[=session]; the engine: ?engine)
     };
     document.body.prepend(app);
     // not caught: a start without a renderer stays an error in the console (the status line already says so)
