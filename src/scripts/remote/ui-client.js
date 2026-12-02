@@ -118,7 +118,7 @@ export async function createRemoteUi(options) {
     // settings window (gear in the bar): the renderer's settings from the engine by name; AI and BIM settings are this
     // browser's (as in the app); the render clients are the engine's (it is the master)
     const setupState = { value: await link.call('setup.state') };
-    const settingsUi = await createSettings(dom, viewModeBar, setupState, link, !!new URLSearchParams(location.search).get('remote'));
+    const settingsUi = await createSettings(dom, viewModeBar, setupState, link);
     // the play bar of animations: its state from the engine, play/scrub/clip as commands
     const { createPlaybar, showPlaybar } = await import('../animation.js');
     const playbar = createPlaybar(dom.getElementById('playbar'), Object.fromEntries(['onPlay', 'onScrub', 'onScrubEnd', 'onClip']
@@ -450,10 +450,10 @@ function remotePanelCtx(shape, link) {
 }
 
 // the settings window of the UI page (setup-menu.js + ui/setup-gui.js like the app): values from the engine (state.value)
-async function createSettings(dom, viewModeBar, state, link, sameBrowser) {
+async function createSettings(dom, viewModeBar, state, link) {
     const [{ SetupMenu }, { buildAbout }, { kiSettings }, { floatWindow }, { buildSetupSections }] = await Promise.all([
         import('../setup-menu.js'), import('../about.js'), import('../ki-gemini.js'), import('../float-window.js'), import('../ui/setup-gui.js')]);
-    const clients = state.value.distributed ? await remoteClients(link, sameBrowser) : null;
+    const clients = state.value.distributed ? await remoteClients(link) : null;
     const root = dom.getElementById('setup-menu');
     let open = false;
     const setup = new SetupMenu(root, t('setup.title'), { onClose: () => setOpen(false) });
@@ -491,8 +491,8 @@ async function createSettings(dom, viewModeBar, state, link, sameBrowser) {
 
 // the render clients of the engine (it is the master) in the settings: distributed/settings.js on a copy of its state
 // (dist.state – anew when the engine reports a change), switches as commands; pairing a render computer in the network
-// through the engine (its connection carries the client); a render client tab only when the engine runs in this browser
-async function remoteClients(link, sameBrowser) {
+// through the engine (its connection carries the client)
+async function remoteClients(link) {
     const { buildDistributedSection } = await import('../distributed/settings.js');
     const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
     let st = await link.call('dist.state');
@@ -514,7 +514,9 @@ async function remoteClients(link, sameBrowser) {
                 master, settings,
                 save: () => call('dist.setBucket', settings.bucket),
                 cancel: () => call('dist.cancel'),
-                openClient: sameBrowser ? () => window.open(`${location.pathname}?render-client`, '_blank') : null,
+                // no render client tab: next to an engine page in the same browser a tab got no GPU work done (its
+                // pipelines never compiled – docs/render-split.md); render slaves pair as computers (RINDR-Render)
+                openClient: null,
                 pair: {
                     async create() {
                         const { id, code } = await link.call('dist.offer');

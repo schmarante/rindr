@@ -1,8 +1,13 @@
-/* global MediaStreamTrackProcessor, VideoEncoder, VideoDecoder, EncodedVideoChunk */
+/* global VideoFrame, VideoEncoder, VideoDecoder, EncodedVideoChunk */
+import { debugLog } from '../log.js';
 // The 3D window of a remote engine as video (docs/render-split.md stage 4; measured in tests/render-server/remote:
 // WebCodecs H.264 over a data channel ~80 ms input → picture, a WebRTC video track 117–175 ms – its playout buffer).
-//   engine: startVideoSender(canvas, send) – the canvas's frames (captureStream) → H.264 chunks: send({ config }) when the
-//           size changes, send({ chunk: { key, ts, data } }) per frame; keyFrame() asks for a key frame (a new viewer)
+//   engine: startVideoSender(canvas, send) – the canvas's frames → H.264 chunks: send({ config }) when the size changes,
+//           send({ chunk: { key, ts, data } }) per frame; frame() – the canvas was drawn (taken at the next animation
+//           frame: new VideoFrame(canvas)); keyFrame() asks for a key frame of what it shows now (a new viewer).
+//           Not canvas.captureStream: while it captured the engine's WebGPU canvas, no other page of the same browser got a
+//           GPU adapter any more (requestAdapter never answered – a render client tab next to the engine hung at its start
+//           or in its kernel compile)
 //   UI:     createVideoReceiver(canvas) – receive(message) decodes and draws into a 2D canvas
 // The hardware encoder takes at most 1920 × 1080 (portrait 1080 × 1920): the engine asks for a pixel ratio that fits
 // (remote/ui-client.js); otherwise the software encoder is used.
@@ -10,54 +15,77 @@
 const CODEC = 'avc1.640033';   // H.264 High, level 5.1
 const KEY_EVERY = 240;         // frames between key frames (a lost/late viewer catches up)
 
-/** engine side; returns { keyFrame(), stop() } */
+/** engine side; returns { frame(), keyFrame(), stop() } */
 export function startVideoSender(canvas, send, { maxMbit = 12 } = {}) {
-    const track = canvas.captureStream(60).getVideoTracks()[0];
-    track.contentHint = 'motion';
-    const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
-    let encoder = null, size = null, forceKey = true, frames = 0, stopped = false, retryAt = 0;
+    let encoder = null, size = null, forceKey = true, frames = 0, stopped = false, retryAt = 0, queued = false, busy = false, mode = '';
+    // the hardware encoder stops once or twice a few frames after the start (the engine compiling its path tracer at the
+    // same time) – set up again at once; it keeps failing: warned, software from then on
+    let hardwareErrors = 0;
+    const QUIET_ERRORS = 3;
+    const t0 = performance.now();
 
     async function configure(width, height) {
         const w = width & ~1, h = height & ~1;
         try { encoder?.close(); } catch { /* already closed */ }
-        encoder = new VideoEncoder({
+        const own = encoder = new VideoEncoder({
             output: chunk => {
                 const data = new Uint8Array(chunk.byteLength);
                 chunk.copyTo(data);
                 send({ chunk: { key: chunk.type === 'key', ts: chunk.timestamp, data } });
             },
-            error: err => { console.warn('[Remote] encoder:', err.message); size = null; retryAt = performance.now() + 1000; },
+            // (an encoder replaced by a new size reports its end as an error: not this one's)
+            // set up again (a key frame follows) – the first ones at once and quietly
+            error: err => {
+                if (own !== encoder) return;
+                if (mode === 'prefer-hardware') hardwareErrors++;
+                const text = `[Remote] encoder (${w} × ${h}, ${mode}, frame ${frames}): ${err.message}`;
+                if (hardwareErrors <= QUIET_ERRORS) debugLog(text); else console.warn(text);
+                size = null;
+                retryAt = hardwareErrors <= QUIET_ERRORS ? 0 : performance.now() + 1000;
+                frame();
+            },
         });
         const bitrate = Math.round(maxMbit * 1e6 * Math.min(2.5, Math.max(0.5, w * h / (1600 * 900))));
         const base = { codec: CODEC, width: w, height: h, bitrate, framerate: 60, latencyMode: 'realtime', avc: { format: 'annexb' } };
         const hardware = await VideoEncoder.isConfigSupported({ ...base, hardwareAcceleration: 'prefer-hardware' }).catch(() => null);
-        encoder.configure({ ...base, hardwareAcceleration: hardware?.supported ? 'prefer-hardware' : 'prefer-software' });
+        mode = hardware?.supported && hardwareErrors <= QUIET_ERRORS ? 'prefer-hardware' : 'prefer-software';
+        encoder.configure({ ...base, hardwareAcceleration: mode });
         size = [width, height];
         forceKey = true;
         send({ config: { codec: CODEC, codedWidth: w, codedHeight: h } });
     }
 
-    (async () => {
-        while (!stopped) {
-            const { value: frame, done } = await reader.read();
-            if (done) break;
-            try {
-                if (performance.now() < retryAt) continue;
-                if (!size || size[0] !== frame.displayWidth || size[1] !== frame.displayHeight) await configure(frame.displayWidth, frame.displayHeight);
-                // behind (slow channel or encoder): drop this frame, the next one a key frame
-                if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { forceKey = true; continue; }
-                const key = forceKey || ++frames % KEY_EVERY === 0;
-                forceKey = false;
-                encoder.encode(frame, { keyFrame: key });
-            } finally {
-                frame.close();
-            }
+    // the canvas's picture now (at an animation frame: the last frame drawn is on it) into the encoder
+    async function grab() {
+        queued = false;
+        if (stopped || busy || !canvas.width || !canvas.height || performance.now() < retryAt) return;
+        busy = true;
+        let frame = null;
+        try {
+            frame = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - t0) * 1000) });
+            if (!size || size[0] !== frame.displayWidth || size[1] !== frame.displayHeight) await configure(frame.displayWidth, frame.displayHeight);
+            // behind (slow channel or encoder): drop this frame, the next one a key frame
+            if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { forceKey = true; return; }
+            const key = forceKey || ++frames % KEY_EVERY === 0;
+            forceKey = false;
+            encoder.encode(frame, { keyFrame: key });
+        } catch (err) {
+            console.warn('[Remote] video:', err?.message || err);
+        } finally {
+            frame?.close();
+            busy = false;
         }
-    })().catch(err => console.warn('[Remote] video:', err?.message || err));
+    }
+    const frame = () => {
+        if (queued || stopped) return;
+        queued = true;
+        requestAnimationFrame(() => { grab(); });
+    };
 
     return {
-        keyFrame() { forceKey = true; },
-        stop() { stopped = true; track.stop(); try { encoder?.close(); } catch { /* closed */ } },
+        frame,
+        keyFrame() { forceKey = true; frame(); },
+        stop() { stopped = true; try { encoder?.close(); } catch { /* closed */ } },
     };
 }
 

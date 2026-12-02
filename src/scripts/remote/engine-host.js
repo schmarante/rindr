@@ -125,6 +125,7 @@ export async function startEngineHost(api) {
     const viewHere = local(ownView);
     api.toUi.view = matrix => {
         viewHere(matrix);
+        video?.frame();   // (every frame of the render loop: the picture for the video)
         sendGizmoCamera();
         const key = matrix.join();
         if (key === lastView) return;

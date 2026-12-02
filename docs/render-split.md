@@ -123,8 +123,14 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Pixelverhältnis `pixelRatioOverride` in viewer.js); Eingaben (`input`: Zeiger, Rad, Doppelklick, Kontextmenü, Tasten
   als Bruchteile des 3D-Bereichs) als synthetische Ereignisse auf der Leinwand – `setPointerCapture` dort abgefangen
   (kein echter Zeiger). `hello` liefert Statuszeile, Darstellungsart, Scene-Graph-Vorbereitung + aufgeklappte Einträge.
-- `remote/video.js`: Leinwand → `captureStream` → WebCodecs H.264 (Hardware wenn möglich, sonst Software; Schlüsselbild
+- `remote/video.js`: Leinwand → je gezeichnetem Bild `new VideoFrame(canvas)` (die Engine meldet es über `toUi.view` →
+  `frame()`, geholt beim nächsten Animations-Takt) → WebCodecs H.264 (Hardware wenn möglich, sonst Software; Schlüsselbild
   bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern) → Oberfläche: Software-Decoder → 2D-Leinwand.
+  Verworfen: `canvas.captureStream` – solange es die WebGPU-Leinwand der Engine abgriff, bekam keine andere Seite desselben
+  Browsers mehr einen GPU-Adapter (`requestAdapter` antwortete nie; nachgestellt: Engine + Oberfläche offen, dritte Seite
+  fragt – mit `captureStream` hängt es, mit `VideoFrame` nicht). Der Hardware-Encoder steigt beim Start ein-, zweimal aus
+  („Encoding error“, während die Engine ihren Pathtracer kompiliert): sofort neu eingerichtet, still (`debugLog`); erst ab
+  dem vierten Mal Warnung und Software.
   Die Oberfläche begrenzt das Pixelverhältnis auf ≤ 1920 × 1080 (hochkant 1080 × 1920 – Grenze des Hardware-Encoders).
 - `remote/ui-client.js` (Oberfläche; `rindr-player.js` mit `remoteUi` statt `createPlayer`): Statuszeile, HQ-Status,
   Darstellungsarten, View-Cube, Scene Graph (Zeilen asynchron – `SceneGraphView.render` nimmt auch ein Promise), Tasten,
@@ -209,10 +215,16 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   (`engine/material-previews.js` `source`, engine-host `fromLibrary`); die Material-Befehle laufen dafür nacheinander
   (ein Befehl direkt nach dem Übernehmen gilt diesem Material). Geprüft (`remote-library-test.cjs`): Holz 13/13
   sichtbare Kacheln mit Bild (vorher 0), Glas 13/13 (vorher 7), „Eiche geölt“ per Doppelklick mit Graph angelegt.
+- Offen (Browser): neben einer Engine-Seite im selben Browser-Prozess wird bei anderen Seiten kein asynchrones Kompilieren
+  mehr fertig (eine frische Seite: Adapter und Gerät ja, `createComputePipelineAsync` nie – auch ohne Oberfläche und Video;
+  neben einer App-Seite nicht). Ein Render-Client-Tab neben der Engine hing deshalb beim Laden der Szene (Node-Graphen
+  backen). Ursache nicht weiter eingegrenzt (Szenen-Zustand identisch, Ruhezustand gleich). Darum: kein „Client-Tab öffnen“
+  auf der Oberfläche; Render-Slaves laufen in einem eigenen Browser-Prozess (`clients/`: eigenes Profil) oder auf einem
+  anderen Rechner – geprüft mit `remote-slave-test.cjs` (`SLAVE_PORT`: Slave in einer zweiten Chrome-Instanz): Kopplung über
+  die Einstellungen der Oberfläche, 77/77 Buckets vom Slave, PNG auf der Oberfläche.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
-  `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
-  Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
-  `tests/render-server`).
+  es kommt kein Video (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
+  Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie `clients/`).
 - Zwischen zwei Rechnern läuft das Video über einen eigenen Datenkanal (`rtc.js` `createOffer({ extra: ['video'] })` /
   `answerOffer(code, { extra })` → `channels.video`): eine große Datei auf dem Hauptkanal hält die Bilder nicht auf.
 - Kopplung zweier Rechner geprüft mit `tests/render-split/remote-pair-test.cjs` (Oberfläche `?remote` zeigt den Link, die
@@ -290,15 +302,19 @@ schon. Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.m
 **Stufe 6 – Render-Rechner als Programm.** Paket wie der Test (Chrome/Edge im Hintergrund + Starter), später native
 Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
 
-Stand Stufe 6: `RINDR-Engine.exe` (Quelle `tests/render-server/engine-launcher/launcher.cpp`, nicht in git; gebaut mit
-MSVC über `build.bat`) – öffnet den Kopplungs-Link der Oberfläche (`…?engine#pair=…`, als Argument oder eingefügt) in
-Chrome oder Edge als eigenes App-Fenster mit eigenem Profil, Hochleistungs-GPU (`--force_high_performance_gpu`,
+Stand Stufe 6: Render-Rechner-Starter in `clients/` – Windows `clients/windows/RINDR-Render.exe` (Quelle
+`rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset; die Exe ist nicht in git),
+Linux `clients/linux/rindr-render.sh`; je eine `LIESMICH.txt`. Beide nehmen den Kopplungs-Link (als Argument oder
+eingefügt) und erkennen daran, was dieser Rechner wird: `…?engine#pair=…` die Engine eines entfernten 3D-Fensters,
+`…?render-client#pair=…` ein Render-Slave des verteilten Renderns (Link aus „Rechner koppeln …“ des Masters, auch auf der
+Oberfläche eines entfernten 3D-Fensters). Öffnen ihn in Chrome/Edge (Linux: erster Chromium-Browser, `RINDR_BROWSER`, WebGPU
+über Vulkan) als eigenes App-Fenster mit eigenem Profil je Art (Engine und Slave auf einem Rechner: getrennte Prozesse), Hochleistungs-GPU (`--force_high_performance_gpu`,
 `--use-webgpu-power-preference=default-high-performance`) und ohne Drosselung im Hintergrund
 (`--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling` – sonst
 steht das Video, wenn das Fenster verdeckt ist); listet die GPUs der Sitzung (Remotedesktop-Hinweis), Browser im
 Job-Objekt (Fenster schließen beendet alles). `--base <adresse>`: die Render-Seite von einer anderen Adresse (der
-Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC). Kein Node, kein eigener
-Server. Offen: native Engine mit Hardware-Raytracing (`tests/render-server`).
+Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC); `--print` zeigt nur den
+Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server. Offen: native Engine mit Hardware-Raytracing (`tests/render-server`).
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
 

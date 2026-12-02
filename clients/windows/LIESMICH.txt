@@ -1,0 +1,42 @@
+RINDR Render-Rechner
+====================
+
+RINDR-Render.exe macht diesen Rechner zum Render-Rechner – je nach Link, den man ihm gibt:
+
+  A) Entferntes 3D-Fenster: dieser Rechner rechnet das 3D-Fenster, die Oberfläche läuft auf einem anderen Gerät
+     (Laptop, Tablet …) und bekommt das Bild als Video.
+  B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
+     Master) rendert.
+
+Beide Geräte im selben lokalen Netz.
+
+A) Entferntes 3D-Fenster
+1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen (z.B. https://<RINDR-Adresse>/?remote).
+   Es erscheint "Mit dem Render-Rechner verbinden" mit einem Link.
+2. Hier RINDR-Render.exe starten und den Link einfügen (oder: RINDR-Render.exe "<Link>").
+   Ein eigenes Fenster öffnet RINDR als Render-Rechner und zeigt einen Antwort-Code.
+3. Den Antwort-Code in der Oberfläche eintragen, "Verbinden".
+
+B) Verteiltes Rendern
+1. Auf dem Master: Einstellungen > Distributed Rendering > "Rechner koppeln …" – es erscheint ein Link.
+2. Hier RINDR-Render.exe starten und den Link einfügen. Das Fenster zeigt den Render-Client und einen Antwort-Code.
+3. Den Antwort-Code beim Master eintragen, "Verbinden". Der Rechner steht dann in der Client-Liste; beim Rendern mit
+   "Verteilt rendern" (Render-Fenster) bekommt er Buckets. Die Szene samt Modelldateien kommt über die Verbindung.
+Mehrere Render-Slaves: auf jedem Rechner RINDR-Render.exe mit einem eigenen Link ("Rechner koppeln …" je Rechner).
+Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – zweimal starten.
+
+Kann dieser Rechner die Adresse der anderen Seite nicht erreichen (z.B. ein Entwicklungs-Server auf dem Laptop):
+   RINDR-Render.exe "<Link>" --base https://<andere RINDR-Adresse>/
+lädt die Seite von dort (die Verbindung läuft direkt zwischen den beiden Seiten).
+
+Das Render-Fenster darf verdeckt sein, aber nicht minimiert werden. Schließen dieses Konsolenfensters beendet alles.
+Voraussetzungen: Windows 10/11, Chrome oder Edge, eine Grafikkarte mit WebGPU.
+
+Grafikkarte / Remotedesktop
+---------------------------
+Beim Start listet das Fenster die Grafikkarten dieser Sitzung (nur die Liste: RINDR-Render.exe --gpus). Fehlt die
+dedizierte Karte in einer Remotedesktop-Sitzung: Gruppenrichtlinie "Hardwaregrafikadapter für alle
+Remotedesktopdienste-Sitzungen verwenden" aktivieren (gpedit.msc > Computerkonfiguration > Administrative Vorlagen >
+Windows-Komponenten > Remotedesktopdienste > Remotedesktop-Sitzungshost > Remotesitzungsumgebung), neu anmelden – oder
+RINDR-Render.exe direkt am Rechner starten. Zwei Grafikkarten: Einstellungen > System > Bildschirm > Grafik > Chrome bzw.
+Edge > "Hohe Leistung".

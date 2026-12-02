@@ -1,0 +1,33 @@
+RINDR Render-Rechner (Linux)
+============================
+
+rindr-render.sh macht diesen Rechner zum Render-Rechner – je nach Link, den man ihm gibt (wie RINDR-Render.exe unter
+Windows, clients/windows):
+
+  A) Entferntes 3D-Fenster: dieser Rechner rechnet das 3D-Fenster, die Oberfläche läuft auf einem anderen Gerät und
+     bekommt das Bild als Video.
+  B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
+     Master) rendert.
+
+Beide Geräte im selben lokalen Netz.
+
+A) Entferntes 3D-Fenster
+1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen. Es erscheint "Mit dem Render-Rechner verbinden" mit einem
+   Link.
+2. Hier ./rindr-render.sh starten und den Link einfügen (oder: ./rindr-render.sh "<Link>"). Ein eigenes Fenster öffnet
+   RINDR als Render-Rechner und zeigt einen Antwort-Code.
+3. Den Antwort-Code in der Oberfläche eintragen, "Verbinden".
+
+B) Verteiltes Rendern
+1. Auf dem Master: Einstellungen > Distributed Rendering > "Rechner koppeln …" – es erscheint ein Link (läuft der
+   Master als entferntes 3D-Fenster, in den Einstellungen der Oberfläche).
+2. Hier ./rindr-render.sh mit dem Link starten. Das Fenster zeigt den Render-Client und einen Antwort-Code.
+3. Den Antwort-Code beim Master eintragen, "Verbinden". Beim Rendern mit "Verteilt rendern" bekommt er Buckets.
+Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – zweimal starten (eigene Profile).
+
+Optionen: --base https://<andere RINDR-Adresse>/ lädt die Seite von dort (wenn dieser Rechner die Adresse der anderen
+Seite nicht erreicht); --gpus listet die Grafikkarten; --print zeigt nur den Browser-Befehl. Browser: der erste
+gefundene Chromium-Browser, oder RINDR_BROWSER=<Programm>.
+
+Das Fenster darf verdeckt sein, aber nicht minimiert werden. Voraussetzungen: ein Chromium-Browser mit WebGPU (unter
+Linux über Vulkan – das Skript schaltet es ein), ein aktueller Grafiktreiber mit Vulkan.
