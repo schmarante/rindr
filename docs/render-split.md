@@ -165,6 +165,11 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Render-Einstellungen per Name von der Engine (`setup.state`, `setup.option`, `setup.hq`, `setup.tessellation`, nach
   `toUi.settings` neu gelesen); KI- und BIM-Einstellungen gehören dem Browser der Oberfläche (wie in der App), das
   verteilte Rendern bleibt auf der Engine-Seite.
+- Hinweise und Dialoge: `showNotice`/`confirmDialog`/`choiceDialog` in viewer.js gehen über `toUi.notice/confirm/choice`.
+  Mit verbundener Oberfläche zeigt die Engine-Seite den Hinweis weiter selbst und schickt ihn mit (Knöpfe als Beschriftung,
+  ihre Rückrufe bleiben auf der Engine und werden per Index ausgelöst – `notice.action`; `close` schließt beide); Dialoge
+  beantwortet dann die Oberfläche (der Aufruf `dialog` der Engine an die Oberfläche liefert die Antwort). Geprüft: eine
+  kaputte Datei auf die Oberfläche gezogen → Fehlerhinweis der Engine auf beiden Seiten.
 - Offen:
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
   Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).

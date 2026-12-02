@@ -105,8 +105,24 @@ export async function startEngineHost(api) {
     // the camera's view matrix comes every frame: here as before, to the remote UI only when it changed
     const ownView = api.toUi.view;
     let lastView = '';
-    delete api.toUi.view;
+    // notices and dialogs: with a UI connected it shows them (button callbacks stay here, called by index) and answers
+    // the dialogs; the notice is shown here as well
+    const own = { notice: api.toUi.notice, confirm: api.toUi.confirm, choice: api.toUi.choice };
+    const noticeActions = new Map();   // id → actions
+    let noticeSeq = 0;
+    const dialogData = ({ anchor, ...o }) => plain({ ...o, buttons: o.buttons?.map(({ label, value, kind, cancel }) => ({ label, value, kind, cancel })) });
+    for (const name of ['view', 'notice', 'confirm', 'choice']) delete api.toUi[name];
     wrap(api.toUi, []);
+    api.toUi.notice = o => {
+        const local = own.notice(o);
+        if (!link) return local;
+        const id = o.id ?? `notice-${++noticeSeq}`;
+        noticeActions.set(id, o.actions || []);
+        forward('notice', { id, icon: o.icon, title: o.title, message: o.message, timeout: o.timeout, actions: (o.actions || []).map(a => ({ label: a.label, primary: !!a.primary })) });
+        return { close: () => { local.close(); forward('noticeClose', id); } };
+    };
+    api.toUi.confirm = o => (link ? link.call('dialog', 'confirm', dialogData(o)) : own.confirm(o));
+    api.toUi.choice = o => (link ? link.call('dialog', 'choice', dialogData(o)) : own.choice(o));
     api.toUi.view = matrix => {
         ownView(matrix);
         const key = matrix.join();
@@ -221,6 +237,7 @@ export async function startEngineHost(api) {
         link.handle('previews.setChecker', on => mats.previews.setChecker(on));
         link.handle('previews.reload', () => mats.previews.reload());
         // settings window of the UI page
+        link.handle('notice.action', (id, index) => { noticeActions.get(id)?.[index]?.onClick?.(); });
         link.handle('setup.state', () => api.setup.state());
         link.handle('setup.hq', on => { api.setup.hq(on); });
         link.handle('setup.option', (name, value) => { api.setup.option(name, value); });

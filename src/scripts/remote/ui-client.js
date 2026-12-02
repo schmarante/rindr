@@ -72,6 +72,13 @@ export async function createRemoteUi(options) {
         thumbs: mirror.previews,
     });
     link.on('materials', m => mirror?.apply(m));
+    // the engine's notices and dialogs here (buttons call back to the engine; a dialog's answer is the call's answer)
+    const [{ showNotice }, dialogs] = await Promise.all([import('../notice.js'), import('../dialog.js')]);
+    const notices = new Map();
+    link.on('notice', n => notices.set(n.id, showNotice({ ...n, anchor: options.host,
+        actions: n.actions.map((a, i) => ({ ...a, onClick: () => link.call('notice.action', n.id, i).catch(() => {}) })) })));
+    link.on('noticeClose', id => { notices.get(id)?.close(); notices.delete(id); });
+    link.handle('dialog', (kind, o) => (kind === 'confirm' ? dialogs.confirmDialog({ ...o, anchor: options.host }) : dialogs.choiceDialog({ ...o, anchor: options.host })));
     // settings window (gear in the bar): the renderer's settings from the engine by name; AI and BIM settings are this
     // browser's (as in the app); distributed rendering stays with the engine page
     const setupState = { value: await link.call('setup.state') };

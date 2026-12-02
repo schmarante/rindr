@@ -127,10 +127,11 @@ export async function createPlayer(options = {}) {
     // shadow root later), `host` takes the hidden file inputs (docs/player.md)
     const dom = options.dom ?? document;
     const host = options.host ?? document.body;
-    // notices and dialogs in this player's layer: ids and the one-dialog rule per player (notice.js, dialog.js)
-    const showNotice = o => showPageNotice({ anchor: host, ...o });
-    const confirmDialog = o => dialogs.confirmDialog({ anchor: host, ...o });
-    const choiceDialog = o => dialogs.choiceDialog({ anchor: host, ...o });
+    // notices and dialogs in this player's layer: ids and the one-dialog rule per player (notice.js, dialog.js) – through
+    // toUi (a remote UI shows them and answers the dialogs)
+    const showNotice = o => toUi.notice({ anchor: host, ...o });
+    const confirmDialog = o => toUi.confirm({ anchor: host, ...o });
+    const choiceDialog = o => toUi.choice({ anchor: host, ...o });
     const dialogOpen = () => dialogs.dialogOpen(host);
     // events for the host page (docs/player.md, stage 4): 'rindr-<type>' on the player's element (options.emit from
     // rindr-player.js); the host interface (player/host-api.js) is made before the first model loads
@@ -227,6 +228,10 @@ export async function createPlayer(options = {}) {
     const toUi = {
         /** the status line changed (part: 'message' | 'progress' | 'dark') */
         status: (state, part) => statusLine.render(state, part),
+        /** a notice card (returns { close() }); dialogs (Promise of the answer) – notice.js, dialog.js */
+        notice: o => showPageNotice(o),
+        confirm: o => dialogs.confirmDialog(o),
+        choice: o => dialogs.choiceDialog(o),
         /** the HQ / render status (ui/hq-status.js): path tracing, distributed rendering, values outdated, distributed over */
         hq: {
             pathTracing: data => hqStatus.showPathTracing(data),
