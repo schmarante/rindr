@@ -129,6 +129,13 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
 - `remote/ui-client.js` (Oberfläche; `rindr-player.js` mit `remoteUi` statt `createPlayer`): Statuszeile, HQ-Status,
   Darstellungsarten, View-Cube, Scene Graph (Zeilen asynchron – `SceneGraphView.render` nimmt auch ein Promise), Tasten,
   Datei-Drop, 3D-Bereich (Video + Eingaben, Zeigerbewegungen je Bild zusammengefasst).
+- Engine-Seite ohne Oberfläche: `?engine` startet nur mit den Funktionen, die im 3D-Bild wirken (`ENGINE_FEATURES` in
+  viewer.js: Gizmo, Explosion, Schnittebene, Kameras, Animation, Öffnen/Speichern/Export/Rendern – sie steuern Verhalten
+  wie Auswahl per Klick, Rückgängig, Drop-Hinweis), ohne Leiste; Panels, Einstellungen, View-Cube werden nicht geladen.
+  Der Engine-Host (`headless`) blendet die Status- und Panel-Bereiche der Vorlage aus und zeigt nichts von `toUi` selbst
+  an (Hinweise, Menüs, Status gehen nur an die Oberfläche); Dialoge ohne verbundene Oberfläche bleiben auf der
+  Engine-Seite. `&panels` behält die Panels (Tests vergleichen sie mit denen der Oberfläche: `remote-test.cjs <port> <dir>
+  panels`; `headless` vergleicht die Oberfläche mit diesem Lauf).
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in

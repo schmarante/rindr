@@ -35,6 +35,15 @@ const resolve = (root, path) => {
 export async function startEngineHost(api) {
     let link = null, video = null, lastPrepare = null;
     const forward = (type, data) => { if (link) link.notify(type, data); };
+    // without panels (api.headless): this page shows only the 3D view (and the pairing window) – what the engine reports
+    // goes to the UI page alone; the template's status and panel areas stay hidden
+    if (api.headless) {
+        for (const id of ['loading', 'progress', 'pt-status', 'scene-graph', 'properties', 'materials', 'view-cube', 'view-mode', 'setup-menu', 'playbar']) {
+            const el = api.dom.getElementById(id);
+            if (el) el.style.display = 'none';
+        }
+    }
+    const local = fn => (api.headless ? () => undefined : fn);
     const ctx = api.panelCtx;
     // gizmo moved (values of the selection): the UI's panel reads them anew
     ctx.params.transform.onChange(() => forward('panelRefresh'));
@@ -43,8 +52,9 @@ export async function startEngineHost(api) {
     const wrap = (target, path) => {
         for (const [name, value] of Object.entries(target)) {
             if (typeof value === 'function') {
+                const shown = local(value);
                 target[name] = (...args) => {
-                    const result = value(...args);
+                    const result = shown(...args);
                     forward('toUi', { path: [...path, name], args });
                     return result;
                 };
@@ -56,7 +66,8 @@ export async function startEngineHost(api) {
     let lastView = '';
     // notices and dialogs: with a UI connected it shows them (button callbacks stay here, called by index) and answers
     // the dialogs; the notice is shown here as well
-    const own = { notice: api.toUi.notice, confirm: api.toUi.confirm, choice: api.toUi.choice, download: api.toUi.download, quadMenu: api.toUi.quadMenu };
+    const own = { notice: api.headless ? () => ({ close() {} }) : api.toUi.notice, confirm: api.toUi.confirm, choice: api.toUi.choice,
+        download: api.toUi.download, quadMenu: local(api.toUi.quadMenu) };
     let menuActions = [];   // the open right-click menu's callbacks [panel][item]
     const noticeActions = new Map();   // id → actions
     let noticeSeq = 0;
@@ -81,8 +92,9 @@ export async function startEngineHost(api) {
     api.toUi.download = file => (link ? forward('download', file) : own.download(file));
     api.toUi.confirm = o => (link ? link.call('dialog', 'confirm', dialogData(o)) : own.confirm(o));
     api.toUi.choice = o => (link ? link.call('dialog', 'choice', dialogData(o)) : own.choice(o));
+    const viewHere = local(ownView);
     api.toUi.view = matrix => {
-        ownView(matrix);
+        viewHere(matrix);
         const key = matrix.join();
         if (key === lastView) return;
         lastView = key;

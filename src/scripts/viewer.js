@@ -363,14 +363,17 @@ export async function createPlayer(options = {}) {
     const distributedLoading = APP_MODE ? loadDistributed() : null;
     // the interface parts this player has (player/features.js; the app: all): their modules load alongside the GPU start
     // and are built at the same spot as before – the order of listeners, toolbar buttons and elements stays
-    const features = resolveFeatures(options.features ?? (playerEl ? '' : 'all'));
+    // the engine of a remote 3D window has no panels – only what acts in the 3D view (gizmo, explosion, section plane,
+    // cameras, animation, opening/saving/exporting); its UI page has the panels (&panels keeps them: tests compare them)
+    const ENGINE_FEATURES = 'transform explode section views animation open save export render';
+    const features = resolveFeatures(ENGINE_PAGE && !new URLSearchParams(location.search).has('panels') ? ENGINE_FEATURES : options.features ?? (playerEl ? '' : 'all'));
     const has = f => features.has(f);
     // derived: undo/redo/reset with any editing part, the hide-UI key/button with any panel, the toolbar with any of its tools
     const editing = ['properties', 'materials', 'transform', 'explode', 'section', 'views'].some(has);
     const panels = ['scene-graph', 'properties', 'materials', 'view-cube', 'setup'].some(has);
     // selecting parts by click (and Ctrl+A, the highlight) – with a part that works on the selection
     const selecting = ['scene-graph', 'properties', 'transform', 'materials'].some(has);
-    const toolbarWanted = APP_MODE || editing || panels || ['view-modes', 'render', 'ki', 'save', 'open', 'export', 'setup', 'fullscreen'].some(has);
+    const toolbarWanted = !(ENGINE_PAGE && !has('view-modes')) && (APP_MODE || editing || panels || ['view-modes', 'render', 'ki', 'save', 'open', 'export', 'setup', 'fullscreen'].some(has));
     const uiLoading = Promise.all([
         has('properties') ? import('./properties.js') : null,
         has('materials') ? Promise.all([import('./material-panel.js'), import('./material-thumbs.js')]) : null,
@@ -7170,6 +7173,8 @@ export async function createPlayer(options = {}) {
             canvas: canvasEl,
             element: playerEl,
             layer: host,
+            dom,
+            headless: !has('properties'),   // (the page's panels kept with &panels – tests compare them)
             // the 3D area of the UI: this page's player gets its size (CSS pixels) and the UI's pixel ratio
             setViewSize: ({ width, height, dpr }) => {
                 playerEl.style.width = `${width}px`;
