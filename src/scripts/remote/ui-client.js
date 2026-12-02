@@ -26,7 +26,8 @@ export async function createRemoteUi(options) {
     const preloader = options.preloader ?? dom.getElementById('preloader');
     preloader?.remove();
 
-    const link = createLink(await transportFor(options));
+    const { transport, video: videoTransport } = await transportFor(options);
+    const link = createLink(transport);
     const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
 
     // --- the panels: views of what the engine reports ---
@@ -121,6 +122,7 @@ export async function createRemoteUi(options) {
     viewport.prepend(canvas);
     const video = createVideoReceiver(canvas);
     link.on('video', m => video.receive(m));
+    if (videoTransport) videoTransport.onmessage = m => video.receive(m);
 
     // pointer and wheel as fractions of the area, batched per frame (moves merged – the newest counts)
     let queue = [];
@@ -181,17 +183,17 @@ export async function createRemoteUi(options) {
 // ?remote=<session>: a tab of this browser; ?remote (no session): another computer, paired by code
 async function transportFor(options) {
     const session = new URLSearchParams(location.search).get('remote');
-    if (session) return broadcastTransport(session, 'ui');
+    if (session) return { transport: broadcastTransport(session, 'ui') };
     const [{ createOffer, channelTransport }, { showPairing }] = await Promise.all([import('../distributed/rtc.js'), import('./pairing-view.js')]);
-    const offer = await createOffer();
+    const offer = await createOffer({ extra: ['video'] });
     const link = `${location.origin}${location.pathname}?engine#pair=${offer.code}`;
     const view = showPairing(options.host, { role: 'ui', link });
     for (;;) {
         const code = await view.answer();
         try {
-            const channel = await offer.accept(code);
+            const [channel, videoChannel] = await Promise.all([offer.accept(code), offer.channels.video]);
             view.close();
-            return channelTransport(channel);
+            return { transport: channelTransport(channel), video: channelTransport(videoChannel) };
         } catch (err) {
             view.fail(err?.message || String(err));
         }

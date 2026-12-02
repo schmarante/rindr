@@ -148,10 +148,13 @@ export const rtcSupported = () => typeof RTCPeerConnection === 'function' && typ
 
 /**
  * Master side: offer as code. accept(answerCode) resolves with the open channel (rejects: 'invalid code', 'timeout').
+ * extra: names of further channels (e.g. 'video' of a remote 3D window – its frames are not held up behind a large
+ * file); `channels[name]` resolves with each once open.
  */
-export async function createOffer() {
+export async function createOffer({ extra = [] } = {}) {
     const pc = new RTCPeerConnection(CONFIG);
     const channel = pc.createDataChannel('rindr-render', { ordered: true });
+    const more = extra.map(name => [name, pc.createDataChannel(name, { ordered: true })]);
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
     const code = await packDescription(pc.localDescription);
@@ -161,14 +164,19 @@ export async function createOffer() {
             await pc.setRemoteDescription(await unpackDescription(answerCode));
             return opened(pc, channel);
         },
+        channels: Object.fromEntries(more.map(([name, c]) => [name, opened(pc, c)])),
         close: () => pc.close(),
     };
 }
 
-/** Render client side: answer to the master's code; `channel` resolves when the connection is open */
-export async function answerOffer(offerCode) {
+/** Render client side: answer to the master's code; `channel` resolves when the connection is open; `channels[name]`:
+ *  further channels the offer named (createOffer extra) */
+export async function answerOffer(offerCode, { extra = [] } = {}) {
     const pc = new RTCPeerConnection(CONFIG);
-    const incoming = new Promise(resolve => pc.addEventListener('datachannel', e => resolve(e.channel), { once: true }));
+    const arrived = new Map();   // label → resolve
+    const byLabel = Object.fromEntries(['rindr-render', ...extra].map(name => [name, new Promise(resolve => arrived.set(name, resolve))]));
+    pc.addEventListener('datachannel', e => arrived.get(e.channel.label)?.(e.channel));
+    const incoming = byLabel['rindr-render'];
     await pc.setRemoteDescription(await unpackDescription(offerCode));
     await pc.setLocalDescription(await pc.createAnswer());
     await gathered(pc);
@@ -177,7 +185,7 @@ export async function answerOffer(offerCode) {
         const timer = setTimeout(() => reject(new Error('timeout')), 10 * 60 * 1000);   // the user brings the code across
         incoming.then(c => opened(pc, c)).then(c => { clearTimeout(timer); resolve(c); }, reject);
     });
-    return { code, channel, close: () => pc.close() };
+    return { code, channel, channels: Object.fromEntries(extra.map(name => [name, byLabel[name].then(c => opened(pc, c))])), close: () => pc.close() };
 }
 
 // --- messages over a data channel ---

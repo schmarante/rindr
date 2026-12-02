@@ -133,6 +133,8 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
   `tests/render-server`).
+- Zwischen zwei Rechnern läuft das Video über einen eigenen Datenkanal (`rtc.js` `createOffer({ extra: ['video'] })` /
+  `answerOffer(code, { extra })` → `channels.video`): eine große Datei auf dem Hauptkanal hält die Bilder nicht auf.
 - Kopplung zweier Rechner geprüft mit `tests/render-split/remote-pair-test.cjs` (Oberfläche `?remote` zeigt den Link, die
   Engine-Seite daraus den Antwort-Code, der in die Oberfläche geht – WebRTC-Datenkanal statt BroadcastChannel: Video,
   Scene Graph, Befehle, Drehen). Elemente des Kopplungsfensters mit `data-pair-*` (das Einstellungsfenster hat auch
@@ -172,7 +174,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   kaputte Datei auf die Oberfläche gezogen → Fehlerhinweis der Engine auf beiden Seiten.
 - Offen:
   Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
-  Abspielleiste, eigener Video-Kanal (große Datei-Uploads halten die Bilder auf).
+  Abspielleiste.
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
 Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).

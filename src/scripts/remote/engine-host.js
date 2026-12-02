@@ -186,13 +186,16 @@ export async function startEngineHost(api) {
         mats.thumbs?.addEventListener('reload', () => forward('thumbs', { reload: true, checker: mats.thumbs.checker }));
     }
 
-    function connect(transport) {
+    // video over its own transport when there is one (another computer: its own data channel – frames not held up behind a
+    // large file), else as messages of the link
+    function connect(transport, videoTransport = null) {
         link?.close();
         link = createLink(transport);
         link.onclose = () => { video?.stop(); video = null; link = null; };
+        const sendVideo = videoTransport ? m => videoTransport.send(m) : m => forward('video', m);
         link.handle('hello', () => {
             // a new UI: the picture with a key frame, and the state it shows
-            video ??= startVideoSender(canvas, m => forward('video', m));
+            video ??= startVideoSender(canvas, sendVideo);
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             api.refreshHq();
@@ -268,11 +271,11 @@ export async function startEngineHost(api) {
     const { showPairing } = await import('./pairing-view.js');
     const view = showPairing(api.layer, { role: 'engine' });
     try {
-        const answer = await answerOffer(offer);
+        const answer = await answerOffer(offer, { extra: ['video'] });
         view.showCode(answer.code);
-        const channel = await answer.channel;
+        const [channel, videoChannel] = await Promise.all([answer.channel, answer.channels.video]);
         view.close();
-        connect(channelTransport(channel));
+        connect(channelTransport(channel), channelTransport(videoChannel));
     } catch (err) {
         view.fail(err?.message || String(err));
     }
