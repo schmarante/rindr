@@ -154,6 +154,15 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Engine-Befehle; der Knopf in der Leiste mit Zustand (fehlende Dateien, `toUi.tool('assets')` – `toolSetters` entstehen
   früh, gefüllt wo die Werkzeuge entstehen). Die Drop-Fläche der Oberfläche kennt ihr Fenster, fehlende Dateien und ob ein
   Modell geladen ist (aus den Zeilen).
+- HDRI-Editor: `hdriHooks` in viewer.js, `toUi.hdri.open(doc)/close()`. Auf der Oberfläche mit eigenem Worker für seine
+  Leinwand; die Szene bekommt nur die Beschreibung (`hdri.apply` – live klein beim Ziehen, fertig in ihrer Auflösung; die
+  Engine rendert mit ihrem `hdriService` und zeigt das Ergebnis – keine 16-MB-Pixel über den Kanal). Speichern, Kopie,
+  Löschen, Import einer .hdri.json und „+ Würfel“ (Licht per Klick ins 3D-Bild – die Engine schickt den Treffer zurück,
+  `hdri.lightHit`) als Engine-Befehle; der Stift im Panel zeigt den Editor der Oberfläche.
+- Rückgängig für Fenster mit eigenem Zustand (HDRI-Editor: seine Beschreibung): die Rückrufe bleiben auf der Oberfläche,
+  die Engine nimmt einen Schritt auf, der zurückruft (`history.record` → `history.run`) – Strg+Z auf beiden Seiten in
+  der Reihenfolge mit den Engine-eigenen Schritten. Geprüft: neues HDRI über das Panel der Oberfläche, Editor dort,
+  Auflösung 1024 → Textur der Engine folgt, Strg+Z → 2048.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
@@ -211,7 +220,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Fenster (HDRI-/Node-Editor – öffnen sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+- Offen: Node-Editor (öffnet sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
   Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den

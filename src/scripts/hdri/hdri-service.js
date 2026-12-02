@@ -77,6 +77,9 @@ export class LatestRender {
     }
 }
 
+/** render width while a pin is dragged (editor canvas and scene) */
+export const LIVE_WIDTH = 512;
+
 /** DataTexture like loadHdri (environment.js): RGBA half float, equirect, row 0 = bottom */
 export function makeEnvTexture(half, width, height) {
     const texture = new THREE.DataTexture(

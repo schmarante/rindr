@@ -10,7 +10,7 @@
 import { eventTarget, focusedIn } from '../shadow-dom.js';
 import { t } from '../i18n.js';
 import { createPin, cloneHdri, RESOLUTIONS, direction, hdriToFile } from './hdri-model.js';
-import { LatestRender } from './hdri-service.js';
+import { LatestRender, LIVE_WIDTH } from './hdri-service.js';
 import { gradientEditor } from './gradient-editor.js';
 import { encodeHdr, encodeExr, saveFile } from './hdri-export.js';
 import { draggable, fmt, INPUT, SELECT, RANGE, CHECKBOX, colorField } from '../ui-controls.js';
@@ -19,7 +19,6 @@ import { icon } from '../icons.js';
 
 const D = Math.PI / 180;
 const CW = 1024, CH = 512;            // canvas resolution (preview image, overlay coordinates)
-const LIVE_WIDTH = 512;               // render width while dragging
 const BUTTON = 'rounded px-2 py-0.5 text-white/80 hover:bg-white/15 disabled:opacity-40';
 const STORE_KEY = 'rindr.hdriEditor.window';
 

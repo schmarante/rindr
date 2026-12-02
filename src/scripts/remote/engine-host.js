@@ -214,6 +214,22 @@ export async function startEngineHost(api) {
         link.handle('command', name => { api.commands[name]?.(); });
         // the IES editor of the UI page
         link.handle('ies.state', key => api.ies.state(key));
+        // an undo step of a UI window (its own state – the HDRI editor's description): recorded here, undone/redone there
+        link.handle('history.record', ({ label, mergeKey, id }) => {
+            const run = which => () => link?.call('history.run', id, which).catch(() => {});
+            api.history.record({ label, mergeKey: mergeKey || undefined, undo: run('undo'), redo: run('redo') });
+        });
+        // the HDRI editor of the UI page: descriptions rendered and shown here; a light set by a click into the view (the
+        // hit goes back to the UI)
+        link.on('hdri.apply', ({ doc, final }) => api.hdri.apply(doc, final));
+        for (const name of ['save', 'duplicate', 'delete', 'drag', 'close']) link.handle(`hdri.${name}`, arg => { api.hdri[name](arg); });
+        link.handle('hdri.import', file => { api.hdri.importFile(file); });
+        let pickCancel = null;
+        link.handle('hdri.pickLight', () => {
+            pickCancel = api.hdri.pickLight({ onHit: hit => link?.call('hdri.lightHit', plain(hit)).catch(() => {}), onEnd: () => forward('hdri.lightEnd') });
+            return !!pickCancel;
+        });
+        link.handle('hdri.pickCancel', () => { pickCancel?.(); pickCancel = null; });
         // the asset window of the UI page: loading textures from their servers
         link.handle('assets.remoteStart', urls => { api.assets.remoteStart(urls); });
         link.handle('assets.remoteCancel', () => { api.assets.remoteCancel(); });

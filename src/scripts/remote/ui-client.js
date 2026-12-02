@@ -103,6 +103,19 @@ export async function createRemoteUi(options) {
     const playbar = createPlaybar(dom.getElementById('playbar'), Object.fromEntries(['onPlay', 'onScrub', 'onScrubEnd', 'onClip']
         .map(name => [name, (...args) => call('playbar', name, ...args)])), { t });
     playbar.setVisible(false);
+    // undo steps of this page's windows (their own state): the closures stay here, the engine records a step that calls
+    // back (history.run) – Ctrl+Z on either page undoes them in order with the engine's own steps
+    const remoteSteps = new Map();
+    let stepSeq = 0;
+    const recordRemote = step => {
+        const id = ++stepSeq;
+        remoteSteps.set(id, step);
+        call('history.record', { label: step.label, mergeKey: step.mergeKey ?? null, id });
+    };
+    link.handle('history.run', (id, which) => { remoteSteps.get(id)?.[which]?.(); });
+    // the HDRI editor: here with its own worker for its canvas; the scene gets the description (rendered on the engine)
+    const hdri = createRemoteHdri(dom, options, link, recordRemote);
+    if (panelCtx?.hdriEditor) panelCtx.hdriEditor.isOpen = id => hdri.isOpen(id);   // the pencil: this page's editor
     // the asset window: its rows from the engine (with show/render/refresh), relinking = dropping files on it (sent with
     // { relink }), loading textures from their servers as engine commands
     const assets = createRemoteAssets(options, link);
@@ -164,6 +177,7 @@ export async function createRemoteUi(options) {
         tool: (name, ...args) => tools[name]?.(...args),
         playbar: state => showPlaybar(playbar, state),
         assets: (method, ...args) => assets.call(method, args),
+        hdri: { open: doc => hdri.open(doc), close: () => hdri.close() },
         ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
@@ -488,6 +502,47 @@ function createRemoteAssets(options, link) {
             if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) get().then(w => w[method](...(method === 'show' ? [] : args)));
             else win?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
         },
+    };
+}
+
+// the HDRI editor on the UI page (hdri/hdri-editor.js): its canvas from a worker here, the scene from the description
+// (hdri.apply – live small while dragging, final in its resolution, rendered on the engine); saving, copies, deleting,
+// importing an .hdri.json and "+ cube" (a light where the 3D view is clicked – the engine sends the hit back) as engine
+// commands; its undo steps stay here (recorded on the engine through recordRemote)
+function createRemoteHdri(dom, options, link, recordRemote) {
+    let editor = null, pick = null;
+    const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
+    link.handle('hdri.lightHit', hit => pick?.onHit(hit));
+    link.on('hdri.lightEnd', () => { const p = pick; pick = null; p?.onEnd?.(); });
+    const get = async () => {
+        if (editor) return editor;
+        const [{ HdriEditor }, { HdriRenderService }] = await Promise.all([import('../hdri/hdri-editor.js'), import('../hdri/hdri-service.js')]);
+        editor = new HdriEditor(dom.getElementById('hdri-editor'), {
+            service: new HdriRenderService(),
+            onApply: (pixels, { final }) => { if (editor.doc) link.notify('hdri.apply', { doc: editor.doc, final }); },
+            onSave: doc => call('hdri.save', doc),
+            onDuplicate: doc => call('hdri.duplicate', doc),
+            onDelete: doc => call('hdri.delete', doc),
+            onDrag: active => call('hdri.drag', active),
+            onImport: () => {
+                const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+                input.onchange = () => { if (input.files[0]) call('hdri.import', input.files[0]); };
+                input.click();
+            },
+            pickLight: hooks => {
+                pick = hooks;
+                call('hdri.pickLight').then(ok => { if (!ok && pick === hooks) { pick = null; hooks.onEnd?.(); } });
+                return () => { if (pick === hooks) pick = null; call('hdri.pickCancel'); };
+            },
+            record: step => recordRemote(step),
+            onClose: () => call('hdri.close'),
+        });
+        return editor;
+    };
+    return {
+        open: async doc => (await get()).open(doc),
+        close: () => editor?.close(),
+        isOpen: id => !!editor?.isOpen && editor.docId === id,
     };
 }
 

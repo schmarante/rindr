@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ContourPass } from './materials/contour.js';
 import { ScreenFade } from './screen-fade.js';
-import { HdriRenderService, makeEnvTexture } from './hdri/hdri-service.js';
+import { HdriRenderService, makeEnvTexture, LatestRender, LIVE_WIDTH } from './hdri/hdri-service.js';
 import { studioPreset, cloneHdri, hdriFromFile, normalizeHdri } from './hdri/hdri-model.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 import { TESS_PRESETS, normalizeQuality, ImportLimitError } from './step-shared.js';
@@ -250,6 +250,11 @@ export async function createPlayer(options = {}) {
         assets: (method, ...args) => {
             if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) assetsModule.get().then(w => w[method](...(method === 'show' ? [] : args)));
             else assetsModule.now?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
+        },
+        /** the HDRI editor: open it on a description, close it */
+        hdri: {
+            open: async doc => (await hdriEditor.get()).open(doc),
+            close: () => hdriEditor.now?.close(),
         },
         /** a file the engine made (GLB export …): the browser saves it */
         download: file => {
@@ -2285,7 +2290,8 @@ export async function createPlayer(options = {}) {
     function followNodeEditor(id) { if (nodeEditor.now?.isOpen) nodeEditor.now.open(id); }
 
     // --- HDRI editor (hdri/hdri-editor.js): own procedural HDRIs, free window – loaded with its first opening ---
-    const hdriEditor = lazy(async () => new (await import('./hdri/hdri-editor.js')).HdriEditor(dom.getElementById('hdri-editor'), {
+    // what the HDRI editor works with (also the editor of a remote UI – it sends descriptions, rendered here)
+    const hdriHooks = {
         service: hdriService,
         // rendered image of a description (RGBA half float pixels): shown if that HDRI is (still) the environment
         onApply: ({ half, width, height }, { final, id }) => {
@@ -2308,7 +2314,7 @@ export async function createPlayer(options = {}) {
         onDelete: async doc => {
             const ok = await confirmDialog({ title: t('hdriEditor.deleteTitle'), message: t('hdriEditor.deleteMessage', { name: doc.name }), confirmLabel: t('hdriEditor.delete'), danger: true });
             if (!ok) return;
-            hdriEditor.now?.close();
+            toUi.hdri.close();
             environment.custom.delete(doc.id);
             if (environment.hdri === CUSTOM_HDRI + doc.id) await environment.select('');
             if (selection?.kind === 'environment') showProperties();
@@ -2319,11 +2325,12 @@ export async function createPlayer(options = {}) {
         pickLight: hooks => (rootGroup || extraModels.length ? startLightPick(hooks) : (flashStatus(t('status.loadModelFirst')), null)),
         record: step => history.record(step),
         onClose: () => { if (selection?.kind === 'environment') showProperties(); },   // pencil no longer active
-    }));
+    };
+    const hdriEditor = lazy(async () => new (await import('./hdri/hdri-editor.js')).HdriEditor(dom.getElementById('hdri-editor'), hdriHooks));
     /** open the HDRI editor for a description (add: new one) – it becomes the environment */
     async function editCustomHdri(doc, { add = false } = {}) {
         if (add) environment.custom.set(doc.id, doc);
-        (await hdriEditor.get()).open(doc);
+        await toUi.hdri.open(doc);
         if (environment.hdri !== CUSTOM_HDRI + doc.id) {
             const before = environment.hdri;
             await environment.select(CUSTOM_HDRI + doc.id);
@@ -7157,6 +7164,23 @@ export async function createPlayer(options = {}) {
                 preset: (key, id) => iesHooks.onPreset(key, id),
             },
             playbar: { ...playbarHooks, refresh: () => updatePlaybar() },
+            // the HDRI editor of the UI: a description to render here and show (live small, final in its resolution), its
+            // other hooks, a light set by a click into the view (the hit goes back to the UI)
+            history,
+            hdri: (() => {
+                const show = final => new LatestRender(hdriService, (r, job) => hdriHooks.onApply({ half: r.half, width: r.width, height: r.height }, { final, id: job.doc.id }));
+                const live = show(false), done = show(true);
+                return {
+                    apply: (doc, final) => (final ? done : live).request(doc, final ? doc.resolution || 2048 : LIVE_WIDTH, { half: true }),
+                    save: doc => hdriHooks.onSave(doc),
+                    duplicate: doc => hdriHooks.onDuplicate(doc),
+                    delete: doc => hdriHooks.onDelete(doc),
+                    drag: active => hdriHooks.onDrag(active),
+                    close: () => hdriHooks.onClose(),
+                    importFile: file => importCustomHdri(file),
+                    pickLight: hooks => hdriHooks.pickLight(hooks),
+                };
+            })(),
             refreshTools: () => { updateHistoryTools(); updateAssetsTool(); toUi.tool('explode', exploder.active, t(exploder.active ? 'toolbar.collapse' : 'toolbar.explode')); },
             treeMenu: key => treeContextMenu(panelEntry(key), 0, 0),
             // the asset window of the UI: its rows now, loading textures from their servers
