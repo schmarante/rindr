@@ -178,9 +178,9 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Dialog); GLB-Export und andere Dateien der Engine über `toUi.download(file)` (mit verbundener Oberfläche nur dort);
   Oberfläche ausblenden und Vollbild auf der Oberflächen-Seite selbst. Geprüft: Explosion an (Knopf zeigt den
   Engine-Zustand), Rückgängig, GLB- und PNG-Download auf der Oberflächen-Seite.
-- Offen:
-  Einstellungen, Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor), Menüs der Engine-Seite (Quad-Menü – DOM, nicht im Video),
-  Abspielleiste.
+- Offen: Fenster (Asset-Fenster, HDRI-/IES-/Node-Editor – öffnen sich auf der Engine-Seite), Quad-Menü (Rechtsklick:
+  DOM der Engine-Seite, nicht im Video), Abspielleiste, Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+  Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
 Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).
