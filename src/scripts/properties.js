@@ -14,7 +14,7 @@ import { STYLE_MODES } from './style-filters.js';
 import { MAPPING_TYPES, MAPPING_AXES, DEFAULT_MAPPING, isPlain } from './uv-mapping.js';
 import { draggable, fmt, INPUT, SELECT, colorField } from './ui-controls.js';
 import { icon } from './icons.js';
-import { DOF_RAMP } from './dof.js';
+import { DOF_RAMP, MIN_FOCUS_MM } from './dof.js';
 
 let checkId = 0;   // ids for <label for>
 
@@ -885,11 +885,19 @@ export class PropertiesPanel {
         }, () => {
             const sub = [];
             // focus: pause path tracing while dragging so the plane is visible in the preview
-            const focus = this._rangeRow(t('properties.dof.focusDistance'), dof.focusDistance, 0, this.ctx.focusRange(), 'any', set(t('properties.dof.undo.focusDistance'), 'focusDistance', 'dof-focus'), {
+            // at least MIN_FOCUS_MM – a smaller value typed in shows the limit at once
+            const setFocusDistance = set(t('properties.dof.undo.focusDistance'), 'focusDistance', 'dof-focus');
+            let focusInputs = [];   // (this row's slider and field)
+            const focus = this._rangeRow(t('properties.dof.focusDistance'), dof.focusDistance, MIN_FOCUS_MM, this.ctx.focusRange(), 'any', v => {
+                const distance = Math.max(MIN_FOCUS_MM, v);
+                if (distance !== v) { focusInputs[0].value = distance; focusInputs[1].value = fmt(distance); }
+                setFocusDistance(distance);
+            }, {
                 onStart: () => this.ctx.onFocusEdit(true),
                 onEnd: () => this.ctx.onFocusEdit(false),
             });
-            [this.fields.focusRange, this.fields.focusNum] = focus.querySelectorAll('input');
+            focusInputs = [...focus.querySelectorAll('input')];
+            [this.fields.focusRange, this.fields.focusNum] = focusInputs;
             if (dof.autoFocus) this.fields.focusRange.disabled = this.fields.focusNum.disabled = true;
             sub.push(focus);
 

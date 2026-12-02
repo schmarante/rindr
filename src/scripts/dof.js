@@ -34,12 +34,18 @@ const TINT = 0.4;                            // opacity of the tint (the picture
 const _dir = new THREE.Vector3();
 const _size = new THREE.Vector2();
 
+// the focus plane at least this far (mm): at 0 there is no plane – everything blurred, the panel allowed it
+export const MIN_FOCUS_MM = 1;
+
 export class DepthOfField {
+    get focusDistance() { return this._focusDistance; }
+    set focusDistance(v) { this._focusDistance = Math.max(MIN_FOCUS_MM, Number.isFinite(Number(v)) ? Number(v) : MIN_FOCUS_MM); }
+
     constructor(camera) {
         this.camera = camera;
         this.enabled = false;
         this.fStop = 2.8;            // f-number
-        this.focusDistance = 1000;   // mm along the view direction
+        this.focusDistance = 1000;   // mm along the view direction (at least MIN_FOCUS_MM – the setter)
         this.blades = 0;             // aperture blades, 0 = round
         this.autoFocus = false;      // focus plane follows the orbit pivot
         this.showPlane = true;       // show the focus line in the preview (while the camera is selected)

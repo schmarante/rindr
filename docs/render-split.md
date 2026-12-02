@@ -200,6 +200,8 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Ansicht, keine Auswahl). Geprüft: `remote-gizmo-test.cjs` (Teil per Klick gewählt, Gizmo nur auf der Oberfläche,
   verschoben → Position der Engine, ein Rückgängig-Schritt, Kamera unverändert; Strg+Z; Taste E → Dreh-Gizmo; Esc → weg),
   `remote-joint-test.cjs` (Gelenk gedreht, Schritt „Gelenk …“, Strg+Z).
+- Tiefenschärfe von der Oberfläche geprüft (`remote-dof-test.cjs`): Kamera im Scene Graph der Oberfläche, DOF an, Blende,
+  Autofokus aus, Fokus per Klick ins Modell, Drehpunkt, Schärfe-Regler, 0 getippt → 1 mm; HQ-Bild mit Unschärfe.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
