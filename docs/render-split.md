@@ -163,6 +163,14 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   die Engine nimmt einen Schritt auf, der zurückruft (`history.record` → `history.run`) – Strg+Z auf beiden Seiten in
   der Reihenfolge mit den Engine-eigenen Schritten. Geprüft: neues HDRI über das Panel der Oberfläche, Editor dort,
   Auflösung 1024 → Textur der Engine folgt, Strg+Z → 2048.
+- Node-Editor: `nodeHooks` in viewer.js, `toUi.nodes.open/follow`; auf der Oberfläche auf dem Material-Spiegel
+  (`setGraph` dort; die Engine schickt die Ereignisse des Managers mit ihren Details – `restored`, `linked`, `outside`,
+  `layout` –, der Editor übernimmt damit Graph und Lage bei Rückgängig). Node-Vorschauen rendert die Engine
+  (`nodes.preview`) – die Oberfläche gibt die Material-ID dazu (die Beschreibung des Editors hat keine), die Engine setzt
+  die Bilder aus der Datei des Materials ein (der Spiegel kennt sie nur als Schlüssel); Bilder aus der Datei je Material
+  vorher geholt (`nodes.importMaps`), Neu-Verknüpfen/Ersetzen als Befehle (Dateien hochgeladen); Esc schließt den offenen
+  Editor zuerst. Geprüft (`remote-nodes-test.cjs`, car.glb): Editor aus dem Material-Panel der Oberfläche, Vorschauen wie
+  lokal (Helligkeit gleich), Knoten verschoben → Graph der Engine, Strg+Z → zurück auf beiden Seiten.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   `captureStream` liefert nichts (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
   Render-Rechner: Chrome mit `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` (wie das Paket in
@@ -220,7 +228,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ihrem Zeiger (Rechtsklick im 3D-Bereich oder auf einer Scene-Graph-Zeile – `treeMenu` per Schlüssel, viewer.js
   `treeContextMenu`), die Rückrufe der Einträge bleiben auf der Engine (`quadMenu.action` per Index). Geprüft: Menü im
   3D-Bereich → „Drehen“ stellt den Gizmo der Engine um; Menü auf einer Zeile → „Auswahl ausblenden“ blendet das Teil aus.
-- Offen: Node-Editor (öffnet sich auf der Engine-Seite), Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
+- Offen: Export von Licht-Passes (EXR/PSD) und verteiltes Rendern aus der
   Oberfläche, Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den

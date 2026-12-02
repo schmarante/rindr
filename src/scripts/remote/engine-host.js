@@ -144,13 +144,14 @@ export async function startEngineHost(api) {
         forward('thumbs', { ready: key, bytes });
     };
     if (mats) {
-        let pending = null;
-        const changed = kind => {
-            if (!pending) queueMicrotask(() => { const kindNow = pending; pending = null; forward('materials', { kind: kindNow, ...materialState() }); });
-            pending = pending === 'change' ? 'change' : kind;
+        // the manager's events with their details (the node editor takes a graph over on undo: restored, linked, outside;
+        // 'layout' – nodes moved back) – once per task with the state after them
+        let events = null;
+        const changed = e => {
+            if (!events) queueMicrotask(() => { const list = events; events = null; forward('materials', { events: list, ...materialState() }); });
+            (events ??= []).push({ type: e.type, detail: plain(e.detail ?? null) });
         };
-        mats.manager.addEventListener('change', () => changed('change'));
-        mats.manager.addEventListener('update', () => changed('update'));
+        for (const type of ['change', 'update', 'layout']) mats.manager.addEventListener(type, changed);
         mats.thumbs?.addEventListener('start', e => forward('thumbs', { start: e.detail.key }));
         mats.thumbs?.addEventListener('ready', e => { sendImage(e.detail.key, e.detail.url).catch(() => forward('thumbs', { ready: e.detail.key, bytes: null })); });
         mats.thumbs?.addEventListener('reload', () => forward('thumbs', { reload: true, checker: mats.thumbs.checker }));
@@ -199,6 +200,7 @@ export async function startEngineHost(api) {
             }
             if (name === 'fromLibrary') return !!m.fromLibrary(args[0], null, { id: args[1] });
             if (name === 'fromJSON') { m.fromJSON(args[0]); return true; }
+            if (name === 'setGraph') { m.setGraph(...args); return true; }
             return plain(m[name](...args));
         });
         link.handle('materials.hook', (name, args) => plain(mats.hooks[name]?.(...args)));
@@ -230,6 +232,12 @@ export async function startEngineHost(api) {
             return !!pickCancel;
         });
         link.handle('hdri.pickCancel', () => { pickCancel?.(); pickCancel = null; });
+        // the node editor of the UI page
+        link.handle('nodes.preview', (def, nodeId, port, size) => api.nodes.preview(def, nodeId, port, size));
+        link.handle('nodes.importMaps', (id, slots) => api.nodes.importMaps(id, slots));
+        link.handle('nodes.downloadTexture', url => { api.nodes.downloadTexture(url); });
+        link.handle('nodes.linkFiles', files => { api.nodes.linkFiles(files); });
+        link.handle('nodes.replaceImportMap', (id, key, file) => api.nodes.replaceImportMap(id, key, file));
         // the asset window of the UI page: loading textures from their servers
         link.handle('assets.remoteStart', urls => { api.assets.remoteStart(urls); });
         link.handle('assets.remoteCancel', () => { api.assets.remoteCancel(); });

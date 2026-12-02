@@ -42,6 +42,12 @@ export function createMaterialsMirror(link, state) {
             call('setParams', id, params);
         },
         setOutputParams: (id, params) => call('setOutputParams', id, params),
+        // the node editor's graph (shown at once, the engine records the undo step)
+        setGraph(id, graph, mergeKey) {
+            const e = entries.get(id);
+            if (e) e.def.graph = graph;
+            call('setGraph', id, graph, mergeKey);
+        },
         setType: (id, type) => call('setType', id, type),
         remove(id) {
             if (manager.usage(id) > 0 || !entries.has(id)) return false;
@@ -80,11 +86,13 @@ export function createMaterialsMirror(link, state) {
         emit('change');
         return entry;
     }
+    // the engine's state, then its events (with their details) in their order
     function apply(msg) {
         entries.clear();
         for (const def of msg.defs) entries.set(def.id, { def });
         usage = new Map(msg.usage);
-        emit(msg.kind === 'update' ? 'update' : 'change');
+        if (msg.events) for (const e of msg.events) emit(e.type, e.detail ?? undefined);
+        else emit(msg.kind === 'update' ? 'update' : 'change');
     }
 
     // previews: descriptions made here (from the mirrored descriptions), rendered by the engine, images as object URLs

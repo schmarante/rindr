@@ -79,7 +79,8 @@ export async function createRemoteUi(options) {
         editing: true,
         hasSelection: () => isPart(),
         onAssignToSelection: hook('onAssignToSelection'),
-        onOpenNodeEditor: hook('onOpenNodeEditor'),
+        onOpenNodeEditor: (id, nodeId) => nodes.open(id, nodeId),
+        onCurrentChange: id => nodes.follow(id),
         onMergeDuplicates: hook('onMergeDuplicates'),
         onExportMaterial: hook('onExportMaterial'),
         onImportMaterials: hook('onImportMaterials'),
@@ -87,6 +88,8 @@ export async function createRemoteUi(options) {
         thumbs: mirror.previews,
     });
     link.on('materials', m => mirror?.apply(m));
+    // the node editor here, on the mirrored materials (its previews and the pictures from the file come from the engine)
+    const nodes = createRemoteNodes(dom, link, mirror, () => materialPanel);
     // the engine's notices and dialogs here (buttons call back to the engine; a dialog's answer is the call's answer)
     const [{ showNotice }, dialogs] = await Promise.all([import('../notice.js'), import('../dialog.js')]);
     const notices = new Map();
@@ -178,6 +181,7 @@ export async function createRemoteUi(options) {
         playbar: state => showPlaybar(playbar, state),
         assets: (method, ...args) => assets.call(method, args),
         hdri: { open: doc => hdri.open(doc), close: () => hdri.close() },
+        nodes: { open: (id, nodeId) => nodes.open(id, nodeId), follow: id => nodes.follow(id) },
         ies: createRemoteIes(dom, link),
         settings: () => link.call('setup.state').then(s => { setupState.value = s; settingsUi.refresh(); }).catch(() => {}),
         view: matrix => viewCube.update(matrix),
@@ -238,7 +242,12 @@ export async function createRemoteUi(options) {
     // keys: the shortcuts by command name (ui/keys.js), the rest (orbit keys) replayed
     installKeys({
         owns: () => true, targetOf: eventTarget, editing: true, selecting: true, panels: true,
-        run: (name, arg) => { if (name === 'toggleUi') toggleUi(); else call('key', name, arg); return true; },
+        run: (name, arg) => {
+            if (name === 'toggleUi') toggleUi();
+            else if (name === 'escape' && nodes.isOpen) nodes.close();   // an open node editor closes first (as in the app)
+            else call('key', name, arg);
+            return true;
+        },
     });
 
     // the size of the 3D area: the engine renders at it (pixel ratio limited – the hardware encoder takes ≤ 1920 × 1080)
@@ -543,6 +552,52 @@ function createRemoteHdri(dom, options, link, recordRemote) {
         open: async doc => (await get()).open(doc),
         close: () => editor?.close(),
         isOpen: id => !!editor?.isOpen && editor.docId === id,
+    };
+}
+
+// the node editor on the UI page (node-editor.js) on the mirrored materials: node previews as pixels from the engine, the
+// material's sphere from this page's panel, the pictures from the model file (texture id + preview) fetched per material
+// before it opens and after its material changed; linking or replacing a picture as engine commands (files uploaded)
+function createRemoteNodes(dom, link, mirror, panel) {
+    let editor = null;
+    const maps = new Map();   // material id → { [mapKey]: { id, thumb } }
+    let slots = null;
+    const call = (method, ...args) => link.call(method, ...args).catch(err => console.warn(`[Remote] ${method}:`, err.message));
+    const fetchMaps = async id => { if (slots) maps.set(id, await link.call('nodes.importMaps', id, slots)); };
+    const get = async () => {
+        if (editor) return editor;
+        const [{ NodeEditor }, graph] = await Promise.all([import('../node-editor.js'), import('../material-graph.js')]);
+        slots = graph.IMPORT_SLOTS;
+        editor = new NodeEditor(dom.getElementById('node-editor'), mirror.manager, {
+            // (the description of the editor's graph with the material's id – the engine takes its pictures from the file)
+            preview: (def, nodeId, port, size) => link.call('nodes.preview', { ...def, id: editor.materialId }, nodeId, port, size),
+            importMaps: id => maps.get(id) ?? {},
+            clearOf: () => dom.getElementById('materials'),
+            materialThumb: (id, size) => panel()?.thumbUrl(id, size),
+            onThumbReady: cb => mirror.previews.addEventListener('ready', cb),
+            downloadTexture: url => call('nodes.downloadTexture', url),
+            linkFiles: files => call('nodes.linkFiles', files),
+            replaceImportMap: (id, key, file) => call('nodes.replaceImportMap', id, key, file),
+        });
+        // a material's pictures changed (relinked, replaced): fetched again, the editor drawn anew
+        mirror.manager.addEventListener('update', async e => {
+            const id = e.detail?.id;
+            if (!editor?.isOpen || id !== editor.materialId || !maps.has(id)) return;
+            await fetchMaps(id);
+            editor.render();
+        });
+        return editor;
+    };
+    return {
+        async open(id, nodeId) {
+            const ed = await get();
+            await fetchMaps(id);
+            ed.open(id);
+            if (nodeId) requestAnimationFrame(() => ed.reveal(nodeId));
+        },
+        async follow(id) { if (editor?.isOpen) { await fetchMaps(id); editor.open(id); } },
+        get isOpen() { return !!editor?.isOpen; },
+        close: () => editor?.close(),
     };
 }
 

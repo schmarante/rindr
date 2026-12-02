@@ -251,6 +251,14 @@ export async function createPlayer(options = {}) {
             if (['show', 'setRemoteBusy', 'setRemoteFile', 'clearRemoteFiles'].includes(method)) assetsModule.get().then(w => w[method](...(method === 'show' ? [] : args)));
             else assetsModule.now?.[method](...(['render', 'refresh'].includes(method) ? [] : args));
         },
+        /** the node editor: open it on a material (a node shown), follow the material opened in the panel */
+        nodes: {
+            open: (id, nodeId) => nodeEditor.get().then(editor => {
+                editor.open(id);
+                if (nodeId) requestAnimationFrame(() => editor.reveal(nodeId));   // laid out first (node sizes)
+            }),
+            follow: id => { if (nodeEditor.now?.isOpen) nodeEditor.now.open(id); },
+        },
         /** the HDRI editor: open it on a description, close it */
         hdri: {
             open: async doc => (await hdriEditor.get()).open(doc),
@@ -2268,7 +2276,8 @@ export async function createPlayer(options = {}) {
     pathTracing.yieldTo = () => materialThumbs?.busy || graphApplier.baking.size > 0 || graphApplier.previewing > 0;
     // node previews: one output baked small in the bake queue; output node = the material's sphere from the panel.
     // Loaded with its first opening (lazy).
-    const nodeEditor = lazy(async () => new (await import('./node-editor.js')).NodeEditor(dom.getElementById('node-editor'), materialManager, {
+    // what the node editor works with (also the editor of a remote UI)
+    const nodeHooks = {
         preview: (def, nodeId, port, size) => graphApplier.previewNode(def, nodeId, port, size),
         // the pictures from the model file as plain data: texture id + preview image per map key (engine/import-maps.js)
         importMaps: (id, slots) => importMaps(materialManager, id, slots),
@@ -2280,14 +2289,10 @@ export async function createPlayer(options = {}) {
         downloadTexture: url => loadRemoteTextures([url]),
         linkFiles: files => relinkFiles(files),
         replaceImportMap: (materialId, key, file) => replaceImportImage(materialId, key, file),
-    }));
-    function openNodeEditor(id, nodeId) {
-        nodeEditor.get().then(editor => {
-            editor.open(id);
-            if (nodeId) requestAnimationFrame(() => editor.reveal(nodeId));   // laid out first (node sizes)
-        });
-    }
-    function followNodeEditor(id) { if (nodeEditor.now?.isOpen) nodeEditor.now.open(id); }
+    };
+    const nodeEditor = lazy(async () => new (await import('./node-editor.js')).NodeEditor(dom.getElementById('node-editor'), materialManager, nodeHooks));
+    function openNodeEditor(id, nodeId) { toUi.nodes.open(id, nodeId); }
+    function followNodeEditor(id) { toUi.nodes.follow(id); }
 
     // --- HDRI editor (hdri/hdri-editor.js): own procedural HDRIs, free window – loaded with its first opening ---
     // what the HDRI editor works with (also the editor of a remote UI – it sends descriptions, rendered here)
@@ -7167,6 +7172,15 @@ export async function createPlayer(options = {}) {
             // the HDRI editor of the UI: a description to render here and show (live small, final in its resolution), its
             // other hooks, a light set by a click into the view (the hit goes back to the UI)
             history,
+            // the node editor of the UI: node previews, the pictures from the file, relinking/replacing them
+            nodes: {
+                // (the UI's description has the file's pictures as keys only: the material's own here, by the id it adds)
+                preview: (def, nodeId, port, size) => nodeHooks.preview({ ...def, render: materialManager.get(def.id)?.def.render ?? def.render }, nodeId, port, size),
+                importMaps: (id, slots) => nodeHooks.importMaps(id, slots),
+                downloadTexture: url => nodeHooks.downloadTexture(url),
+                linkFiles: files => nodeHooks.linkFiles(files),
+                replaceImportMap: (id, key, file) => nodeHooks.replaceImportMap(id, key, file),
+            },
             hdri: (() => {
                 const show = final => new LatestRender(hdriService, (r, job) => hdriHooks.onApply({ half: r.half, width: r.width, height: r.height }, { final, id: job.doc.id }));
                 const live = show(false), done = show(true);
