@@ -7179,6 +7179,8 @@ export async function createPlayer(options = {}) {
             // the HDRI editor of the UI: a description to render here and show (live small, final in its resolution), its
             // other hooks, a light set by a click into the view (the hit goes back to the UI)
             history,
+            // the path tracer fills the GPU now (HQ rendering or compiling) – the video measures nothing then
+            pathTracingBusy: () => viewMode === 'hq' && pathTracing.enabled && ['rendering', 'compiling', 'bvh'].includes(pathTracing.getStatus().phase),
             // the transform gizmo on the UI page: drawn there over the video, dragged there – here the computation (the
             // UI sends the gizmo's world matrix; Shift at the start makes a copy, as with the own gizmo); the camera the UI
             // draws it with

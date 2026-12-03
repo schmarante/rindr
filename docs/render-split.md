@@ -124,8 +124,19 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   als Bruchteile des 3D-Bereichs) als synthetische Ereignisse auf der Leinwand – `setPointerCapture` dort abgefangen
   (kein echter Zeiger). `hello` liefert Statuszeile, Darstellungsart, Scene-Graph-Vorbereitung + aufgeklappte Einträge.
 - `remote/video.js`: Leinwand → je gezeichnetem Bild `new VideoFrame(canvas)` (die Engine meldet es über `toUi.view` →
-  `frame()`, geholt beim nächsten Animations-Takt) → WebCodecs H.264 (Hardware wenn möglich, sonst Software; Schlüsselbild
-  bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern) → Oberfläche: Software-Decoder → 2D-Leinwand.
+  `frame()`, geholt beim nächsten Animations-Takt, höchstens 60 je Sekunde) → WebCodecs → Oberfläche: Software-Decoder →
+  2D-Leinwand. Schlüsselbild bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern. Format nach
+  Videogröße: passt sie in 1920 × 1080 quer, H.264 auf dem Hardware-Encoder; größer (HiDPI, 21:9, 4K) VP9 in Software,
+  ohne VP9 H.264 in Software. Chrome auf Windows bietet den Hardware-Encoder nur in diesem Rahmen an (Breite ≤ 1920 und
+  Höhe ≤ 1080, H.264 wie HEVC; 2560 × 720 nicht, hochkant nicht – die Karte könnte mehr). Die Oberfläche fordert ihr
+  Pixelverhältnis an (höchstens `MAX_VIDEO_PIXELS` = 4K-Pixelzahl), die Engine rendert das; das Video ist die Leinwand ×
+  Faktor (die Encoder skalieren selbst). Lässt der Software-Encoder zu wenig durch (< 24 Bilder/s bei verworfenen),
+  sinkt der Faktor um 20 % bis die Hardware bei 1920 × 1080 übernimmt, nach 30 s ohne Verwerfen wieder hoch – nicht,
+  solange der Pathtracer rechnet (`pathTracingBusy`): er füllt die GPU, jeder Encoder bekommt dann wenig Bilder (gemessen
+  2400 × 1350 an der echten Leinwand: in HQ VP9 4/s, Hardware 14/s; in der Raster-Ansicht VP9 voll 60/s 12 ms, Hardware
+  auf 1080p 60/s 9 ms, Hardware-Kacheln 2 × 2 57/s 13 ms – Kacheln verworfen: kein Gewinn, mehr Aufwand). Geprüft
+  (`remote-hidpi-test.cjs <port> <dpr> <BxH>`): 1600 × 900 → H.264 Hardware; 150 % → 2400 × 1350 VP9; 21:9 2560 × 1080 →
+  VP9; 21:9 bei 150 % → 3840 × 1620 VP9 – auch nach 4 s Drehen in voller Größe.
   Verworfen: `canvas.captureStream` – solange es die WebGPU-Leinwand der Engine abgriff, bekam keine andere Seite desselben
   Browsers mehr einen GPU-Adapter (`requestAdapter` antwortete nie; nachgestellt: Engine + Oberfläche offen, dritte Seite
   fragt – mit `captureStream` hängt es, mit `VideoFrame` nicht). Der Hardware-Encoder steigt beim Start ein-, zweimal aus
@@ -219,8 +230,13 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   ersetzt den wartenden (Schlüssel: Pfad + Felder des Patches – ein anderes Feld ist ein eigenes Schreiben); danach
   höchstens eine Runde Neu-Lesen gleichzeitig, eine weitere, wenn inzwischen geschrieben wurde. Vorher ging jeder
   Reglerschritt einzeln hinaus und danach jedes Mal alle Werte neu: die Engine zeigte die Drehung des HDRI sofort, die
-  Oberfläche Sekunden später. Gemessen (`remote-lag-test.cjs`, HDRI-Drehung 3 s): 2–65 → 97 Schritte, 19 Bildwechsel
-  während des Ziehens, kein Nachlauf.
+  Oberfläche Sekunden später. Gemessen (`remote-lag-test.cjs`, HDRI-Drehung 3 s über das Panel, gekoppelt wie zwei
+  Rechner; misst je Bild Kodieren → Decoder der Oberfläche → dekodiert und den Drehwert der Engine mit Zeit): jeder
+  Schritt auf der Engine ≈ 30 ms nach dem Senden, der letzte 24 ms nach dem letzten; Bild unterwegs 11 ms (Raster) bzw.
+  30 ms (HQ beim Ziehen – Bewegungsvorschau), Dekodieren 1–2 ms. Was die Oberfläche nach dem Loslassen noch an
+  Bildänderungen sieht, ist Nachreifen (weiche Schatten, HQ-Samples), kein Nachlauf. Fallstricke der Messung:
+  `drawImage`/`VideoFrame` der WebGPU-Leinwand außerhalb des Animations-Takts liefert immer dasselbe Bild; Reglerwerte
+  außerhalb seines Bereichs bleiben am Anschlag.
 - Video bei voller Leitung (zwei Rechner): `channelTransport.backlog` (wartende Nachrichten + Bytes im Puffer, Videokanal
   mit 512 KB Puffer); wartet mehr als das Bild unterwegs, lässt die Engine Bilder aus und schickt danach ein
   Schlüsselbild (`congested` in `startVideoSender`) – sonst reihte sie jedes Bild ein und die Oberfläche sah ein immer

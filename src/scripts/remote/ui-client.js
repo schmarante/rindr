@@ -5,7 +5,7 @@
 // Pairing: ?remote=<session> – an engine tab of this browser (?engine=<session>); ?remote alone – an engine on another
 // computer: a pairing link to open there, its answer code back here (WebRTC, distributed/rtc.js).
 import { broadcastTransport, createLink } from './link.js';
-import { createVideoReceiver } from './video.js';
+import { createVideoReceiver, MAX_VIDEO_PIXELS } from './video.js';
 import { createStatusLine } from '../ui/status-line.js';
 import { createHqStatus } from '../ui/hq-status.js';
 import { SceneGraphView } from '../ui/scene-graph-view.js';
@@ -318,12 +318,11 @@ export async function createRemoteUi(options) {
     });
 
     // the size of the 3D area: the engine renders at it (pixel ratio limited – the hardware encoder takes ≤ 1920 × 1080)
-    // (HiDPI: the screen's pixel ratio, up to the largest picture the engine's hardware encoder takes – videoLimit)
-    let videoLimit = { width: 1920, height: 1080 };
+    // (HiDPI, any aspect ratio: the screen's pixel ratio – MAX_VIDEO_PIXELS at most; the engine picks the video's codec and
+    // scale – remote/video.js)
     const reportSize = () => {
         const width = Math.max(1, Math.round(viewport.clientWidth)), height = Math.max(1, Math.round(viewport.clientHeight));
-        const [long, short] = width >= height ? [videoLimit.width, videoLimit.height] : [videoLimit.height, videoLimit.width];
-        const dpr = Math.min(window.devicePixelRatio || 1, long / width, short / height);
+        const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_VIDEO_PIXELS / (width * height)));
         call('viewSize', { width, height, dpr });
     };
     let sizeTimer = 0;
@@ -341,7 +340,6 @@ export async function createRemoteUi(options) {
     // the engine's state now: status line, view mode, Scene Graph
     const hello = await link.call('hello');
     engineStatus = hello.status;
-    if (hello.video) videoLimit = hello.video;
     for (const part of ['message', 'progress', 'dark']) statusLine.render(hello.status, part);
     viewModeBar.set(hello.mode.mode, hello.mode.options);
     if (hello.tree.prepare) sceneView.prepare({ ...hello.tree.prepare, reset: true });

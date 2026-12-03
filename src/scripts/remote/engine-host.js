@@ -5,7 +5,7 @@
 // Pairing: ?engine=<session> – a UI tab of this browser (?remote=<session>); ?engine#pair=<code> – a UI on another
 // computer (WebRTC, the code from its pairing link; the answer code is shown here).
 import { broadcastTransport, createLink } from './link.js';
-import { startVideoSender, hardwareVideoLimit } from './video.js';
+import { startVideoSender } from './video.js';
 import { MATERIAL_MIME } from '../material-mime.js';
 import { MATERIAL_PRESETS, loadLibraryPresets } from '../material-presets.js';
 
@@ -184,8 +184,6 @@ export async function startEngineHost(api) {
         const cursor = canvas.style.cursor || '';
         if (cursor !== lastCursor) { lastCursor = cursor; forward('cursor', cursor); }
     }).observe(canvas, { attributes: true, attributeFilter: ['style'] });
-    // the largest picture the hardware encoder takes (the UI asks for its pixel ratio up to it)
-    const videoLimit = hardwareVideoLimit();
     // synthetic pointers have no real pointer to capture – the orbit controls and the gizmo ask for it
     const capture = canvas.setPointerCapture.bind(canvas), release = canvas.releasePointerCapture.bind(canvas);
     canvas.setPointerCapture = id => { try { capture(id); } catch { /* replayed pointer */ } };
@@ -252,7 +250,7 @@ export async function startEngineHost(api) {
             : () => false;
         link.handle('hello', () => {
             // a new UI: the picture with a key frame, and the state it shows
-            video ??= startVideoSender(canvas, sendVideo, { congested });
+            video ??= startVideoSender(canvas, sendVideo, { congested, pathTracing: () => api.pathTracingBusy?.() ?? false });
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             forgetSent.forEach(forget => forget());
@@ -261,7 +259,7 @@ export async function startEngineHost(api) {
             setTimeout(() => { for (const name of gizmos.keys()) sendGizmo(name, true); });   // (after this answer)
             api.refreshHq();
             setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); api.playbar?.refresh(); });   // the panels with their values (after this answer)
-            return videoLimit.then(limit => ({ status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] }, video: limit }));
+            return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
         });
         link.handle('viewSize', size => { api.setViewSize(size); video?.keyFrame(); });
         link.on('video.keyFrame', () => video?.keyFrame());   // the UI's decoder fell behind and dropped frames
