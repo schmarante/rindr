@@ -213,7 +213,7 @@ Compiled compile(const std::string& wgsl, const std::string& toolDir, bool rt) {
     Compiled c;
     using clock = std::chrono::steady_clock;
     std::string dir = tempDir();
-    std::string base = dir + "\\kernel-" + std::to_string(GetCurrentProcessId());
+    std::string base = dir + "\\kernel-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId());
     if (!writeFile(base + ".wgsl", wgsl)) { c.error = "cannot write " + base + ".wgsl"; return c; }
     std::string out;
     auto t0 = clock::now();

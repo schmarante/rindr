@@ -119,7 +119,9 @@ struct Device::Impl {
     UINT64 tsFreq = 1;
     double gpuMs = 0;
     uint32_t gpuDispatches = 0;
-    RtCache rt;
+    // ray tracing structures per page (key prefix "c<n>:" – several pages may use the accelerator)
+    std::map<std::string, RtCache> rts;
+    RtCache* rt = nullptr;   // the one of the dispatch being recorded
 
     D3D12_HEAP_PROPERTIES heapDefault = { D3D12_HEAP_TYPE_DEFAULT }, heapUpload = { D3D12_HEAP_TYPE_UPLOAD }, heapRead = { D3D12_HEAP_TYPE_READBACK };
 
@@ -460,7 +462,9 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
         if (keys[i].empty() || !resources.count(keys[i])) { error = std::string("ray tracing: ") + names[i] + " not bound"; return false; }
         signature += keys[i] + "@" + std::to_string(resources[keys[i]].generation) + ";";
     }
-    if (signature == rt.signature) return true;
+    std::string prefix = keys[0].substr(0, keys[0].find(':') + 1);
+    rt = &rts[prefix];
+    if (signature == rt->signature) return true;
     // the BVH data on the CPU
     std::vector<uint8_t> cpu[5];
     for (int i = 0; i < 5; i++) {
@@ -668,7 +672,7 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
     auto up = staging(ft.data(), ft.size());
     cl->CopyBufferRegion(next.objects.Get(), 0, up.res, up.offset, ft.size());
     flush();
-    rt = std::move(next);
+    *rt = std::move(next);
     return true;
 }
 
@@ -710,7 +714,7 @@ bool Device::dispatch(int kernelId, const std::vector<Binding>& bindings, uint32
             D3D12_SHADER_RESOURCE_VIEW_DESC s = {};
             s.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
             s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            s.RaytracingAccelerationStructure.Location = p->rt.tlas->GetGPUVirtualAddress();
+            s.RaytracingAccelerationStructure.Location = p->rt->tlas->GetGPUVirtualAddress();
             p->device->CreateShaderResourceView(nullptr, &s, h);
             continue;
         }
@@ -718,8 +722,8 @@ bool Device::dispatch(int kernelId, const std::vector<Binding>& bindings, uint32
             D3D12_SHADER_RESOURCE_VIEW_DESC s = {};
             s.Format = DXGI_FORMAT_R32_TYPELESS; s.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            s.Buffer.NumElements = (UINT)(p->rt.objects->GetDesc().Width / 4); s.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-            p->device->CreateShaderResourceView(p->rt.objects.Get(), &s, h);
+            s.Buffer.NumElements = (UINT)(p->rt->objects->GetDesc().Width / 4); s.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+            p->device->CreateShaderResourceView(p->rt->objects.Get(), &s, h);
             continue;
         }
         const Binding& b = *bindingOf(r);
@@ -863,10 +867,12 @@ bool Device::readTexture(const std::string& key, uint32_t mip, uint32_t x, uint3
 
 void Device::sync() { p->flush(); }
 
-void Device::reset() {
+void Device::reset(const std::string& prefix) {
     p->flush();
-    p->resources.clear();
-    p->rt = RtCache();
+    for (auto it = p->resources.begin(); it != p->resources.end();)
+        it = it->first.compare(0, prefix.size(), prefix) == 0 ? p->resources.erase(it) : std::next(it);
+    p->rts.erase(prefix);
+    p->rt = nullptr;
 }
 
 double Device::takeGpuMs(uint32_t& dispatches) {

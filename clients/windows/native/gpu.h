@@ -65,8 +65,9 @@ public:
                      std::vector<uint8_t>& out, std::string& error);
     // everything recorded so far done on the GPU
     void sync();
-    // a page left: its resources freed (kernels stay – the next page may bring the same)
-    void reset();
+    // a page left: its resources (keys starting with prefix) and ray tracing structures freed (kernels stay – the next
+    // page may bring the same)
+    void reset(const std::string& prefix);
     // GPU time of the dispatches since the last call (ms) and their count
     double takeGpuMs(uint32_t& dispatches);
 

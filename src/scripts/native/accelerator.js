@@ -80,7 +80,7 @@ class Accelerator {
         this._meta = new WeakMap();
         this._id = 1;
         this._mirrors = new Map();   // key → { obj, dirty }
-        this._kernels = new Map();   // WGSL → { state: 'compiling' | 'ready' | 'failed', id }
+        this._kernels = new Map();   // WGSL → { state: 'compiling' | 'compiled' (megakernel, scene not there) | 'ready' | 'failed', id }
         this._sets = new Map();      // binding list (JSON) → its number there
         this._queue = [];
         this._pumping = false;
@@ -98,8 +98,11 @@ class Accelerator {
 
     /** the program can take the megakernel (hardware ray tracing – without it the browser is as fast) */
     get usable() { return this.state === 'ready' && !!this.info?.rayTracing && !this.paused; }
-    /** rounds or a picture on the way: the path tracer waits (shows the last picture) */
-    get busy() { return this._inFlight > 1 || this._pulling || !!this._handover; }
+    /**
+     * rounds or a picture on the way: the path tracer waits (shows the last picture). Not while the scene goes over: it
+     * traces itself meanwhile (what it writes there is newer here – copied again before the first dispatch there)
+     */
+    get busy() { return this._inFlight > 1 || this._pulling; }
     /** the program has the texture and it is up to date there */
     holds(obj) { const m = this._mirrors.get(this._key(obj)); return !!m && !m.dirty && this.state === 'ready'; }
     /** megakernel dispatches went to the program since the last endRound() */
@@ -364,7 +367,10 @@ class Accelerator {
             const op = { op: 'dispatch', pipeline: pass?.pipeline, groups: [...(pass?.groups || [])], dims: [x, y, z], forwarded: false, scope: self.scope };
             if (pm?.mega) {
                 pm.lastGroups = op.groups;
-                if (self.scope && self.usable && !self._handover && self._kernels.get(pm.code)?.state === 'ready') op.forwarded = true;
+                const k = self._kernels.get(pm.code);
+                if (self.scope && self.usable && !self._handover && k?.state === 'ready') op.forwarded = true;
+                // compiled there: the scene goes over once the path tracer traces again (not for a picture already done)
+                else if (self.scope && self.usable && !self._handover && k?.state === 'compiled') self._handOver(pm, k);
                 else if (self.usable) self._kernel(pm);
             }
             ops(pass.encoder).push(op);
@@ -465,13 +471,12 @@ class Accelerator {
                 return;
             }
             debugLog(`[Accelerator] kernel ${k.id} ready after ${(performance.now() - t0).toFixed(0)} ms (Tint ${h.tintMs?.toFixed(0)} ms, DXC ${h.dxcMs?.toFixed(0)} ms${h.rt ? ', hardware ray tracing' : ''})`);
-            if (pm.mega && pm.lastGroups) this._handOver(pm, k);
-            else k.state = 'ready';
+            k.state = pm.mega ? 'compiled' : 'ready';
         }, () => { k.state = 'failed'; });
     }
 
-    // the megakernel compiled there: its resources copied over one at a time (memory: no second copy of the whole scene
-    // on the GPU) while the path tracer waits (busy), then its dispatches go there
+    // the megakernel compiled there and the path tracer traces: its resources copied over one at a time (memory: no
+    // second copy of the whole scene on the GPU) while the browser goes on tracing, then its dispatches go there
     async _handOver(pm, k) {
         const handover = this._handover = { pm };
         try {

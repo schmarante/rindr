@@ -380,7 +380,9 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   kleine entfernte GPU hinter einem WebSocket auf 127.0.0.1 (Ports 39821–39824, `service::PORTS`; 47821 war auf dem
   Testrechner trotz freier Anzeige nicht bindbar – WSAEADDRINUSE) mit Origin-Liste (feste Adressen, localhost, die Adresse
   des Links, `--allow-origin`). Protokoll `clients/windows/native/service.h`: Ressourcen per Schlüssel, Schreiben,
-  Kopieren, Kernel (WGSL), Dispatch mit Binding-Liste (einmal je Liste als „Set“, danach nur die Nummer), Lesen
+  Kopieren, Kernel (WGSL), Dispatch mit Binding-Liste – mehrere Seiten gleichzeitig (App-Fenster + eingefügte Links, ein
+  Browser-Tab): ein Thread je Seite, Schlüssel mit Präfix `c<n>:`, eigene BLAS/TLAS je Seite, eine Sperre um die GPU,
+  Kompilieren außerhalb der Sperre (bis dahin bediente der Dienst nur eine Seite – die zweite gab nach 5 s auf) (einmal je Liste als „Set“, danach nur die Nummer), Lesen
   (`half`: Float-Daten als Float16), Sync mit GPU-Zeit.
 - Exe (`clients/windows/native/`): `ws.cpp` (WebSocket-Server, Winsock + bcrypt), `kernel.cpp` (WGSL → `tint.exe` →
   HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch wie `tests/render-server/patch-rt.cjs`, → `dxc.exe`
@@ -392,8 +394,10 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Seite (`src/scripts/native/accelerator.js`, geladen von `runtime.js` vor dem Renderer – nur wenn gewollt: Einstellung
   „HQ-Beschleuniger“ je Browser, wirkt nach Neuladen, oder `?native`): Hooks auf den WebGPU-Objekten (Puffer bekommen
   `COPY_SRC`). Die Ressourcen des Megakernels werden gespiegelt – einmal kopiert (Übergabe, sobald die Exe den Kernel hat:
-  eine nach der anderen, Pfad wartet), danach CPU-Schreibvorgänge und Kopien zwischen gespiegelten Ressourcen mitgeschickt.
-  Megakernel-Dispatches im Gültigkeitsbereich (`scope` = nur `backend.update()` des Pathtracers, ohne Orbit) laufen nur
+  eine nach der anderen), danach CPU-Schreibvorgänge und Kopien zwischen gespiegelten Ressourcen mitgeschickt.
+  Die Übergabe beginnt erst, wenn der Pathtracer wieder rechnet (Kernel fertig übersetzt, aber Bild schon fertig: nichts
+  übertragen – sonst ~0,4 GB und BVH-Aufbau nach dem Ende, GPU-Last ohne Nutzen); währenddessen rechnet der Browser weiter
+  (seine Ausgaben gelten als hier neuer und werden vor dem ersten Dispatch dort nachkopiert). Megakernel-Dispatches im Gültigkeitsbereich (`scope` = nur `backend.update()` des Pathtracers, ohne Orbit) laufen nur
   dort. Jede Spiegelung ist gleich, „dirty“ (hier neuer: vor der nächsten Nutzung dort neu kopiert) oder „exe“ (dort
   neuer: nie von hier überschrieben). Andere Kernel: lesen/schreiben sie exe-Daten im Sample-Schritt → laufen dort mit
   (adaptiver Sampler: Fehlerkarte, Markierung), überschreiben sie exe-Daten ohne sie zu lesen → dort mit, danach gleich
@@ -436,7 +440,9 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   ohne Browser: aufgenommene Szene aus `tests/render-server/scenes`, Bild bitgleich zur Referenz), `native-hq-test.cjs`
   (eine Seite, A/B über `getAccelerator().paused`: Samples/s, gleiche N Samples verglichen; `ADAPTIVE=0`),
   `native-rate-test.cjs` (getrennte Ladevorgänge, eingeschwungen), `native-flow-test.cjs` (HQ bis fertig, Orbit,
-  Bucket-Job – je ohne/mit), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
+  Bucket-Job – je ohne/mit; Abweichung 0,0003 oder 0,026 – die zwei Rauschvarianten der Beispielszene, siehe unten),
+  `native-two-pages-test.cjs` (zwei Seiten in eigenen Fenstern gleichzeitig – ein Hintergrund-Tab zeichnet nichts),
+  `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
   inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):

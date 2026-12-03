@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <thread>
 #include "service.h"
 #include "gpu.h"
 #include "json.h"
@@ -46,12 +47,12 @@ static uint16_t half(float f) {
     return (uint16_t)out;
 }
 
-static gpu::Binding bindingOf(const json::Value& v) {
+static gpu::Binding bindingOf(const json::Value& v, const std::string& prefix) {
     gpu::Binding b;
     b.group = v["group"].u32();
     b.binding = v["binding"].u32();
     b.type = v["type"].str();
-    b.key = v["key"].str();
+    b.key = v.has("key") ? prefix + v["key"].str() : "";
     b.offset = (uint64_t)v["offset"].num();
     b.size = (uint64_t)v["size"].num();
     const auto& view = v["view"];
@@ -73,11 +74,14 @@ static gpu::Binding bindingOf(const json::Value& v) {
     return b;
 }
 
-// one page's session
-// compiled kernels by their WGSL (a page that comes again with the same scene compiles nothing)
+// compiled kernels by their WGSL (a page that comes again with the same scene compiles nothing); the GPU is shared by
+// the pages (several windows of RINDR-Render.exe, a browser tab): one command at a time (gpuLock), their resources
+// apart by a prefix per page; compiling runs outside the lock
 static std::map<std::string, int> kernelCache;
+static std::mutex gpuLock;
 
-static void serve(ws::Connection& conn, gpu::Device& device, const Options& o) {
+// one page's session (its own thread)
+static void serve(ws::Connection& conn, gpu::Device& device, const Options& o, const std::string& prefix) {
     std::map<std::string, int> kernels;   // page's kernel id → device kernel
     std::map<uint32_t, std::vector<gpu::Binding>> sets;   // binding lists the page sent once (dispatch {set})
     auto send = [&](const std::string& header, const uint8_t* payload = nullptr, size_t size = 0) {
@@ -103,45 +107,52 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o) {
         size_t payloadSize = m.data.size() - 4 - hl;
         std::string op = h["op"].str(), error;
         double req = h["req"].num(-1);
+        const std::string key = prefix + h["key"].str();
+        std::unique_lock<std::mutex> lock(gpuLock, std::defer_lock);
+        if (op != "kernel" && op != "hello") lock.lock();
         if (op == "hello") {
             json::Object r;
             r.set("op", "hello").set("req", req).set("version", 1).set("adapter", device.adapter).set("rayTracing", device.rayTracing);
             send(r.str());
         } else if (op == "buffer") {
-            if (!device.createBuffer(h["key"].str(), (uint64_t)h["size"].num(), error)) fail(h, error);
+            if (!device.createBuffer(key, (uint64_t)h["size"].num(), error)) fail(h, error);
         } else if (op == "texture") {
             gpu::TextureDesc d;
             d.format = h["format"].str();
             d.width = h["size"][0].u32(1); d.height = h["size"][1].u32(1); d.depth = h["size"][2].u32(1);
             d.mips = h["mips"].u32(1);
             d.is3d = h["dimension"].str() == "3d";
-            if (!device.createTexture(h["key"].str(), d, error)) fail(h, error);
+            if (!device.createTexture(key, d, error)) fail(h, error);
         } else if (op == "release") {
-            device.release(h["key"].str());
+            device.release(key);
         } else if (op == "writeBuffer") {
-            if (!device.writeBuffer(h["key"].str(), (uint64_t)h["offset"].num(), payload, payloadSize, error)) fail(h, error);
+            if (!device.writeBuffer(key, (uint64_t)h["offset"].num(), payload, payloadSize, error)) fail(h, error);
         } else if (op == "writeTexture") {
             const auto &og = h["origin"], &sz = h["size"];
-            if (!device.writeTexture(h["key"].str(), h["mip"].u32(), og[0].u32(), og[1].u32(), og[2].u32(), sz[0].u32(1), sz[1].u32(1), sz[2].u32(1),
+            if (!device.writeTexture(key, h["mip"].u32(), og[0].u32(), og[1].u32(), og[2].u32(), sz[0].u32(1), sz[1].u32(1), sz[2].u32(1),
                                      payload, payloadSize, error)) fail(h, error);
         } else if (op == "copyBuffer") {
-            if (!device.copyBuffer(h["src"].str(), (uint64_t)h["srcOffset"].num(), h["dst"].str(), (uint64_t)h["dstOffset"].num(), (uint64_t)h["size"].num(), error)) fail(h, error);
+            if (!device.copyBuffer(prefix + h["src"].str(), (uint64_t)h["srcOffset"].num(), prefix + h["dst"].str(), (uint64_t)h["dstOffset"].num(), (uint64_t)h["size"].num(), error)) fail(h, error);
         } else if (op == "copyTexture") {
             const auto &so = h["srcOrigin"], &dO = h["dstOrigin"], &sz = h["size"];
-            if (!device.copyTexture(h["src"].str(), h["srcMip"].u32(), so[0].u32(), so[1].u32(), so[2].u32(),
-                                    h["dst"].str(), h["dstMip"].u32(), dO[0].u32(), dO[1].u32(), dO[2].u32(),
+            if (!device.copyTexture(prefix + h["src"].str(), h["srcMip"].u32(), so[0].u32(), so[1].u32(), so[2].u32(),
+                                    prefix + h["dst"].str(), h["dstMip"].u32(), dO[0].u32(), dO[1].u32(), dO[2].u32(),
                                     sz[0].u32(1), sz[1].u32(1), sz[2].u32(1), error)) fail(h, error);
         } else if (op == "kernel") {
             auto t0 = std::chrono::steady_clock::now();
             const std::string& wgsl = h["wgsl"].str();
-            auto cached = kernelCache.find(wgsl);
             kernel::Compiled c;
             int id = -1;
+            lock.lock();
+            auto cached = kernelCache.find(wgsl);
             if (cached != kernelCache.end()) { id = cached->second; c.ok = true; c.rt = device.rayTracing; }
-            else {
-                c = kernel::compile(wgsl, o.toolDir, device.rayTracing);
+            lock.unlock();
+            if (id < 0) {
+                c = kernel::compile(wgsl, o.toolDir, device.rayTracing);   // (outside the lock: seconds for the megakernel)
+                lock.lock();
                 if (c.ok) id = device.addKernel(c, c.error);
                 if (id >= 0) kernelCache[wgsl] = id;
+                lock.unlock();
             }
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             json::Object r;
@@ -159,7 +170,7 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o) {
             uint32_t setId = h["set"].u32();
             if (h.has("bindings")) {
                 std::vector<gpu::Binding> list;
-                for (size_t i = 0; i < h["bindings"].size(); i++) list.push_back(bindingOf(h["bindings"][i]));
+                for (size_t i = 0; i < h["bindings"].size(); i++) list.push_back(bindingOf(h["bindings"][i], prefix));
                 sets[setId] = std::move(list);
             }
             auto set = sets.find(setId);
@@ -169,8 +180,8 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o) {
         } else if (op == "readBuffer" || op == "readTexture") {
             std::vector<uint8_t> data;
             bool ok = op == "readBuffer"
-                ? device.readBuffer(h["key"].str(), (uint64_t)h["offset"].num(), (uint64_t)h["size"].num(), data, error)
-                : device.readTexture(h["key"].str(), h["mip"].u32(), h["origin"][0].u32(), h["origin"][1].u32(), h["origin"][2].u32(),
+                ? device.readBuffer(key, (uint64_t)h["offset"].num(), (uint64_t)h["size"].num(), data, error)
+                : device.readTexture(key, h["mip"].u32(), h["origin"][0].u32(), h["origin"][1].u32(), h["origin"][2].u32(),
                                      h["size"][0].u32(1), h["size"][1].u32(1), h["size"][2].u32(1), data, error);
             if (!ok) { fail(h, error); continue; }
             // half: float data as float16 (an intermediate picture to look at – half the bytes)
@@ -232,14 +243,20 @@ bool run(const Options& o) {
     }
     printf("Accelerator on 127.0.0.1:%u - %s, hardware ray tracing %s\n", port, device.adapter.c_str(), device.rayTracing ? "yes" : "no (pages render themselves)");
     fflush(stdout);
-    for (;;) {
+    for (int n = 1;; n++) {
         ws::Connection* c = server.accept();
         if (!c) break;
         printf("Page connected (%s)\n", c->origin.c_str());
-        serve(*c, device, o);
-        device.reset();
-        printf("Page disconnected\n");
-        delete c;
+        std::thread([c, &device, &o, n]() {
+            const std::string prefix = "c" + std::to_string(n) + ":";
+            serve(*c, device, o, prefix);
+            {
+                std::lock_guard<std::mutex> lock(gpuLock);
+                device.reset(prefix);
+            }
+            printf("Page disconnected (%s)\n", c->origin.c_str());
+            delete c;
+        }).detach();
     }
     return true;
 }
