@@ -237,6 +237,21 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Bildänderungen sieht, ist Nachreifen (weiche Schatten, HQ-Samples), kein Nachlauf. Fallstricke der Messung:
   `drawImage`/`VideoFrame` der WebGPU-Leinwand außerhalb des Animations-Takts liefert immer dasselbe Bild; Reglerwerte
   außerhalb seines Bereichs bleiben am Anschlag.
+- Bildqualität des Videos: (1) Farbraum – die Oberfläche bekommt die Decoder-Konfiguration, wie der Encoder sie meldet
+  (`meta.decoderConfig` mit dem ersten Paket: Farbraum-Matrix, Wertebereich; nur bei Änderung erneut), vorher nur Format
+  und Größe: der Decoder rechnete YUV mit anderen Annahmen zurück, das Bild war heller und blasser (wirkte „stark
+  komprimiert“). Gemessen am selben Bild (Eingang Encoder ↔ Ausgang Decoder, `remote-orbit-test.cjs`, beim Drehen in HQ):
+  26,3 → 41,8 dB. (2) Ratensteuerung – der Hardware-H.264-Encoder nutzte mit seiner eigenen Steuerung nur einen Bruchteil
+  der Rate (Drehen: 1,4–9 von 26 Mbit/s); jetzt feste Quantisierung je Bild (`bitrateMode: 'quantizer'`, `avc.quantizer`),
+  hier gesteuert: Ziel-Rate = Basis × Faktor (0,25–3, beginnt bei 1,5; voller Kanal −30 %, sonst +10 %/s), QP 18–44
+  (gröber über dem Ziel oder bei vollem Kanal, sofort +2 bei einem Bild über dem Doppelten seines Anteils – Bewegung nach
+  Standbild –, feiner nur wenn Bilder fließen und klein sind). 41,8 dB bei ≈ 19–36 Mbit/s gegen 38,9 dB bei 8,7 Mbit/s
+  mit der Steuerung des Encoders (Testschalter `globalThis.__rindrVideoRateControl`). VP9 behält seine Steuerung (nutzt
+  die Rate; Standard-Ansicht 35,7 dB, 30/s). Die Datenrate eines laufenden Encoders lässt sich ohne Schlüsselbild ändern
+  (gemessen); ein nicht kodiertes Bild braucht kein Schlüsselbild danach (die Kette des Encoders bleibt). Was beim
+  Drehen in HQ grob aussieht, ist die Entwurfsvorschau selbst (35 % Auflösung, 1–2 Samples, Kuwahara-Filter) – das Video
+  gibt sie wieder. Mit `?remote&debug` zeigt die Oberfläche unten links Größe, Format, Bilder/s (kodiert → gezeigt),
+  Rate (gesendet/Ziel), Verworfene (Kanal/Encoder), Faktor, QP (`videoStats` der Engine).
 - Video bei voller Leitung (zwei Rechner): `channelTransport.backlog` (wartende Nachrichten + Bytes im Puffer, Videokanal
   mit 512 KB Puffer); wartet mehr als das Bild unterwegs, lässt die Engine Bilder aus und schickt danach ein
   Schlüsselbild (`congested` in `startVideoSender`) – sonst reihte sie jedes Bild ein und die Oberfläche sah ein immer

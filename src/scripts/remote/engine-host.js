@@ -250,7 +250,8 @@ export async function startEngineHost(api) {
             : () => false;
         link.handle('hello', () => {
             // a new UI: the picture with a key frame, and the state it shows
-            video ??= startVideoSender(canvas, sendVideo, { congested, pathTracing: () => api.pathTracingBusy?.() ?? false });
+            video ??= startVideoSender(canvas, sendVideo, { congested, pathTracing: () => api.pathTracingBusy?.() ?? false,
+                onStats: s => forward('videoStats', s) });   // (the UI shows them with ?debug)
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             forgetSent.forEach(forget => forget());

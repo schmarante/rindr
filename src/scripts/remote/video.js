@@ -22,6 +22,8 @@ import { debugLog } from '../log.js';
 // The encoders scale the canvas's frames to their size themselves.
 
 export const MAX_VIDEO_PIXELS = 3840 * 2160;
+// the encoder's settings from the sender's config (base and quantizer are the sender's own)
+const settingsOf = ({ base, quantizer, bitrate, ...settings }) => (quantizer ? { ...settings, bitrateMode: 'quantizer' } : { ...settings, bitrate });
 const H264 = 'avc1.640033';    // H.264 High, level 5.1
 const VP9 = 'vp09.00.51.08';   // VP9 profile 0, level 5.1, 8 bit
 const HARDWARE_BOX = [1920, 1080];
@@ -32,11 +34,11 @@ const KEY_EVERY = 240;         // frames between key frames (a lost/late viewer 
  * congested(): the way to the UI is full (frames still waiting) – the frame is dropped instead of queued (queued ones made
  * the picture lag behind more and more: a slider moved, the UI saw it seconds later); the next one sent is a key frame
  */
-export function startVideoSender(canvas, send, { maxMbit = 12, congested = () => false, pathTracing = () => false } = {}) {
+export function startVideoSender(canvas, send, { maxMbit = 12, congested = () => false, pathTracing = () => false, onStats = null } = {}) {
     let encoder = null, current = null, forceKey = true, frames = 0, stopped = false, retryAt = 0, queued = false, busy = false;
     // the hardware encoder stops once or twice a few frames after the start (the engine compiling its path tracer at the
     // same time) – set up again at once; it keeps failing: warned, software from then on
-    let hardwareErrors = 0, dropped = 0;
+    let hardwareErrors = 0, dropped = 0, sentConfig = '';
     const QUIET_ERRORS = 3;
     const t0 = performance.now();
     // what the encoders can do here (asked once)
@@ -45,6 +47,7 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
         const [w, h] = HARDWARE_BOX;
         return {
             hardware: await ask({ codec: H264, width: w, height: h, bitrate: 10e6, framerate: 60, latencyMode: 'realtime', avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware' }),
+            hardwareQuantizer: await ask({ codec: H264, width: w, height: h, bitrateMode: 'quantizer', framerate: 60, latencyMode: 'realtime', avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware' }),
             vp9: await ask({ codec: VP9, width: 3840, height: 2160, bitrate: 20e6, framerate: 60, latencyMode: 'realtime', hardwareAcceleration: 'prefer-software' }),
         };
     })();
@@ -53,6 +56,43 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
     const MIN_FPS = 24, FRAME_MS = 1000 / 61;
     let scale = 1, windowStart = performance.now(), windowEncoded = 0, windowDrops = 0, calmSince = performance.now(), lastEncode = 0;
     let software = false;   // the encoder now: software (its time grows with the size)
+    // the bit rate: the base for the size × rateScale – down by 30 % in a second the way was full, up by 10 % in one it
+    // was not (a LAN gives more than a fixed rate; a noisy moving draft took the fixed one and looked blocky)
+    const RATE_MIN = 0.25, RATE_MAX = 3;
+    let rateScale = 1.5, config = null, rateStart = performance.now(), rateCongested = 0, sentBytes = 0;
+    // the hardware H.264 encoder's own rate control used a fraction of the rate it may (orbiting a noisy draft: 1.4–9 of
+    // 26 Mbit/s – the floor's grid and texts gone): a quantizer per frame instead, steered here against the rate aimed at
+    // (coarser when above it or the way is full, finer when well below)
+    const QP_MIN = 18, QP_MAX = 44;
+    let qp = 24;
+    const stats = { encoded: 0, congested: 0, busy: 0, bytes: 0 };
+    const adaptRate = () => {
+        const now = performance.now();
+        if (now - rateStart < 1000) return;
+        const secs = (now - rateStart) / 1000;
+        const rate = sentBytes * 8 / secs;
+        if (rateCongested > 0) rateScale = Math.max(RATE_MIN, rateScale * 0.7);
+        else if (config && (config.quantizer || rate > config.bitrate * 0.5)) rateScale = Math.min(RATE_MAX, rateScale * 1.1);   // (using what it has)
+        if (config?.quantizer) {
+            const target = config.base * rateScale;
+            if (rateCongested > 0) qp = Math.min(QP_MAX, qp + 3);
+            else if (rate > target * 1.1) qp = Math.min(QP_MAX, qp + 1 + Math.floor(Math.log2(rate / target) * 3));
+            // finer only while frames flow (a still picture sends few – its low rate says nothing) and they are small
+            else if (rate < target * 0.6 && stats.encoded >= 15 && stats.bytes / stats.encoded * 8 < target / 30 * 0.6) qp = Math.max(QP_MIN, qp - 1);
+            config.bitrate = Math.round(target);
+        } else if (config && encoder?.state === 'configured') {
+            const bitrate = Math.round(config.base * rateScale);
+            if (Math.abs(bitrate - config.bitrate) / config.bitrate > 0.05) {
+                config.bitrate = bitrate;
+                encoder.configure(settingsOf(config));   // (only the rate: no key frame, measured)
+            }
+        }
+        onStats?.({ size: config ? [config.width, config.height] : null, codec: config?.codec === VP9 ? 'VP9' : 'H.264', hardware: config?.hardwareAcceleration === 'prefer-hardware',
+            fps: Math.round(stats.encoded / secs), mbit: +(stats.bytes * 8 / secs / 1e6).toFixed(1), target: config ? +(config.bitrate / 1e6).toFixed(1) : 0,
+            congested: stats.congested, busy: stats.busy, scale: +scale.toFixed(2), qp: config?.quantizer ? qp : null });
+        rateStart = now; rateCongested = 0; sentBytes = 0;
+        stats.encoded = stats.congested = stats.busy = stats.bytes = 0;
+    };
     const countFrame = droppedNow => {
         const now = performance.now();
         if (pathTracing()) { windowStart = now; windowEncoded = windowDrops = 0; return; }   // (not a measure: see above)
@@ -81,9 +121,24 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
         software = !hardware;
         try { encoder?.close(); } catch { /* already closed */ }
         const own = encoder = new VideoEncoder({
-            output: chunk => {
+            output: (chunk, meta) => {
+                // the decoder's config as the encoder states it – with its colour space (matrix, range): without it the UI
+                // decoded the YUV with other assumptions, the picture came out lighter and paler
+                if (meta?.decoderConfig) {
+                    const { codec: c, codedWidth, codedHeight, colorSpace, description } = meta.decoderConfig;
+                    const next = { codec: c, codedWidth: codedWidth ?? w, codedHeight: codedHeight ?? h, colorSpace: colorSpace ? { ...colorSpace } : undefined };
+                    const key = JSON.stringify(next);
+                    if (key !== sentConfig) {   // (stated again with key frames – sent when it changed)
+                        sentConfig = key;
+                        send({ config: { ...next, description: description ? new Uint8Array(description.buffer ?? description).slice() : undefined } });
+                    }
+                }
                 const data = new Uint8Array(chunk.byteLength);
                 chunk.copyTo(data);
+                sentBytes += data.byteLength;
+                stats.bytes += data.byteLength;
+                // a frame far beyond its share of the rate (motion after a still picture at a fine quantizer): coarser now
+                if (config?.quantizer && chunk.type !== 'key' && data.byteLength * 8 > 2 * config.base * rateScale / 30) qp = Math.min(QP_MAX, qp + 2);
                 send({ chunk: { key: chunk.type === 'key', ts: chunk.timestamp, data } });
             },
             // (an encoder replaced by a new size reports its end as an error: not this one's)
@@ -98,14 +153,16 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
                 frame();
             },
         });
-        // bits per second with the picture's size (VP9 needs less for the same look)
-        const bitrate = Math.round(maxMbit * 1e6 * (codec === VP9 ? 0.8 : 1) * Math.min(2.5, Math.max(0.5, w * h / (1600 * 900))));
-        encoder.configure({ codec, width: w, height: h, bitrate, framerate: 60, latencyMode: 'realtime', hardwareAcceleration: mode,
-            ...(codec === H264 ? { avc: { format: 'annexb' } } : {}) });
+        // bits per second with the picture's size (VP9 needs less for the same look) × the rate scale
+        const base = Math.round(maxMbit * 1e6 * (codec === VP9 ? 0.8 : 1) * Math.min(2.5, Math.max(0.5, w * h / (1600 * 900))));
+        const quantizer = hardware && can.hardwareQuantizer && !globalThis.__rindrVideoRateControl;   // (test switch: the encoder's own)
+        config = { base, quantizer, codec, width: w, height: h, bitrate: Math.round(base * rateScale), framerate: 60, latencyMode: 'realtime', hardwareAcceleration: mode,
+            ...(codec === H264 ? { avc: { format: 'annexb' } } : {}) };
+        encoder.configure(settingsOf(config));
         current = { width, height, scale };
         forceKey = true;
         debugLog(`[Remote] video ${w} × ${h} (canvas ${width} × ${height}), ${codec === VP9 ? 'VP9' : 'H.264'} ${hardware ? 'hardware' : 'software'}`);
-        send({ config: { codec, codedWidth: w, codedHeight: h } });
+        sentConfig = '';   // (the decoder's config comes with the first chunk – its colour space)
     }
 
     // the canvas's picture now (at an animation frame: the last frame drawn is on it) into the encoder
@@ -113,7 +170,9 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
         queued = false;
         if (stopped || busy || !canvas.width || !canvas.height || performance.now() < retryAt) return;
         if (!forceKey && performance.now() - lastEncode < FRAME_MS) { frame(); return; }   // (60 a second are enough)
-        if (congested()) { forceKey = true; dropped++; countFrame(true); frame(); return; }   // (again at the next animation frame)
+        // the way is full: this frame not encoded (no key frame needed – the decoder misses nothing it would refer to); again
+        // at the next animation frame
+        if (congested()) { dropped++; rateCongested++; stats.congested++; countFrame(true); adaptRate(); frame(); return; }
         busy = true;
         let picture = null;
         try {
@@ -121,12 +180,14 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
             const { displayWidth: width, displayHeight: height } = picture;
             if (!current || current.width !== width || current.height !== height || current.scale !== scale) await configure(width, height);
             // behind (the encoder): drop this frame, the next one a key frame
-            if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { forceKey = true; dropped++; countFrame(true); return; }
+            if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { dropped++; stats.busy++; countFrame(true); adaptRate(); return; }
             const key = forceKey || ++frames % KEY_EVERY === 0;
             forceKey = false;
-            encoder.encode(picture, { keyFrame: key });
+            encoder.encode(picture, config.quantizer ? { keyFrame: key, avc: { quantizer: qp } } : { keyFrame: key });
             lastEncode = performance.now();
+            stats.encoded++;
             countFrame(false);
+            adaptRate();
         } catch (err) {
             console.warn('[Remote] video:', err?.message || err);
         } finally {

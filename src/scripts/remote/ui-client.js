@@ -233,7 +233,19 @@ export async function createRemoteUi(options) {
     canvas.className = 'block size-full';
     canvas.style.touchAction = 'none';
     viewport.prepend(canvas);
-    const video = createVideoReceiver(canvas, { onBehind: () => link.notify('video.keyFrame') });
+    // ?debug: the video's numbers bottom left – size, codec, frames a second encoded / shown here, bit rate (sent and
+    // aimed at), frames dropped (way full / encoder busy)
+    let shown = 0;
+    const videoInfo = new URLSearchParams(location.search).has('debug') ? document.createElement('div') : null;
+    if (videoInfo) {
+        videoInfo.className = 'pointer-events-none absolute bottom-28 left-4 z-30 rounded bg-black/60 px-2 py-1 font-mono text-[11px] text-white/80 backdrop-blur-sm';
+        viewport.append(videoInfo);
+        link.on('videoStats', s => {
+            videoInfo.textContent = `video ${s.size?.join('×')} ${s.codec}${s.hardware ? ' hw' : ' sw'} · ${s.fps} fps → ${shown} shown · ${s.mbit}/${s.target} Mbit/s · dropped ${s.congested} way, ${s.busy} encoder · scale ${s.scale}${s.qp != null ? ` · qp ${s.qp}` : ''}`;
+            shown = 0;
+        });
+    }
+    const video = createVideoReceiver(canvas, { onBehind: () => link.notify('video.keyFrame'), onFrame: () => { shown++; } });
     link.on('video', m => video.receive(m));
     link.on('cursor', cursor => { canvas.style.cursor = cursor; });   // the engine canvas's pointer (crosshair while picking)
     if (videoTransport) videoTransport.onmessage = m => video.receive(m);
