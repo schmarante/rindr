@@ -442,7 +442,10 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   `native-rate-test.cjs` (getrennte Ladevorgänge, eingeschwungen), `native-flow-test.cjs` (HQ bis fertig, Orbit,
   Bucket-Job – je ohne/mit; Abweichung 0,0003 oder 0,026 – die zwei Rauschvarianten der Beispielszene, siehe unten),
   `native-two-pages-test.cjs` (zwei Seiten in eigenen Fenstern gleichzeitig – ein Hintergrund-Tab zeichnet nichts),
-  `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
+  `native-app-gpu-test.cjs` (das echte App-Fenster der Exe über `--debug-port`, GPU-Last je Prozess und Engine aus den
+  Windows-Zählern mit `gpu-watch.ps1` – wie der Task-Manager: Fenster 2501 × 940 bei 150 %, HQ über den Beschleuniger:
+  Chrome 35–88 % (Rückholen, Anzeige, am Ende der Entrauscher), Exe 10–30 %; fertig: Chrome ~21 % (Bildschleife), Exe 0;
+  Fenster zu: 0), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
   inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):

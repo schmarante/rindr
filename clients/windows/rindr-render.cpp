@@ -16,6 +16,7 @@
 // --base: RINDR from this address (app window; with a link: the same pairing code on the page of this address – the
 // render computer may not reach the address the other page came from, e.g. a development server)
 // --print: show the browser command only (nothing started)
+// --debug-port <n>: development – the windows' browser with remote debugging on this port (tests)
 // --allow-origin: one more address whose pages may use the accelerator (the addresses of opened windows are allowed)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -65,6 +66,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::wstring link, base;
     bool print = false, accelerator = true, serviceOnly = false;
+    std::wstring debugPort;   // development: the windows' Chrome with remote debugging on this port (tests)
     service::Options so;
     so.origins = { "https://schmarante.github.io", "https://rindr.dev.dasachtegebot.local", "http://localhost:*", "https://localhost:*",
                    "http://127.0.0.1:*", "https://127.0.0.1:*" };
@@ -75,6 +77,7 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--base" && i + 1 < argc) { base = argv[++i]; continue; }
         if (a == L"--print") { print = true; continue; }
         if (a == L"--service") { serviceOnly = true; continue; }
+        if (a == L"--debug-port" && i + 1 < argc) { debugPort = argv[++i]; continue; }
         if (a == L"--port" && i + 1 < argc) { so.port = (uint16_t)_wtoi(argv[++i]); continue; }
         if (a == L"--allow-origin" && i + 1 < argc) { so.origins.push_back(narrow(argv[++i])); continue; }
         if (a == L"--no-accelerator") { accelerator = false; continue; }
@@ -142,6 +145,7 @@ int wmain(int argc, wchar_t** argv) {
             L" --force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
             L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
             L" --no-first-run --no-default-browser-check --window-size=1600,900";
+        if (!debugPort.empty()) cmd += L" --remote-debugging-port=" + debugPort;
         if (print) { wprintf(L"%s\n", cmd.c_str()); return true; }
         service::allowOrigin(narrow(originOf(url)));
         STARTUPINFOW si = { sizeof(si) };
