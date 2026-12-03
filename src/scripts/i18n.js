@@ -38,7 +38,7 @@ function pickLanguage() {
     for (const c of candidates) {
         if (!c) continue;
         const code = c.toLowerCase().replace('-', '_');
-        if (FILES[code]) return code;
+        if (Object.hasOwn(FILES, code)) return code;
         const prefix = Object.keys(FILES).find(k => k.startsWith(code.split('_')[0] + '_'));
         if (prefix) return prefix;
     }
@@ -47,7 +47,7 @@ function pickLanguage() {
 
 let language = pickLanguage();
 let pluralRules = new Intl.PluralRules(toLocale(language));
-const loadDict = async code => { DICTS[code] ??= await FILES[code](); };
+const loadDict = async code => { if (Object.hasOwn(FILES, code)) DICTS[code] ??= await FILES[code](); };
 await Promise.all([loadDict(DEFAULT_LANGUAGE), loadDict(language)]);
 
 /** Current language code (e.g. de_de) */
@@ -57,7 +57,7 @@ export const getLocale = () => toLocale(language);
 
 /** Switch language (stored for the next visit; its file is loaded first); resolves false for unknown codes */
 export async function setLanguage(code) {
-    if (!FILES[code]) return false;
+    if (!Object.hasOwn(FILES, code)) return false;
     await loadDict(code);
     language = code;
     pluralRules = new Intl.PluralRules(toLocale(code));

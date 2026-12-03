@@ -14,7 +14,7 @@
   "dependencies": {
     "@pmndrs/upscaler": "^0.2.0",
     "@tailwindcss/vite": "^4.3.3",
-    "astro": "^7.3.5",
+    "astro": "^7.4.14",
     "cdt2d": "^1.0.0",
     "earcut": "^3.2.4",
     "lil-gui": "^0.21.0",

@@ -71,10 +71,13 @@ window.addEventListener('message', async e => {
         post({ id: m.id, result: true });
         return;
     }
-    if (!ALLOWED.has(m.call)) { post({ id: m.id, error: { message: `Unknown method ${m.call}`, code: 'bad-argument' } }); return; }
+    const unknown = () => post({ id: m.id, error: { message: `Unknown method ${m.call}`, code: 'bad-argument' } });
+    if (typeof m.call !== 'string' || !ALLOWED.has(m.call)) { unknown(); return; }
     try {
         await customElements.whenDefined('rindr-player');
-        const result = m.call === 'start' ? (await player.start(), true) : await player[m.call](...(m.args || []));
+        const method = player[m.call];
+        if (typeof method !== 'function') { unknown(); return; }
+        const result = m.call === 'start' ? (await player.start(), true) : await method.apply(player, Array.isArray(m.args) ? m.args : []);
         post({ id: m.id, result: result ?? null });
     } catch (err) {
         post({ id: m.id, error: { message: err?.message || String(err), code: err?.code ?? null } });

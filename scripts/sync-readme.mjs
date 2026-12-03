@@ -8,7 +8,7 @@ const root = new URL('../', import.meta.url);
 const readmeUrl = new URL('README.md', root);
 const about = JSON.parse(fs.readFileSync(new URL('src/i18n/en_us.json', root), 'utf8')).about;
 
-const cell = text => String(text).replace(/\|/g, '\\|');
+const cell = text => String(text).replace(/[\\|]/g, '\\$&');   // backslashes too: a "\" before a pipe would undo its escape
 const table = (title, items) => [
     `### ${title}`,
     '',

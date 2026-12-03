@@ -29,12 +29,18 @@ const parseDecls = text => {
 const colour = v => /^(none|currentcolor|transparent|inherit|url\()/i.test(v) ? v : 'currentColor';
 const value = (k, v) => (k === 'fill' || k === 'stroke' ? colour(v) : k === 'stroke-width' ? v.replace(/px$/, '') : v);
 
+/** replace until nothing matches any more (removing one match may join a new one, e.g. "<!<!---->--") */
+const stripAll = (text, re, by = '') => {
+    for (let prev; prev !== text;) { prev = text; text = text.replace(re, by); }
+    return text;
+};
+
 /** clean up the markup of an icon file (see above) */
 export function normalizeSvg(text) {
-    let svg = text.slice(text.indexOf('<svg')).replace(/<!--[\s\S]*?-->/g, '').replace(/<title>[\s\S]*?<\/title>/g, '');
+    let svg = stripAll(stripAll(text.slice(text.indexOf('<svg')), /<!--[\s\S]*?-->/g), /<title>[\s\S]*?<\/title>/g);
     // class rules of embedded style blocks (simple class selectors, as exported by vector programs)
     const rules = new Map();
-    svg = svg.replace(/<style[^>]*>([\s\S]*?)<\/style>/g, (_, css) => {
+    svg = stripAll(svg, /<style[^>]*>([\s\S]*?)<\/style>/g, (_, css) => {
         for (const [, sel, body] of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
             const decls = parseDecls(body);
             for (const s of sel.split(',')) {
