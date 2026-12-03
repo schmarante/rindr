@@ -367,8 +367,13 @@ Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen 
 Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server.
 
 **Stufe 7 – HQ-Beschleuniger (nativ).** RINDR-Render.exe rechnet den Megakernel des Pathtracers mit Hardware-Raytracing
-(D3D12, DXR 1.1 Inline-RayQuery) – ohne Link gestartet nur als Beschleuniger dieses Rechners, mit Link zusätzlich für die
-geöffnete Engine-/Render-Client-Seite (die Exe hängt `&native` an). Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,
+(D3D12, DXR 1.1 Inline-RayQuery). Start ohne Argument: Beschleuniger + RINDR als App-Fenster (`--base`, sonst die
+öffentliche Adresse; Profil `app`) mit `?native`; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
+Engine-/Render-Client-Fenster, ebenfalls mit `&native` (Origins der geöffneten Fenster erlaubt `service::allowOrigin`);
+das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
+Einstellung). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Weiterer Plan:
+die Exe hostet RINDR in WebView2 (Kanal + geteilter Speicher statt WebSocket); Linux: gleiches Verhalten mit dem
+installierten Chrome/Chromium, Kernel über Tint → SPIR-V (Vulkan, Ray-Query), WebSocket bleibt. Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,
 (2) entfernte Engine nutzt ihn (Exe mit Engine-Link: `&native` ✓, ungetestet auf zwei Rechnern), (3) Render-Slave mit
 aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Aufteilung: die Seite bleibt das Gehirn (Szene, Materialien, Kernel-WGSL, Bildkette, Entrauscher); die Exe ist eine

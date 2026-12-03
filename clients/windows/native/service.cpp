@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <map>
+#include <mutex>
 #include "service.h"
 #include "gpu.h"
 #include "json.h"
@@ -199,9 +201,25 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o) {
     }
 }
 
+static std::mutex originsLock;
+static std::vector<std::string> laterOrigins;
+
+void allowOrigin(const std::string& origin) {
+    std::lock_guard<std::mutex> lock(originsLock);
+    std::string o = origin;
+    std::transform(o.begin(), o.end(), o.begin(), [](unsigned char c) { return (char)tolower(c); });
+    laterOrigins.push_back(o);
+}
+
 bool run(const Options& o) {
     ws::Server server;
     server.allowedOrigins = o.origins;
+    server.alsoAllowed = [](const std::string& origin) {
+        std::string l = origin;
+        std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return (char)tolower(c); });
+        std::lock_guard<std::mutex> lock(originsLock);
+        return std::find(laterOrigins.begin(), laterOrigins.end(), l) != laterOrigins.end();
+    };
     uint16_t port = 0;
     for (uint16_t p : PORTS) if ((!o.port || p == o.port) && server.listen(p)) { port = p; break; }
     if (!port && o.port && server.listen(o.port)) port = o.port;

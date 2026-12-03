@@ -1,22 +1,22 @@
-// RINDR-Render.exe (clients/windows – build.bat) – a render computer for RINDR:
-//   without a link               the HQ accelerator of this computer: RINDR pages (the app with "use the accelerator",
-//                                an engine page, a render client) hand their path tracer's kernel runs to it – hardware
-//                                ray tracing on D3D12 (native/: service.h, gpu.h, kernel.h), 127.0.0.1:39821 (or the
-//                                next free of service::PORTS)
-//   …?engine#pair=<code>         the engine of a remote 3D window (docs/render-split.md stage 6) – from a UI page (?remote)
-//   …?render-client#pair=<code>  a render client of distributed rendering (docs/distributed.md) – from the settings of
-//                                 the master ("Distributed Rendering" > "Pair computer …"), renders buckets
-// With a link it opens it in Chrome or Edge as its own app window – own profile per kind, the high-performance GPU, no
-// throttling when the window is covered or in the background (else it stops drawing: no video, no buckets) – and runs the
-// accelerator for that page as well (the link gets "&native"). The page shows the answer code. The browser runs in a
-// job object: closing this window ends it.
-//   RINDR-Render.exe [<pairing link>] [--base <address>] [--gpus] [--print] [--port <n>] [--allow-origin <origin>]
-//                    [--no-accelerator] [--verbose]
+// RINDR-Render.exe (clients/windows – build.bat) – RINDR on a render computer, with the HQ accelerator of this computer
+// (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12, 127.0.0.1:39821 or
+// the next free of service::PORTS; docs/render-split.md stage 7). Pages it opens use it (&native).
+//   RINDR-Render.exe                     opens RINDR as an app window (--base, default the public address) with the
+//                                         accelerator; pairing links pasted into the console open their window as well
+//   …?engine#pair=<code>                 the engine of a remote 3D window (docs/render-split.md stage 6) – from a UI
+//                                         page (?remote)
+//   …?render-client#pair=<code>          a render client of distributed rendering (docs/distributed.md) – from the
+//                                         master's settings ("Distributed Rendering" > "Pair computer …"), renders buckets
+// Windows in Chrome or Edge as app windows – own profile per kind (app, engine, client), the high-performance GPU, no
+// throttling when covered or in the background (else it stops drawing: no video, no buckets). The browsers run in a job
+// object: closing the console ends them; closing the last window ends the program.
+//   RINDR-Render.exe [<pairing link>] [--base <address>] [--service] [--gpus] [--print] [--port <n>]
+//                    [--allow-origin <origin>] [--no-accelerator] [--verbose]
+// --service: the accelerator only, no window (RINDR in an ordinary browser uses it with the setting "HQ accelerator")
+// --base: RINDR from this address (app window; with a link: the same pairing code on the page of this address – the
+// render computer may not reach the address the other page came from, e.g. a development server)
 // --print: show the browser command only (nothing started)
-// --base: load the page from this address instead of the link's (the pages talk over WebRTC only – the render computer
-// may not reach the address the other page came from, e.g. a development server)
-// --allow-origin: one more address whose pages may use the accelerator (RINDR on an own server); the address of the
-// link is allowed by itself
+// --allow-origin: one more address whose pages may use the accelerator (the addresses of opened windows are allowed)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
@@ -48,6 +48,7 @@ static std::wstring findBrowser() {
 
 int wmain(int argc, wchar_t** argv) {
     SetConsoleTitleW(L"RINDR render computer");
+    setvbuf(stdout, nullptr, _IONBF, 0);   // (the accelerator's thread prints too – at once, also into a file)
     // the GPUs Windows offers in this session (a remote desktop session often gets only the integrated one)
     IDXGIFactory6* f = nullptr;
     if (SUCCEEDED(CreateDXGIFactory2(0, __uuidof(IDXGIFactory6), (void**)&f))) {
@@ -63,7 +64,7 @@ int wmain(int argc, wchar_t** argv) {
         wprintf(L"\n");
     }
     std::wstring link, base;
-    bool print = false, accelerator = true;
+    bool print = false, accelerator = true, serviceOnly = false;
     service::Options so;
     so.origins = { "https://schmarante.github.io", "https://rindr.dev.dasachtegebot.local", "http://localhost:*", "https://localhost:*",
                    "http://127.0.0.1:*", "https://127.0.0.1:*" };
@@ -73,6 +74,7 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--gpus") return 0;
         if (a == L"--base" && i + 1 < argc) { base = argv[++i]; continue; }
         if (a == L"--print") { print = true; continue; }
+        if (a == L"--service") { serviceOnly = true; continue; }
         if (a == L"--port" && i + 1 < argc) { so.port = (uint16_t)_wtoi(argv[++i]); continue; }
         if (a == L"--allow-origin" && i + 1 < argc) { so.origins.push_back(narrow(argv[++i])); continue; }
         if (a == L"--no-accelerator") { accelerator = false; continue; }
@@ -91,79 +93,116 @@ int wmain(int argc, wchar_t** argv) {
             accelerator = false;
         }
     }
-    if (link.empty() && !print) {
-        wprintf(L"Paste a pairing link from RINDR and press Enter - or just press Enter to run only as this computer's HQ accelerator:\n"
-                L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
-                L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n> ");
-        std::getline(std::wcin, link);
-    }
-    while (!link.empty() && iswspace(link.back())) link.pop_back();
-    while (!link.empty() && iswspace(link.front())) link.erase(0, 1);
-    if (link.empty()) {
-        if (!accelerator) { wprintf(L"Nothing to do. Press Enter to close."); getchar(); return 1; }
-        wprintf(L"HQ accelerator only. RINDR pages on this computer use it (Settings > Path tracing > \"Use the accelerator\").\n"
-                L"Close this window to stop.\n\n");
-        if (!service::run(so)) { wprintf(L"No port free - another RINDR-Render runs already?\n"); getchar(); return 1; }
-        return 0;
-    }
-    // which page: the engine of a remote 3D window or a render client (buckets)
-    const bool client = link.find(L"render-client") != std::wstring::npos;
-    const bool engine = !client && link.find(L"engine") != std::wstring::npos;
-    if ((!client && !engine) || link.find(L"#pair=") == std::wstring::npos) {
-        wprintf(L"\nThis is not a pairing link (it contains ?engine or ?render-client and #pair=). Press Enter to close.");
-        getchar();
-        return 1;
-    }
-    const wchar_t* page = client ? L"?render-client" : L"?engine";
-    if (!base.empty()) {
-        // the same pairing code on the page of another address
-        const size_t at = link.find(L"#pair=");
-        if (base.find(L'?') == std::wstring::npos) base += page;
-        link = base + link.substr(at);
-    }
-    // the page's own address may use the accelerator; the page uses it (&native)
-    {
-        size_t scheme = link.find(L"://");
-        size_t end = scheme == std::wstring::npos ? std::wstring::npos : link.find_first_of(L"/?#", scheme + 3);
-        if (end != std::wstring::npos) so.origins.push_back(narrow(link.substr(0, end)));
-        if (accelerator) link.insert(link.find(L"#pair="), L"&native");
-    }
-    wprintf(L"%s\n", client ? L"Render client for distributed rendering (buckets)." : L"Engine of a remote 3D window.");
+    const std::wstring appBase = base.empty() ? L"https://schmarante.github.io/rindr/" : base;
+    auto trim = [](std::wstring t) {
+        while (!t.empty() && iswspace(t.back())) t.pop_back();
+        while (!t.empty() && iswspace(t.front())) t.erase(0, 1);
+        return t;
+    };
+    auto originOf = [](const std::wstring& url) {
+        size_t scheme = url.find(L"://");
+        size_t end = scheme == std::wstring::npos ? std::wstring::npos : url.find_first_of(L"/?#", scheme + 3);
+        return end == std::wstring::npos ? url : url.substr(0, end);
+    };
+    auto withNative = [&](std::wstring url) {
+        if (!accelerator) return url;
+        size_t at = url.find(L'#');
+        std::wstring tail = at == std::wstring::npos ? L"" : url.substr(at);
+        if (at != std::wstring::npos) url.erase(at);
+        return url + (url.find(L'?') == std::wstring::npos ? L"?native" : L"&native") + tail;
+    };
+    // a pasted line: the URL of its window and its kind (app, engine, client), or empty when it is no pairing link
+    auto pairingPage = [&](std::wstring line, const wchar_t*& kind) -> std::wstring {
+        line = trim(line);
+        const bool client = line.find(L"render-client") != std::wstring::npos;
+        const bool engine = !client && line.find(L"engine") != std::wstring::npos;
+        if ((!client && !engine) || line.find(L"#pair=") == std::wstring::npos) return L"";
+        kind = client ? L"client" : L"engine";
+        if (!base.empty()) {   // the same pairing code on the page of another address
+            std::wstring b = base;
+            if (b.find(L'?') == std::wstring::npos) b += client ? L"?render-client" : L"?engine";
+            line = b + line.substr(line.find(L"#pair="));
+        }
+        return withNative(line);
+    };
     std::wstring browser = findBrowser();
     if (browser.empty()) {
-        MessageBoxW(nullptr, L"Neither Chrome nor Edge was found.", L"RINDR", MB_ICONERROR);
-        return 1;
+        if (print) { wprintf(L"Neither Chrome nor Edge was found.\n"); return 1; }
+        if (!link.empty() || !serviceOnly) { MessageBoxW(nullptr, L"Neither Chrome nor Edge was found.", L"RINDR", MB_ICONERROR); return 1; }
     }
-    // own profile per kind: an engine and a render client may run on this computer at the same time
-    std::wstring profile = folder(CSIDL_LOCAL_APPDATA) + L"\\RINDR-Render\\" + (client ? L"client" : L"engine");
-    SHCreateDirectoryExW(nullptr, profile.c_str(), nullptr);
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
     li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
-    std::wstring cmd = L"\"" + browser + L"\" --user-data-dir=\"" + profile + L"\" --app=\"" + link + L"\""
-        L" --force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
-        L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
-        L" --no-first-run --no-default-browser-check --window-size=1600,900";
-    if (print) { wprintf(L"%s\n", cmd.c_str()); return 0; }
+    // a window in its own profile per kind (an engine and a render client may run on this computer at the same time)
+    auto open = [&](const std::wstring& url, const wchar_t* kind) {
+        std::wstring profile = folder(CSIDL_LOCAL_APPDATA) + L"\\RINDR-Render\\" + kind;
+        SHCreateDirectoryExW(nullptr, profile.c_str(), nullptr);
+        std::wstring cmd = L"\"" + browser + L"\" --user-data-dir=\"" + profile + L"\" --app=\"" + url + L"\""
+            L" --force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
+            L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
+            L" --no-first-run --no-default-browser-check --window-size=1600,900";
+        if (print) { wprintf(L"%s\n", cmd.c_str()); return true; }
+        service::allowOrigin(narrow(originOf(url)));
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+            MessageBoxW(nullptr, L"Could not start the browser.", L"RINDR", MB_ICONERROR);
+            return false;
+        }
+        AssignProcessToJobObject(job, pi.hProcess);
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    };
+    // the first window: the pairing link given, else RINDR itself
+    std::wstring firstUrl;
+    const wchar_t* firstKind = L"app";
+    if (!link.empty()) {
+        firstUrl = pairingPage(link, firstKind);
+        if (firstUrl.empty()) {
+            wprintf(L"\nThis is not a pairing link (it contains ?engine or ?render-client and #pair=). Press Enter to close.");
+            getchar();
+            return 1;
+        }
+    } else if (!serviceOnly) firstUrl = withNative(appBase);
+    if (print) { if (!firstUrl.empty()) open(firstUrl, firstKind); return 0; }
+    if (serviceOnly) {
+        if (!accelerator) { wprintf(L"Nothing to do (no accelerator). Press Enter to close."); getchar(); return 1; }
+        wprintf(L"HQ accelerator only. RINDR in a browser on this computer uses it (Settings > Path tracing > \"HQ accelerator\").\n"
+                L"Close this window to stop.\n\n");
+        if (!service::run(so)) { wprintf(L"No port free - another RINDR-Render runs already?\n"); getchar(); return 1; }
+        return 0;
+    }
     // the accelerator in the background (another instance may serve already: then that one)
     if (accelerator) std::thread([so]() { if (!service::run(so)) wprintf(L"(accelerator: no port free - another instance serves)\n"); }).detach();
-    STARTUPINFOW si = { sizeof(si) };
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
-        MessageBoxW(nullptr, L"Could not start the browser.", L"RINDR", MB_ICONERROR);
-        return 1;
+    if (!open(firstUrl, firstKind)) return 1;
+    if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened%s.\n", accelerator ? L" with the HQ accelerator" : L"");
+    else wprintf(L"%s window opened. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
+                 !wcscmp(firstKind, L"client") ? L"in the master's settings (\"Connect\")" : L"in the interface");
+    wprintf(L"\nTo make this computer a render computer as well, paste a pairing link here and press Enter:\n"
+            L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
+            L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
+            L"Closing this window (or the last RINDR window) ends everything.\n> ");
+    // closing the last window ends the program (the first browser process hands over to its main process and ends:
+    // the job's processes count)
+    std::thread([job]() {
+        Sleep(5000);
+        for (;;) {
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION ai = {};
+            if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &ai, sizeof(ai), nullptr) || ai.ActiveProcesses == 0) ExitProcess(0);
+            Sleep(1000);
+        }
+    }).detach();
+    std::wstring line;
+    while (std::getline(std::wcin, line)) {
+        if (trim(line).empty()) { wprintf(L"> "); continue; }
+        const wchar_t* kind = L"engine";
+        std::wstring url = pairingPage(line, kind);
+        if (url.empty()) wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=).\n> ");
+        else if (open(url, kind)) wprintf(L"%s window opened - enter the answer code it shows on the other side.\n> ", !wcscmp(kind, L"client") ? L"Render client" : L"Engine");
     }
-    AssignProcessToJobObject(job, pi.hProcess);
-    ResumeThread(pi.hThread);
-    wprintf(L"Render window opened (%s).\nEnter the answer code it shows %s. Close this window to stop.\n", browser.c_str(),
-            client ? L"in the master's settings (\"Connect\")" : L"in the interface");
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    // the first browser process hands over to its main process and ends: keep running while the job has processes
-    for (;;) {
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION ai = {};
-        if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &ai, sizeof(ai), nullptr) || ai.ActiveProcesses == 0) break;
-        Sleep(1000);
-    }
-    return 0;
+    // no console input (started without one): run while windows are open
+    for (;;) Sleep(60000);
 }

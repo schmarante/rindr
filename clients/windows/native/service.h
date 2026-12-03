@@ -26,6 +26,9 @@ struct Options {
     bool verbose = false;
 };
 
+// a page address allowed from now on (a pairing link pasted while the service runs)
+void allowOrigin(const std::string& origin);
+
 // runs the service (blocks; false: no port free – another instance serves already)
 bool run(const Options& options);
 

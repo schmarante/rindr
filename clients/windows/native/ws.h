@@ -41,6 +41,7 @@ public:
     Connection* accept();
     void close();
     std::vector<std::string> allowedOrigins;   // exact or "scheme://host:*"
+    std::function<bool(const std::string&)> alsoAllowed;   // origins added while it runs
     std::string path = "/rindr";
 
 private:

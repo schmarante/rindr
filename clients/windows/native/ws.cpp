@@ -55,6 +55,7 @@ void Server::close() {
 }
 
 bool Server::originAllowed(const std::string& origin) const {
+    if (alsoAllowed && alsoAllowed(origin)) return true;
     std::string o = lower(origin);
     for (auto& allowed : allowedOrigins) {
         std::string a = lower(allowed);

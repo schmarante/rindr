@@ -1,40 +1,43 @@
 RINDR Render-Rechner
 ====================
 
-RINDR-Render.exe macht diesen Rechner zum Render-Rechner – je nach Link, den man ihm gibt:
+RINDR-Render.exe starten (Doppelklick): RINDR öffnet sich als eigenes Fenster und rechnet HQ mit Hardware-Raytracing
+in diesem Programm (HQ-Beschleuniger). Mehr ist nicht zu tun.
+
+Zusätzlich kann dieser Rechner Render-Rechner für ein anderes Gerät sein – dafür einen Kopplungs-Link in das
+Konsolenfenster von RINDR-Render.exe einfügen und Enter drücken (jederzeit, auch mehrere):
 
   A) Entferntes 3D-Fenster: dieser Rechner rechnet das 3D-Fenster, die Oberfläche läuft auf einem anderen Gerät
      (Laptop, Tablet …) und bekommt das Bild als Video.
   B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
      Master) rendert.
 
-Beide Geräte im selben lokalen Netz.
-
-Ohne Link gestartet (Enter ohne Eingabe) ist es der HQ-Beschleuniger dieses Rechners (C).
+Beide Geräte im selben lokalen Netz. Schließen des Konsolenfensters (oder des letzten RINDR-Fensters) beendet alles.
 
 A) Entferntes 3D-Fenster
 1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen (z.B. https://<RINDR-Adresse>/?remote).
    Es erscheint "Mit dem Render-Rechner verbinden" mit einem Link.
-2. Hier RINDR-Render.exe starten und den Link einfügen (oder: RINDR-Render.exe "<Link>").
+2. Den Link in das Konsolenfenster von RINDR-Render.exe einfügen, Enter (oder: RINDR-Render.exe "<Link>").
    Ein eigenes Fenster öffnet RINDR als Render-Rechner und zeigt einen Antwort-Code.
 3. Den Antwort-Code in der Oberfläche eintragen, "Verbinden".
 
 B) Verteiltes Rendern
 1. Auf dem Master: Einstellungen > Distributed Rendering > "Rechner koppeln …" – es erscheint ein Link.
-2. Hier RINDR-Render.exe starten und den Link einfügen. Das Fenster zeigt den Render-Client und einen Antwort-Code.
+2. Den Link in das Konsolenfenster von RINDR-Render.exe einfügen, Enter. Das Fenster zeigt den Render-Client und
+   einen Antwort-Code.
 3. Den Antwort-Code beim Master eintragen, "Verbinden". Der Rechner steht dann in der Client-Liste; beim Rendern mit
    "Verteilt rendern" (Render-Fenster) bekommt er Buckets. Die Szene samt Modelldateien kommt über die Verbindung.
 Mehrere Render-Slaves: auf jedem Rechner RINDR-Render.exe mit einem eigenen Link ("Rechner koppeln …" je Rechner).
-Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – zweimal starten.
+Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – beide Links einfügen.
 
 C) HQ-Beschleuniger
-RINDR-Render.exe starten und ohne Link Enter drücken. RINDR im Browser auf diesem Rechner rechnet HQ dann mit
-Hardware-Raytracing in diesem Programm: in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)"
-einschalten und die Seite neu laden. Die Zeile darunter zeigt, ob die Verbindung steht. Das erste Bild dauert einmal
-einige Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell.
-Mit A) oder B) läuft der Beschleuniger für das geöffnete Render-Fenster von selbst mit (--no-accelerator: ohne).
+Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige
+Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell. Grafikkarte mit
+Hardware-Raytracing nötig (sonst rechnet HQ wie gewohnt im Browser).
+RINDR in einem normalen Browser-Tab nutzt ihn auch: RINDR-Render.exe --service (nur der Beschleuniger, kein Fenster)
+starten, in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)" einschalten, Seite neu laden.
 Neben RINDR-Render.exe gehören tint.exe, dxc.exe, dxcompiler.dll und dxil.dll (liegen im Paket bei).
-Grafikkarte mit Hardware-Raytracing nötig (sonst rechnet HQ wie gewohnt im Browser).
+--no-accelerator: alles ohne Beschleuniger. --base <Adresse>: RINDR von einer anderen Adresse (eigener Server).
 
 Kann dieser Rechner die Adresse der anderen Seite nicht erreichen (z.B. ein Entwicklungs-Server auf dem Laptop):
    RINDR-Render.exe "<Link>" --base https://<andere RINDR-Adresse>/

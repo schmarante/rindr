@@ -106,30 +106,42 @@ class Accelerator {
     get forwardedThisRound() { return this._roundForwarded > 0; }
 
     async connect() {
+        // opened by RINDR-Render.exe (?native): it may still be starting – a few more tries
+        const tries = new URLSearchParams(location.search).has('native') ? 8 : 1;
+        for (let t = 0; t < tries; t++) {
+            if (t) await new Promise(resolve => setTimeout(resolve, 1000));
+            if (await this._tryPorts()) return;
+        }
+        this.state = 'off';
+        this.error = 'not reachable';
+        this.onChange?.();
+    }
+
+    async _tryPorts() {
         for (const port of PORTS) {
             const ws = await new Promise(resolve => {
                 const s = new WebSocket(`ws://127.0.0.1:${port}/rindr`);
                 s.binaryType = 'arraybuffer';
-                const timer = setTimeout(() => { s.close(); resolve(null); }, 1500);
+                // (the program answers once its GPU is ready – a moment after its start)
+                const timer = setTimeout(() => { s.close(); resolve(null); }, 5000);
                 s.onopen = () => { clearTimeout(timer); resolve(s); };
                 s.onerror = () => { clearTimeout(timer); resolve(null); };
             });
             if (!ws) continue;
             this._ws = ws;
             ws.onmessage = e => this._receive(e.data);
-            ws.onclose = () => this._lost('connection closed');
             try {
-                const { h } = await this._call({ op: 'hello' });
+                const { h } = await Promise.race([this._call({ op: 'hello' }),
+                    new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer')), 5000))]);
+                ws.onclose = () => this._lost('connection closed');
                 this.info = { adapter: h.adapter, rayTracing: !!h.rayTracing, port };
                 this.state = 'ready';
                 debugLog(`[Accelerator] ${h.adapter} on port ${port}, hardware ray tracing ${h.rayTracing ? 'yes' : 'no'}`);
                 this.onChange?.();
-                return;
+                return true;
             } catch { ws.close(); }
         }
-        this.state = 'off';
-        this.error = 'not reachable';
-        this.onChange?.();
+        return false;
     }
 
     _lost(reason) {
