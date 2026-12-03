@@ -24,6 +24,9 @@ export const RUNTIME = [
     { id: 'webIfc', name: 'web-ifc', license: 'MPL-2.0', url: 'https://github.com/ThatOpen/engine_web-ifc' },
     { id: 'coi', name: 'coi-serviceworker', license: 'MIT', url: 'https://github.com/gzuidhof/coi-serviceworker' },
     { id: 'ltcSheen', name: 'MaterialX, ltc-sheen (fuzz fits)', license: 'Apache-2.0', url: 'https://github.com/tizian/ltc-sheen' },
+    // in RINDR-Render.exe (clients/windows, HQ accelerator): the path tracer's WGSL → HLSL → DXIL
+    { id: 'tint', name: 'Tint (Dawn)', license: 'BSD-3-Clause', url: 'https://dawn.googlesource.com/dawn' },
+    { id: 'dxc', name: 'DirectX Shader Compiler', license: 'NCSA', url: 'https://github.com/microsoft/DirectXShaderCompiler' },
 ];
 // assets: HDRI environment maps (public/hdr)
 export const ASSETS = [

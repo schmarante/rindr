@@ -1,11 +1,12 @@
 // The settings window's sections (setup-menu.js builds the controls): path tracing, orbiting, tessellation, AI rendering,
 // BIM, distributed rendering, about. The renderer's settings come by name (options.get/set) – the same names a remote
 // engine would take; nothing here touches the engine's objects.
-//   buildSetupSections(setup, { hq, options, benchmark, tessellation, ki, bim, distributed, about }) – tessellation.built(control)
-//   gets the quality control as soon as it exists
+//   buildSetupSections(setup, { hq, options, benchmark, tessellation, ki, bim, distributed, about, accelerator }) –
+//   tessellation.built(control) gets the quality control as soon as it exists; accelerator (this browser's HQ accelerator,
+//   native/accelerator.js): { get wanted, set(on), status() → text, onChange(fn) }
 import { t } from '../i18n.js';
 
-export function buildSetupSections(setup, { hq, options, benchmark, tessellation, ki, bim, distributed, about }) {
+export function buildSetupSections(setup, { hq, options, benchmark, tessellation, ki, bim, distributed, about, accelerator }) {
     const opt = name => [() => options.get(name), v => options.set(name, v)];
     const pt = setup.addSection('pathtracing', t('setup.pathtracing'));
     pt.toggle(hq.supported ? t('setup.active') : t('setup.activeNoWebGpu'), () => hq.on, v => hq.set(v))
@@ -64,6 +65,17 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
         pt.toggle(t('setup.denoise'), ...opt('denoise'));
         pt.toggle(t('setup.upscale'), ...opt('upscale'));
         pt.range(t('setup.fsrSharpness'), ...opt('sharpness'), 0, 2, 0.01);
+        // HQ accelerator of this computer (RINDR-Render.exe): the setting and what it does now
+        if (accelerator) {
+            pt.toggle(t('setup.accelerator'), () => accelerator.wanted, v => { accelerator.set(v); status(); });
+            const line = document.createElement('div');
+            line.className = 'mt-1 text-white/40';
+            pt.append(line);
+            const status = () => { line.textContent = accelerator.status(); };
+            status();
+            accelerator.onChange(status);
+            pt.hint(t('setup.acceleratorHint'));
+        }
         // ?bench: benchmark of different path tracer variants (samples/s on the real GPU)
         if (benchmark) {
             const benchButton = pt.button(t('viewer.benchmark.start'), async () => {

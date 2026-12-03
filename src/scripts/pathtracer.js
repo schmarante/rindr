@@ -32,6 +32,7 @@ import { setBucketRegion } from './distributed/bucket.js';
 import { preparePassBuffer, setPassesEnabled, readPasses } from './light-passes.js';
 import { kernelFeatures } from './kernel-features.js';
 import { AdaptiveSampler, ADAPTIVE, setAdaptiveHandler } from './adaptive-sampling.js';
+import { getAccelerator } from './runtime.js';
 
 // environments up to this size get their importance-sampling table from the library directly (updateEnvironment)
 const SMALL_ENV_PIXELS = 512 * 512;
@@ -938,21 +939,28 @@ export class PathTracingView {
             pt.updateCamera();   // projection with the offset, reset (seed from the start like a full-frame render)
             const progress = () => backend._completedSamples + backend._tileProgress;
             let nextPartial = 1;
+            // HQ accelerator: the dispatches go there (not with light passes: their buffer is read here)
+            const accel = passes ? null : this._accelerator();
             // a compile started by this loop (kernel variant) skips the dispatches but counts them: go on until it is done
             while (progress() < samples || this._compiling || this._compiled) {
                 if (signal?.aborted) throw new DOMException('Bucket aborted', 'AbortError');
                 if (this._compiling) { await wait(50); continue; }   // kernel compiling asynchronously: wait
                 if (this._compiled) { this._compiled = false; pt.reset(); }   // skipped dispatches counted as samples
+                if (accel?.busy) { await wait(20); continue; }   // the scene going over to the accelerator
                 // as many samples this frame as the budget allows (a small bucket is one tile per sample)
                 const perFrame = Math.max(1, Math.floor(backend.frameBudget / (w * h)));
                 this.onUse?.();   // other players drew meanwhile
                 this._tracing = true;
+                this._accelScope = !!accel?.usable;
                 try {
                     for (let i = 0; i < perFrame && progress() < samples; i++) backend.update();
                 } finally {
                     this._tracing = false;
+                    this._accelScope = false;
                 }
-                await device.queue.onSubmittedWorkDone();   // one round on the GPU at a time (no queue piling up)
+                // one round on the GPU at a time (no queue piling up)
+                if (accel?.forwardedThisRound) await accel.endRound().catch(() => {});
+                else await device.queue.onSubmittedWorkDone();
                 onProgress?.(Math.min(progress() / samples, 1));
                 const done = Math.floor(progress());
                 if (onPartial && done >= nextPartial && done < samples) {
@@ -978,6 +986,11 @@ export class PathTracingView {
 
     /** float RGBA of a storage texture (rows top to bottom; the copy pads rows to 256 bytes) */
     async _readOutput(texture, w, h) {
+        const there = this._acceleratedOutput(texture);
+        if (there) {
+            const bytes = await there.accel.readTexture(there.gpu, w, h);
+            return new Float32Array(bytes.slice().buffer);
+        }
         const raw = await this.renderer.backend.copyTextureToBuffer(texture, 0, 0, w, h, 0);
         // three r187 already drops the row padding (copyTextureToBuffer); r186 returned the padded rows – removing it
         // again shifted every row for widths that are no multiple of 16 (buckets at the image edge, snapshots)
@@ -1173,15 +1186,28 @@ export class PathTracingView {
             pt.reset();
             this._firstSample ||= performance.now();
         }
+        // HQ accelerator (native/accelerator.js): its round still running or the picture coming back – the picture shown,
+        // nothing traced (the denoiser waits too: it needs the program's last picture)
+        const accel = this._accelerator();
+        if (accel?.busy) {
+            pt.pause = true;
+            try { pt.renderSample(); } finally { pt.pause = false; }
+            if (pt.fadeState < 1 || (this._holdShown && this._holdCover)) rasterize();
+            return true;
+        }
         this._prepareDenoiser();
         this._prepareMotionDenoiser();
         this._tracing = true;
+        // the samples of a still camera go to the program (orbiting stays here: its picture is needed every frame)
+        this._accelScope = !!accel?.usable && !this._motion;
         try {
             this._renderPathTraced(pt);
         } finally {
             this._tracing = false;
+            this._accelScope = false;
         }
-        this._readTimestamps();
+        if (accel?.forwardedThisRound) this._acceleratedRound(accel, pt);
+        else this._readTimestamps();
         if (this._compiling && !injected) { rasterize(); return true; }
         if (pt.fadeState < 1 || (this._holdShown && this._holdCover)) rasterize();
 
@@ -1502,6 +1528,45 @@ export class PathTracingView {
         // endless accumulation (maxSamples 0): fades out on its own
         if (pt.maxSamples <= 0) return radius >= 0.75 ? radius : 0;
         return Math.max(1, radius * (1 - 0.5 * Math.min(spp / pt.maxSamples, 1)));
+    }
+
+    // the page's HQ accelerator once it is there (its loss restarts the picture here)
+    // Its scope is the library's sample step only (backend.update: the megakernel, the adaptive sampler it calls) – not
+    // the image chain drawn in the same frame (filters, fade: they stay here)
+    _accelerator() {
+        const accel = getAccelerator();
+        if (!accel) return null;
+        if (!this._accelHooked) {
+            this._accelHooked = true;
+            accel.lostListeners.add(() => { if (this.pathTracer && this.ready) this.pathTracer.reset(); });
+        }
+        const backend = this.pathTracer?._pathTracer;
+        if (backend && !backend.__accelScoped) {
+            backend.__accelScoped = true;
+            const update = backend.update;
+            backend.update = (...a) => {
+                accel.scope = !!this._accelScope;
+                try { return update.apply(backend, a); } finally { accel.scope = false; }
+            };
+        }
+        return accel;
+    }
+
+    // a frame's samples ran on the program: its GPU time steers the budget (the browser's timestamps saw empty passes);
+    // the picture comes back into the output texture every so often and after the last sample (before the denoiser)
+    _acceleratedRound(accel, pt) {
+        this._skips = (this._skips || 0) + 1;   // drop the browser's timestamp read of this frame
+        const backend = pt._pathTracer;
+        const output = this.renderer.backend.get(backend.outputTarget)?.texture;
+        accel.endRound({ pull: output && accel.holds(output) ? [output] : [], final: this._isDone() }).then(r => {
+            if (r?.ms > 0) this._adapt(r.ms, false);
+        }, () => { /* lost: lostListeners restart */ });
+    }
+
+    /** the accelerator holds the up-to-date output (buckets: read there) */
+    _acceleratedOutput(texture) {
+        const accel = getAccelerator(), gpu = this.renderer.backend.get(texture)?.texture;
+        return accel && gpu && accel.holds(gpu) ? { accel, gpu } : null;
     }
 
     _renderPathTraced(pt) {

@@ -10,6 +10,8 @@ RINDR-Render.exe macht diesen Rechner zum Render-Rechner – je nach Link, den m
 
 Beide Geräte im selben lokalen Netz.
 
+Ohne Link gestartet (Enter ohne Eingabe) ist es der HQ-Beschleuniger dieses Rechners (C).
+
 A) Entferntes 3D-Fenster
 1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen (z.B. https://<RINDR-Adresse>/?remote).
    Es erscheint "Mit dem Render-Rechner verbinden" mit einem Link.
@@ -24,6 +26,15 @@ B) Verteiltes Rendern
    "Verteilt rendern" (Render-Fenster) bekommt er Buckets. Die Szene samt Modelldateien kommt über die Verbindung.
 Mehrere Render-Slaves: auf jedem Rechner RINDR-Render.exe mit einem eigenen Link ("Rechner koppeln …" je Rechner).
 Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – zweimal starten.
+
+C) HQ-Beschleuniger
+RINDR-Render.exe starten und ohne Link Enter drücken. RINDR im Browser auf diesem Rechner rechnet HQ dann mit
+Hardware-Raytracing in diesem Programm: in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)"
+einschalten und die Seite neu laden. Die Zeile darunter zeigt, ob die Verbindung steht. Das erste Bild dauert einmal
+einige Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell.
+Mit A) oder B) läuft der Beschleuniger für das geöffnete Render-Fenster von selbst mit (--no-accelerator: ohne).
+Neben RINDR-Render.exe gehören tint.exe, dxc.exe, dxcompiler.dll und dxil.dll (liegen im Paket bei).
+Grafikkarte mit Hardware-Raytracing nötig (sonst rechnet HQ wie gewohnt im Browser).
 
 Kann dieser Rechner die Adresse der anderen Seite nicht erreichen (z.B. ein Entwicklungs-Server auf dem Laptop):
    RINDR-Render.exe "<Link>" --base https://<andere RINDR-Adresse>/

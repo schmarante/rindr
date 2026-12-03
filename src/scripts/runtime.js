@@ -27,7 +27,27 @@ async function acquireAdapter(gpuRecovering, onWaiting, onWaitEnd) {
     return a;
 }
 
+// HQ accelerator of this computer (native/accelerator.js – RINDR-Render.exe): its hooks go on the WebGPU objects before
+// the renderer creates any – only when wanted (setting per browser or ?native); the module is loaded only then
+let accelerator = null;
+/** the page's accelerator (null: not wanted) */
+export const getAccelerator = () => accelerator;
+const ACCELERATOR_KEY = 'rindr.accelerator';
+/** wanted on this page: the setting (per browser) or ?native (RINDR-Render.exe opens its pages so) */
+export const acceleratorWanted = () => {
+    if (new URLSearchParams(location.search).has('native')) return true;
+    return acceleratorSetting();
+};
+/** the setting of this browser (takes effect at the next load: the hooks must be there before the renderer) */
+export const acceleratorSetting = () => { try { return localStorage.getItem(ACCELERATOR_KEY) === '1'; } catch { return false; } };
+export const setAcceleratorSetting = on => {
+    try { on ? localStorage.setItem(ACCELERATOR_KEY, '1') : localStorage.removeItem(ACCELERATOR_KEY); } catch { /* storage blocked */ }
+};
+
 async function createRuntime({ onWaiting, onWaitEnd } = {}) {
+    if (navigator.gpu && acceleratorWanted()) {
+        try { accelerator = (await import('./native/accelerator.js')).installAccelerator(); } catch (err) { console.warn('[Accelerator]', err); }
+    }
     const gpuRecovering = (() => { try { return sessionStorage.getItem('rindr.gpuLost') === '1'; } catch { return false; } })();
     const adapter = await acquireAdapter(gpuRecovering, onWaiting, onWaitEnd);
     // WebGPU present but no adapter: usually the browser withholds the GPU after a reset (until it is restarted

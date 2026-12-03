@@ -1,5 +1,6 @@
 @echo off
-rem builds RINDR-Render.exe next to this file (Visual Studio with the C++ build tools)
+rem builds RINDR-Render.exe next to this file (Visual Studio with the C++ build tools) and puts the accelerator's tools
+rem beside it: dxc.exe + dxcompiler.dll + dxil.dll from the Windows SDK, tint.exe from %TINT_EXE% (tint\build-tint.bat)
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 set VS=
@@ -13,5 +14,13 @@ if errorlevel 1 (
     for /d %%v in ("%VS%\VC\Tools\MSVC\*") do set VER=%%~nxv
     call "%VS%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=!VER:~0,5! >nul
 )
-cl /nologo /O2 /EHsc rindr-render.cpp /Fe:RINDR-Render.exe user32.lib dxgi.lib shell32.lib
-del /q rindr-render.obj 2>nul
+cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp ^
+  /Fe:RINDR-Render.exe user32.lib dxgi.lib d3d12.lib shell32.lib ws2_32.lib bcrypt.lib crypt32.lib
+if errorlevel 1 exit /b 1
+del /q *.obj 2>nul
+rem DXC from the newest Windows SDK
+set SDK=
+for /d %%k in ("C:\Program Files (x86)\Windows Kits\10\bin\10.*") do if exist "%%k\x64\dxc.exe" set SDK=%%k\x64
+if defined SDK (copy /y "!SDK!\dxc.exe" . >nul & copy /y "!SDK!\dxcompiler.dll" . >nul & copy /y "!SDK!\dxil.dll" . >nul) else echo DXC not found ^(Windows SDK^) - the accelerator needs dxc.exe next to RINDR-Render.exe
+if defined TINT_EXE (copy /y "%TINT_EXE%" tint.exe >nul) else if not exist tint.exe echo tint.exe missing - build it with tint\build-tint.bat and set TINT_EXE
+echo ok

@@ -13,3 +13,6 @@ tools/
 # built render computer launcher (clients/windows/build.bat)
 /clients/windows/*.exe
 /clients/windows/*.obj
+/clients/windows/*.dll
+/clients/windows/tint.exe
+/clients/windows/dxc.exe

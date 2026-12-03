@@ -364,7 +364,53 @@ Oberfläche eines entfernten 3D-Fensters). Öffnen ihn in Chrome/Edge (Linux: er
 steht das Video, wenn das Fenster verdeckt ist); listet die GPUs der Sitzung (Remotedesktop-Hinweis), Browser im
 Job-Objekt (Fenster schließen beendet alles). `--base <adresse>`: die Render-Seite von einer anderen Adresse (der
 Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC); `--print` zeigt nur den
-Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server. Offen: native Engine mit Hardware-Raytracing (`tests/render-server`).
+Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server.
+
+**Stufe 7 – HQ-Beschleuniger (nativ).** RINDR-Render.exe rechnet den Megakernel des Pathtracers mit Hardware-Raytracing
+(D3D12, DXR 1.1 Inline-RayQuery) – ohne Link gestartet nur als Beschleuniger dieses Rechners, mit Link zusätzlich für die
+geöffnete Engine-/Render-Client-Seite (die Exe hängt `&native` an). Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,
+(2) entfernte Engine nutzt ihn (Exe mit Engine-Link: `&native` ✓, ungetestet auf zwei Rechnern), (3) Render-Slave mit
+aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
+- Aufteilung: die Seite bleibt das Gehirn (Szene, Materialien, Kernel-WGSL, Bildkette, Entrauscher); die Exe ist eine
+  kleine entfernte GPU hinter einem WebSocket auf 127.0.0.1 (Ports 39821–39824, `service::PORTS`; 47821 war auf dem
+  Testrechner trotz freier Anzeige nicht bindbar – WSAEADDRINUSE) mit Origin-Liste (feste Adressen, localhost, die Adresse
+  des Links, `--allow-origin`). Protokoll `clients/windows/native/service.h`: Ressourcen per Schlüssel, Schreiben,
+  Kopieren, Kernel (WGSL), Dispatch mit Binding-Liste (einmal je Liste als „Set“, danach nur die Nummer), Lesen
+  (`half`: Float-Daten als Float16), Sync mit GPU-Zeit.
+- Exe (`clients/windows/native/`): `ws.cpp` (WebSocket-Server, Winsock + bcrypt), `kernel.cpp` (WGSL → `tint.exe` →
+  HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch wie `tests/render-server/patch-rt.cjs`, → `dxc.exe`
+  cs_6_6; Cache je WGSL im Prozess), `gpu.cpp` (Ressourcen, Root-Signatur je Kernel aus den Registern, Deskriptor-Ringe,
+  Zustände, Command-Lists ohne Warten mit drei Allocatoren, Upload-Arena je Liste – ein `CreateCommittedResource` je
+  Uniform-Schreiben kostete ~1 ms je Dispatch –, BLAS/TLAS aus den BVH-Puffern der Szene, neu gebaut, wenn einer
+  geschrieben wurde). `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
+  `clients/windows/tint/build-tint.bat` – Dawn, nur WGSL-Leser + HLSL-Schreiber; `shim/atlbase.h` ersetzt ATL).
+- Seite (`src/scripts/native/accelerator.js`, geladen von `runtime.js` vor dem Renderer – nur wenn gewollt: Einstellung
+  „HQ-Beschleuniger“ je Browser, wirkt nach Neuladen, oder `?native`): Hooks auf den WebGPU-Objekten (Puffer bekommen
+  `COPY_SRC`). Die Ressourcen des Megakernels werden gespiegelt – einmal kopiert (Übergabe, sobald die Exe den Kernel hat:
+  eine nach der anderen, Pfad wartet), danach CPU-Schreibvorgänge und Kopien zwischen gespiegelten Ressourcen mitgeschickt.
+  Megakernel-Dispatches im Gültigkeitsbereich (`scope` = nur `backend.update()` des Pathtracers, ohne Orbit) laufen nur
+  dort. Jede Spiegelung ist gleich, „dirty“ (hier neuer: vor der nächsten Nutzung dort neu kopiert) oder „exe“ (dort
+  neuer: nie von hier überschrieben). Andere Kernel: lesen/schreiben sie exe-Daten im Sample-Schritt → laufen dort mit
+  (adaptiver Sampler: Fehlerkarte, Markierung), überschreiben sie exe-Daten ohne sie zu lesen → dort mit, danach gleich
+  (Nullsetzen beim Neustart); sonst nur hier. Was ein Kernel schreibt, steht im WGSL (Zuweisung, `&name`,
+  `textureStore`) – three.js deklariert Puffer read_write, auch wenn nur gelesen wird; ohne das galt die ganze Szene als
+  geschrieben (9 GB Uploads). Rücklesungen des Browsers (Kopie aus exe-Daten in einen Lesepuffer) füllt `mapAsync` mit den
+  Daten der Exe (adaptive Zähler).
+- Bild: nach jeder Runde (Frame) `endRound`, höchstens 2 Runden unterwegs; das Zwischenbild kommt als Float16 in die
+  Ausgabetextur zurück (alle 250 ms, seltener wenn es lange dauert – höchstens ~20 % der Zeit), nach dem letzten Sample
+  exakt samt allem, was dort neuer ist (danach Entrauscher wie gewohnt). Solange Runden/Rückholen laufen, zeigt `render()`
+  nur das Bild (`pt.pause`). Buckets (`renderRegion`, nicht mit Licht-Passes): Ergebnis direkt aus der Exe. Verlust der
+  Verbindung oder ein Fehler dort → `lostListeners` → Neustart des Bildes im Browser.
+- Verworfen: Weiterleiten des ganzen Bildes per Video/Tiles statt WebGPU-Ebene (dann wäre die Bildkette doppelt);
+  „Kernel, die exe-Daten lesen, laufen dort“ ohne Eingrenzung auf den Sample-Schritt – erfasste die Bildkette
+  (Kuwahara, Überblendung), deren Texturen wurden laufend kopiert, der Browser lief aus dem Speicher für Lesepuffer.
+- Messung (RTX 3080, Beispielszene 1600 × 900, Kamera ruht, `tests/render-split/native-rate-test.cjs`): Browser
+  14 Samples/s, Beschleuniger 39 Samples/s (Exe zu ~80 % ausgelastet; ~10 ms je Dispatch). Buckets 32 Samples:
+  128 px 34 ms statt 49–84 ms, 256 px 71 ms statt 114–163 ms. Bild gegen Browser 0,03 % mittlere Abweichung
+  (Hardware-Dreieckstest statt Software-BVH: einzelne Ausreißer an anderer Stelle; Browser gegen Browser bitgleich).
+  Erstes Bild über die Exe nach ~6–13 s (Kernel kompilieren: Tint 0,4 s, DXC 6,5 s, Treiber ~5 s; dann 0,4 GB Szene).
+- Offen: Kompilat auf Platte cachen (Start ~6–13 s), Licht-Passes über die Exe, das Zwischenbild ohne Blockieren der
+  Runden, Mehr-GPU, Stufen (2)–(4).
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
 
@@ -381,6 +427,12 @@ Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server. Of
   (`server.js`, Ports 8401/8402, Modell-Links in `tests/render-split/models`), `run.js` (19 Szenarien), `compare.js A1 B
   --ref A2`. Dazu Lint: `eslint --no-eslintrc -c tools/player-check/eslintrc.json` (no-undef über alle Skripte – fängt
   beim Verschieben fehlende Variablen) und ein unabhängiges Review je Schritt (altes gegen neues Verhalten).
+- HQ-Beschleuniger (RINDR-Render.exe ohne Link gestartet): `native-service-test.cjs <szene> <referenz.bin>` (Protokoll
+  ohne Browser: aufgenommene Szene aus `tests/render-server/scenes`, Bild bitgleich zur Referenz), `native-hq-test.cjs`
+  (eine Seite, A/B über `getAccelerator().paused`: Samples/s, gleiche N Samples verglichen; `ADAPTIVE=0`),
+  `native-rate-test.cjs` (getrennte Ladevorgänge, eingeschwungen), `native-flow-test.cjs` (HQ bis fertig, Orbit,
+  Bucket-Job – je ohne/mit). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
+  `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):
   `sg-test.cjs` (Scene Graph: 29 Schritte Klicks/Tasten – Zeilen, Häkchen, Auswahl, ausgeblendete Teile, Kamera),
   `props-test.cjs` + `props-compare.cjs` (Eigenschaften-Panel: 121 Schritte über die Felder des Panels – nach jedem

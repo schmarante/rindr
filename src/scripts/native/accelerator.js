@@ -1,0 +1,780 @@
+// HQ accelerator: the path tracer's megakernel runs on RINDR-Render.exe of this computer (clients/windows – D3D12 with
+// hardware ray tracing, native/service.h) instead of in the browser. The page stays the brain (scene, materials, the
+// kernel's WGSL); the program is a small GPU of its own behind a WebSocket on 127.0.0.1 (docs/render-split.md
+// "HQ-Beschleuniger").
+// How: hooks on the WebGPU objects (installed by runtime.js at the start, before the renderer creates anything – only
+// when wanted: setting or ?native) know every buffer, texture, view, sampler, bind group and pipeline. The megakernel's resources are
+// mirrored in the program (copied once – snapshot – then kept up to date: CPU writes and copies between mirrored
+// resources are sent along); its dispatches inside a forwarding scope (pathtracer.js: the view's samples, renderRegion)
+// run only there. Other kernels writing a mirrored resource run in both when the program has them compiled (the
+// library's zero-out kernels at a restart), else the resource is marked and copied again before the next dispatch there.
+// The picture comes back on request (pull: into the browser's texture – the image chain as usual; readTexture: buckets).
+// Rounds: the path tracer ends each frame's dispatches with endRound() – busy until the program finished them (and,
+// every PULL_MS and at the last sample, the picture is back).
+import { debugLog } from '../log.js';
+
+const PORTS = [39821, 39822, 39823, 39824];   // as service::PORTS (clients/windows/native/service.h)
+const PULL_MS = 250;   // at most this often an intermediate picture comes back – less often when that takes long (PULL_SHARE)
+const PULL_SHARE = 0.2;
+const SMALL_BUFFER = 256 * 1024;   // mirrored on demand for a kernel run in both (uniforms)
+const CHUNK = 16 << 20;
+const BPP = { rgba32float: 16, rgba32uint: 16, rgba32sint: 16, rgba16float: 8, rgba16uint: 8, rg32float: 8, rg32uint: 8, rgba8unorm: 4,
+    'rgba8unorm-srgb': 4, bgra8unorm: 4, rgba8uint: 4, r32uint: 4, r32sint: 4, r32float: 4, rg16float: 4, r16float: 2, r8unorm: 1,
+    rg8unorm: 2, rgb10a2unorm: 4, rg11b10ufloat: 4 };
+const isMega = code => code.length > 100000 && code.includes('rindr_bucket');
+
+// the bindings a kernel really writes ("group:binding"), from its WGSL – three.js declares storage buffers read_write
+// also when the kernel only reads them (the layout says writable for the whole scene): an assignment to an element,
+// a pointer to it (atomics, arguments) or a textureStore; writeOnly: storage textures it cannot read (a restart's
+// zero-out kernels). null: declarations not understood (the layout decides, everything counts as read)
+const writesCache = new Map();
+function writesOf(code) {
+    if (writesCache.has(code)) return writesCache.get(code);
+    const decl = /@(binding|group)\(\s*(\d+)\s*\)\s*@(binding|group)\(\s*(\d+)\s*\)\s*var(<[^>]*>)?\s+(\w+)\s*:\s*([^;]+);/g;
+    const writes = new Set(), writeOnly = new Set();
+    let m, seen = 0;
+    while ((m = decl.exec(code))) {
+        seen++;
+        const binding = m[1] === 'binding' ? m[2] : m[4], group = m[1] === 'group' ? m[2] : m[4];
+        const space = m[5] || '', name = m[6], type = m[7];
+        const esc = name.replace(/[$]/g, '\\$&');
+        let written = false;
+        if (/read_write/.test(space)) {
+            written = new RegExp(`(^|[^\\w.])${esc}\\b[^;{}]*?\\]\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code)
+                || new RegExp(`&\\s*\\(?\\s*${esc}\\b`).test(code)
+                || new RegExp(`(^|[^\\w.])${esc}\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code);
+        } else if (/texture_storage/.test(type)) {
+            written = !/,\s*read\s*>/.test(type) && new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code);
+            if (/,\s*write\s*>/.test(type)) writeOnly.add(`${group}:${binding}`);
+        }
+        if (written) writes.add(`${group}:${binding}`);
+    }
+    const out = seen ? { writes, writeOnly } : null;
+    writesCache.set(code, out);
+    return out;
+}
+
+const origin3 = v => (Array.isArray(v) ? [v[0] || 0, v[1] || 0, v[2] || 0] : [v?.x || 0, v?.y || 0, v?.z || 0]);
+
+let instance = null;
+/** the accelerator of this page (null: not wanted) */
+export const getAccelerator = () => instance;
+
+/** installs the hooks (before the WebGPU device exists) and connects in the background */
+export function installAccelerator() {
+    if (instance || typeof GPUDevice === 'undefined') return instance;
+    instance = new Accelerator();
+    instance.connect();
+    return instance;
+}
+
+class Accelerator {
+    constructor() {
+        this.state = 'connecting';   // connecting | ready | off (not reachable / failed)
+        this.info = null;            // { adapter, rayTracing }
+        this.error = '';
+        this.scope = false;          // pathtracer.js: megakernel dispatches go to the program
+        this.paused = false;         // everything in the browser (A/B tests: tests/render-split/native-hq-test.cjs)
+        this.lostListeners = new Set();   // () => void – the program's pictures are gone (restart in the browser)
+        this.onChange = null;        // () => void – state changed (settings show it)
+        this._meta = new WeakMap();
+        this._id = 1;
+        this._mirrors = new Map();   // key → { obj, dirty }
+        this._kernels = new Map();   // WGSL → { state: 'compiling' | 'ready' | 'failed', id }
+        this._sets = new Map();      // binding list (JSON) → its number there
+        this._queue = [];
+        this._pumping = false;
+        this._req = 1;
+        this._waiting = new Map();
+        this._roundForwarded = 0;
+        this._inFlight = 0;
+        this._pulling = false;
+        this._lastPull = 0;
+        this._pullEvery = PULL_MS;
+        this._handover = null;
+        this.stats = { dispatches: 0, gpuMs: 0, rounds: 0, uploaded: 0, pulled: 0, byKey: {}, dirty: {}, kernels: {}, pulls: 0, pullMs: 0, syncMs: 0 };
+        this._install();
+    }
+
+    /** the program can take the megakernel (hardware ray tracing – without it the browser is as fast) */
+    get usable() { return this.state === 'ready' && !!this.info?.rayTracing && !this.paused; }
+    /** rounds or a picture on the way: the path tracer waits (shows the last picture) */
+    get busy() { return this._inFlight > 1 || this._pulling || !!this._handover; }
+    /** the program has the texture and it is up to date there */
+    holds(obj) { const m = this._mirrors.get(this._key(obj)); return !!m && !m.dirty && this.state === 'ready'; }
+    /** megakernel dispatches went to the program since the last endRound() */
+    get forwardedThisRound() { return this._roundForwarded > 0; }
+
+    async connect() {
+        for (const port of PORTS) {
+            const ws = await new Promise(resolve => {
+                const s = new WebSocket(`ws://127.0.0.1:${port}/rindr`);
+                s.binaryType = 'arraybuffer';
+                const timer = setTimeout(() => { s.close(); resolve(null); }, 1500);
+                s.onopen = () => { clearTimeout(timer); resolve(s); };
+                s.onerror = () => { clearTimeout(timer); resolve(null); };
+            });
+            if (!ws) continue;
+            this._ws = ws;
+            ws.onmessage = e => this._receive(e.data);
+            ws.onclose = () => this._lost('connection closed');
+            try {
+                const { h } = await this._call({ op: 'hello' });
+                this.info = { adapter: h.adapter, rayTracing: !!h.rayTracing, port };
+                this.state = 'ready';
+                debugLog(`[Accelerator] ${h.adapter} on port ${port}, hardware ray tracing ${h.rayTracing ? 'yes' : 'no'}`);
+                this.onChange?.();
+                return;
+            } catch { ws.close(); }
+        }
+        this.state = 'off';
+        this.error = 'not reachable';
+        this.onChange?.();
+    }
+
+    _lost(reason) {
+        if (this.state === 'off') return;
+        const had = this._mirrors.size > 0;
+        this.state = 'off';
+        this.error = reason;
+        console.warn(`[Accelerator] off: ${reason}`);
+        this._mirrors.clear();
+        this._queue.length = 0;
+        for (const w of this._waiting.values()) w.reject(new Error(reason));
+        this._waiting.clear();
+        this._inFlight = 0;
+        this._pulling = false;
+        this._handover = null;
+        try { this._ws?.close(); } catch { /* closed */ }
+        this.onChange?.();
+        if (had) for (const f of this.lostListeners) f();
+    }
+
+    // --- protocol: [u32 header length][header JSON][payload] ---
+    _frame(header, payload) {
+        const h = new TextEncoder().encode(JSON.stringify(header));
+        const out = new Uint8Array(4 + h.length + (payload?.byteLength ?? 0));
+        new DataView(out.buffer).setUint32(0, h.length, true);
+        out.set(h, 4);
+        if (payload) out.set(payload, 4 + h.length);
+        return out;
+    }
+    _receive(data) {
+        const len = new DataView(data).getUint32(0, true);
+        const h = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, len)));
+        const payload = new Uint8Array(data, 4 + len);
+        if (h.op === 'error' && !this._waiting.has(h.req)) { this._lost(`${h.command}: ${h.message}`); return; }
+        const w = this._waiting.get(h.req);
+        if (!w) return;
+        this._waiting.delete(h.req);
+        if (h.op === 'error') w.reject(new Error(h.message));
+        else w.resolve({ h, payload });
+    }
+    // in order with everything queued; payload: bytes, or a function returning a promise of them (snapshots)
+    _send(header, payload) {
+        if (this.state === 'off') return;
+        this._queue.push({ header, payload });
+        // not at once: a snapshot's copy is submitted at the end of the submit being handled – mapping its staging buffer
+        // before would read it too early
+        queueMicrotask(() => this._pump());
+    }
+    _call(header, payload) {
+        const req = this._req++;
+        const p = new Promise((resolve, reject) => this._waiting.set(req, { resolve, reject }));
+        if (this.state === 'connecting') this._ws.send(this._frame({ ...header, req }));
+        else this._send({ ...header, req }, payload);
+        return p;
+    }
+    async _pump() {
+        if (this._pumping) return;
+        this._pumping = true;
+        try {
+            while (this._queue.length && this.state !== 'off') {
+                const { header, payload } = this._queue.shift();
+                let data = typeof payload === 'function' ? await payload() : payload;
+                if (this.state === 'off') break;
+                if (data && header.op === 'writeBuffer' && data.byteLength > CHUNK) {
+                    for (let o = 0; o < data.byteLength; o += CHUNK) {
+                        await this._room();
+                        this._ws.send(this._frame({ ...header, offset: header.offset + o }, data.subarray(o, Math.min(o + CHUNK, data.byteLength))));
+                    }
+                    this._count(header, data.byteLength);
+                    continue;
+                }
+                if (Array.isArray(data)) {   // texture: one write per mip
+                    for (const part of data) { await this._room(); this._ws.send(this._frame({ ...header, ...part.header }, part.bytes)); this._count(header, part.bytes.byteLength); }
+                    continue;
+                }
+                await this._room();
+                this._ws.send(this._frame(header, data));
+                if (data) this._count(header, data.byteLength);
+            }
+        } catch (err) {
+            this._lost(err?.message || String(err));
+        } finally {
+            this._pumping = false;
+        }
+    }
+    _count(header, bytes) {
+        this.stats.uploaded += bytes;
+        const k = `${header.op} ${header.key}${header.snapshot ? ' (copy)' : ''}`;
+        const e = (this.stats.byKey[k] ||= { n: 0, bytes: 0 });
+        e.n++;
+        e.bytes += bytes;
+    }
+    async _room() {
+        while (this._ws.bufferedAmount > 64 << 20) await new Promise(resolve => setTimeout(resolve, 2));
+    }
+
+    // --- hooks ---
+    _m(o) { let m = this._meta.get(o); if (!m) { m = { id: this._id++ }; this._meta.set(o, m); } return m; }
+
+    _install() {
+        const self = this, O = this._orig = {};
+        const wrap = (proto, name, fn) => {
+            const orig = proto[name];
+            if (!orig) return;
+            O[name] = orig;
+            proto[name] = function (...a) { return fn.call(this, orig, ...a); };
+        };
+        wrap(GPUDevice.prototype, 'createBuffer', function (orig, d) {
+            const dd = { ...d };
+            if (!(d.usage & (GPUBufferUsage.MAP_READ | GPUBufferUsage.MAP_WRITE))) dd.usage |= GPUBufferUsage.COPY_SRC;
+            const b = orig.call(this, dd);
+            Object.assign(self._m(b), { kind: 'buffer', device: this });
+            return b;
+        });
+        wrap(GPUDevice.prototype, 'createTexture', function (orig, d) {
+            const dd = { ...d };
+            if ((d.sampleCount || 1) === 1 && BPP[d.format]) dd.usage |= GPUTextureUsage.COPY_SRC;
+            const t = orig.call(this, dd);
+            Object.assign(self._m(t), { kind: 'texture', device: this });
+            return t;
+        });
+        wrap(GPUTexture.prototype, 'createView', function (orig, d) {
+            const v = orig.call(this, d);
+            Object.assign(self._m(v), { kind: 'view', texture: this, desc: d ? { ...d } : {} });
+            return v;
+        });
+        wrap(GPUDevice.prototype, 'createSampler', function (orig, d) {
+            const s = orig.call(this, d);
+            Object.assign(self._m(s), { kind: 'sampler', desc: d ? { ...d } : {} });
+            return s;
+        });
+        wrap(GPUDevice.prototype, 'createBindGroupLayout', function (orig, d) {
+            const l = orig.call(this, d);
+            const writable = new Set();
+            for (const e of d.entries || []) if (e.buffer?.type === 'storage' || (e.storageTexture && e.storageTexture.access !== 'read-only')) writable.add(e.binding);
+            Object.assign(self._m(l), { kind: 'layout', writable });
+            return l;
+        });
+        wrap(GPUDevice.prototype, 'createBindGroup', function (orig, d) {
+            const g = orig.call(this, d);
+            const writable = self._meta.get(d.layout)?.writable ?? null;   // null: unknown → all writable
+            Object.assign(self._m(g), { kind: 'bindGroup', entries: d.entries.map(e => ({ binding: e.binding, resource: e.resource, writable: !writable || writable.has(e.binding) })) });
+            return g;
+        });
+        wrap(GPUDevice.prototype, 'createShaderModule', function (orig, d) {
+            const m = orig.call(this, d);
+            self._m(m).code = d.code;
+            return m;
+        });
+        // (three.js reuses and resets the descriptor right after the call – read it first)
+        const code = d => self._meta.get(d?.compute?.module)?.code;
+        wrap(GPUDevice.prototype, 'createComputePipeline', function (orig, d) { const c = code(d); const p = orig.call(this, d); self._pipeline(p, c); return p; });
+        wrap(GPUDevice.prototype, 'createComputePipelineAsync', function (orig, d) { const c = code(d); return orig.call(this, d).then(p => { self._pipeline(p, c); return p; }); });
+        wrap(GPUBuffer.prototype, 'destroy', function (orig) { self._release(this); return orig.call(this); });
+        wrap(GPUTexture.prototype, 'destroy', function (orig) { self._release(this); return orig.call(this); });
+        // encoders: their commands recorded, handled at the submit (queue order)
+        const ops = enc => (self._m(enc).ops ||= []);
+        wrap(GPUCommandEncoder.prototype, 'beginComputePass', function (orig, d) { const p = orig.call(this, d); Object.assign(self._m(p), { encoder: this, groups: [] }); return p; });
+        wrap(GPUCommandEncoder.prototype, 'beginRenderPass', function (orig, d) {
+            if (self.state === 'ready') for (const a of [...(d.colorAttachments || []), d.depthStencilAttachment]) {
+                const t = a && self._meta.get(a.view)?.texture;
+                if (t) ops(this).push({ op: 'written', obj: t, why: 'render pass' });
+            }
+            return orig.call(this, d);
+        });
+        wrap(GPUCommandEncoder.prototype, 'copyBufferToBuffer', function (orig, src, so, dst, dO, size) {
+            if (self.state === 'ready') {
+                // (newer form: copyBufferToBuffer(src, dst[, size]))
+                if (so instanceof GPUBuffer) ops(this).push({ op: 'copyBuffer', src, srcOffset: 0, dst: so, dstOffset: 0, size: dst ?? Math.min(src.size, so.size) });
+                else ops(this).push({ op: 'copyBuffer', src, srcOffset: so, dst, dstOffset: dO, size: size ?? src.size - so });
+            }
+            return orig.call(this, src, so, dst, dO, size);
+        });
+        wrap(GPUCommandEncoder.prototype, 'copyTextureToTexture', function (orig, src, dst, size) {
+            if (self.state === 'ready') ops(this).push({ op: 'copyTexture', src: { ...src }, dst: { ...dst }, size: self._extent(size) });
+            return orig.call(this, src, dst, size);
+        });
+        wrap(GPUCommandEncoder.prototype, 'copyTextureToBuffer', function (orig, src, dst, size) {
+            if (self.state === 'ready') ops(this).push({ op: 'readTexture', src: { ...src }, dst: { ...dst }, size: self._extent(size) });
+            return orig.call(this, src, dst, size);
+        });
+        wrap(GPUBuffer.prototype, 'mapAsync', function (orig, mode, offset = 0, size) {
+            const m = self._meta.get(this), patches = m?.patches;
+            if (!patches?.length || self.state !== 'ready') return orig.call(this, mode, offset, size);
+            m.patches = null;
+            const patch = self._patch(this, patches, offset);
+            return orig.call(this, mode, offset, size).then(async () => {
+                const mapped = m.mapped = O.getMappedRange.call(this, offset);
+                try { await (await patch)(mapped); } catch (err) { console.warn('[Accelerator] read-back', err); }
+            });
+        });
+        wrap(GPUBuffer.prototype, 'getMappedRange', function (orig, ...a) {
+            const m = self._meta.get(this);
+            return m?.mapped ?? orig.call(this, ...a);
+        });
+        wrap(GPUBuffer.prototype, 'unmap', function (orig) {
+            const m = self._meta.get(this);
+            if (m) m.mapped = null;
+            return orig.call(this);
+        });
+        wrap(GPUCommandEncoder.prototype, 'copyBufferToTexture', function (orig, src, dst, size) {
+            if (self.state === 'ready') ops(this).push({ op: 'written', obj: dst.texture, why: 'copyBufferToTexture' });
+            return orig.call(this, src, dst, size);
+        });
+        wrap(GPUCommandEncoder.prototype, 'clearBuffer', function (orig, buffer, ...r) {
+            if (self.state === 'ready') ops(this).push({ op: 'written', obj: buffer, why: 'clearBuffer' });
+            return orig.call(this, buffer, ...r);
+        });
+        wrap(GPUCommandEncoder.prototype, 'finish', function (orig, d) {
+            const cb = orig.call(this, d);
+            const m = self._meta.get(this);
+            if (m?.ops) self._m(cb).ops = m.ops;
+            return cb;
+        });
+        wrap(GPUComputePassEncoder.prototype, 'setPipeline', function (orig, p) { self._m(this).pipeline = p; return orig.call(this, p); });
+        wrap(GPUComputePassEncoder.prototype, 'setBindGroup', function (orig, i, g, ...r) { self._m(this).groups[i] = g; return orig.call(this, i, g, ...r); });
+        wrap(GPUComputePassEncoder.prototype, 'dispatchWorkgroups', function (orig, x, y = 1, z = 1) {
+            if (self.state !== 'ready') return orig.call(this, x, y, z);
+            const pass = self._meta.get(this), pm = self._meta.get(pass?.pipeline);
+            const op = { op: 'dispatch', pipeline: pass?.pipeline, groups: [...(pass?.groups || [])], dims: [x, y, z], forwarded: false, scope: self.scope };
+            if (pm?.mega) {
+                pm.lastGroups = op.groups;
+                if (self.scope && self.usable && !self._handover && self._kernels.get(pm.code)?.state === 'ready') op.forwarded = true;
+                else if (self.usable) self._kernel(pm);
+            }
+            ops(pass.encoder).push(op);
+            if (op.forwarded) { self._roundForwarded++; return undefined; }
+            return orig.call(this, x, y, z);
+        });
+        wrap(GPUComputePassEncoder.prototype, 'dispatchWorkgroupsIndirect', function (orig, ...a) {
+            if (self.state === 'ready') {
+                const pass = self._meta.get(this);
+                ops(pass.encoder).push({ op: 'dispatch', pipeline: pass.pipeline, groups: [...pass.groups], indirect: true });
+            }
+            return orig.call(this, ...a);
+        });
+        wrap(GPUQueue.prototype, 'writeBuffer', function (orig, buffer, offset, data, dataOffset = 0, size) {
+            const r = orig.call(this, buffer, offset, data, dataOffset, size);
+            const key = self._key(buffer);
+            if (self.state === 'ready' && !self._own && self._mirrors.has(key)) {
+                const unit = ArrayBuffer.isView(data) ? data.BYTES_PER_ELEMENT : 1;
+                const base = ArrayBuffer.isView(data) ? data.byteOffset : 0;
+                const all = ArrayBuffer.isView(data) ? data.byteLength : data.byteLength;
+                const start = dataOffset * unit, bytes = size != null ? size * unit : all - start;
+                const src = new Uint8Array(ArrayBuffer.isView(data) ? data.buffer : data, base + start, bytes);
+                self._send({ op: 'writeBuffer', key, offset }, src.slice());
+                if (offset === 0 && bytes >= buffer.size) Object.assign(self._mirrors.get(key), { exe: false, dirty: false });   // whole: the same in both
+            }
+            return r;
+        });
+        wrap(GPUQueue.prototype, 'writeTexture', function (orig, dst, data, layout, size) {
+            const r = orig.call(this, dst, data, layout, size);
+            const key = self._key(dst.texture);
+            if (self.state === 'ready' && !self._own && self._mirrors.has(key)) {
+                const [w, h, d] = self._extent(size), bpp = BPP[dst.texture.format];
+                const src = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+                const row = w * bpp, bpr = layout.bytesPerRow ?? row, rpi = layout.rowsPerImage ?? h, base = layout.offset ?? 0;
+                const out = new Uint8Array(row * h * d);
+                for (let z = 0; z < d; z++) for (let y = 0; y < h; y++)
+                    out.set(src.subarray(base + (z * rpi + y) * bpr, base + (z * rpi + y) * bpr + row), (z * h + y) * row);
+                const o = dst.origin ?? {};
+                const origin = Array.isArray(o) ? [o[0] || 0, o[1] || 0, o[2] || 0] : [o.x || 0, o.y || 0, o.z || 0];
+                self._send({ op: 'writeTexture', key, mip: dst.mipLevel || 0, origin, size: [w, h, d] }, out);
+                const t = dst.texture;   // whole (one mip, one layer): the same in both (an injected picture)
+                if (!origin[0] && !origin[1] && !origin[2] && w === t.width && h === t.height && d === t.depthOrArrayLayers && t.mipLevelCount === 1)
+                    Object.assign(self._mirrors.get(key), { exe: false, dirty: false });
+            }
+            return r;
+        });
+        wrap(GPUQueue.prototype, 'copyExternalImageToTexture', function (orig, src, dst, size) {
+            const key = self._key(dst.texture);
+            if (self._mirrors.has(key)) self._mirrors.get(key).dirty = true;
+            return orig.call(this, src, dst, size);
+        });
+        wrap(GPUQueue.prototype, 'submit', function (orig, cbs) {
+            if (self.state !== 'ready') return orig.call(this, cbs);
+            const pre = { encoder: null, queue: this };
+            const items = [];
+            for (const cb of cbs) for (const op of self._meta.get(cb)?.ops || []) items.push(op);
+            try {
+                for (const op of items) self._handle(op, pre);
+            } catch (err) {
+                console.warn('[Accelerator]', err);
+                self._lost(err?.message || String(err));
+            }
+            if (pre.encoder) O.submit.call(this, [pre.encoder.finish()]);
+            return orig.call(this, cbs);
+        });
+    }
+
+    _extent(size) {
+        if (Array.isArray(size) || size?.[Symbol.iterator]) { const s = [...size]; return [s[0], s[1] || 1, s[2] || 1]; }
+        return [size.width, size.height || 1, size.depthOrArrayLayers || 1];
+    }
+    _key(obj) {
+        const m = this._meta.get(obj);
+        return m ? (m.kind === 'buffer' ? 'b' : 't') + m.id : '';
+    }
+    _pipeline(p, code) {
+        if (!code) return;
+        const w = writesOf(code);
+        Object.assign(this._m(p), { kind: 'pipeline', code, mega: isMega(code), writes: w?.writes ?? null, writeOnly: w?.writeOnly ?? null });
+    }
+    _release(obj) {
+        const m = this._meta.get(obj);
+        if (m) m.destroyed = true;
+        const key = this._key(obj);
+        if (key && this._mirrors.delete(key)) this._send({ op: 'release', key });
+    }
+
+    // the program compiles a kernel (once per WGSL) – ready for forwarding when it answers
+    _kernel(pm) {
+        if (this._kernels.has(pm.code)) return;
+        const k = { state: 'compiling', id: 'k' + this._kernels.size };
+        this._kernels.set(pm.code, k);
+        const t0 = performance.now();
+        this._call({ op: 'kernel', id: k.id, wgsl: pm.code }).then(({ h }) => {
+            if (!h.ok) {
+                k.state = 'failed';
+                console.warn(`[Accelerator] kernel not compiled there: ${h.error}`);
+                return;
+            }
+            debugLog(`[Accelerator] kernel ${k.id} ready after ${(performance.now() - t0).toFixed(0)} ms (Tint ${h.tintMs?.toFixed(0)} ms, DXC ${h.dxcMs?.toFixed(0)} ms${h.rt ? ', hardware ray tracing' : ''})`);
+            if (pm.mega && pm.lastGroups) this._handOver(pm, k);
+            else k.state = 'ready';
+        }, () => { k.state = 'failed'; });
+    }
+
+    // the megakernel compiled there: its resources copied over one at a time (memory: no second copy of the whole scene
+    // on the GPU) while the path tracer waits (busy), then its dispatches go there
+    async _handOver(pm, k) {
+        const handover = this._handover = { pm };
+        try {
+            const t0 = performance.now();
+            const objs = new Set();
+            // (the groups of the browser's last dispatch – some of their resources may be destroyed since: skipped, the next
+            // dispatch there brings what it uses)
+            for (const g of pm.lastGroups) for (const e of (g && this._meta.get(g)?.entries) || []) {
+                const o = this._resourceOf(e.resource);
+                if (o && !this._meta.get(o)?.destroyed) objs.add(o);
+            }
+            for (const o of objs) {
+                if (this._meta.get(o)?.destroyed) continue;   // destroyed while the ones before went over
+                const key = this._key(o);
+                if (this._mirrors.has(key) && !this._mirrors.get(key).dirty) continue;
+                const read = this._snapshot(o, null);
+                await read.done;
+                if (this.state !== 'ready') return;
+            }
+            await this._call({ op: 'sync' });
+            debugLog(`[Accelerator] scene over in ${(performance.now() - t0).toFixed(0)} ms (${(this.stats.uploaded / 1e6).toFixed(0)} MB)`);
+            if (this._handover === handover) k.state = 'ready';
+        } catch (err) {
+            this._lost(err?.message || String(err));
+        } finally {
+            if (this._handover === handover) this._handover = null;
+        }
+    }
+
+    _resourceOf(r) {
+        if (!r || r instanceof GPUSampler) return null;
+        if (r instanceof GPUTextureView) return this._meta.get(r)?.texture ?? null;
+        if (r instanceof GPUTexture || r instanceof GPUBuffer) return r;
+        return r.buffer ?? null;
+    }
+
+    // the browser's content of a resource → the program (created there the first time). The copy is taken now in queue
+    // order (pre: a command encoder submitted before the command buffers being submitted; null: at once)
+    _snapshot(obj, pre) {
+        const key = this._key(obj), device = this._meta.get(obj).device, O = this._orig;
+        const isBuffer = obj instanceof GPUBuffer;
+        let mirror = this._mirrors.get(key);
+        if (!mirror) {
+            if (isBuffer) this._send({ op: 'buffer', key, size: obj.size });
+            else {
+                if (!BPP[obj.format] || obj.sampleCount > 1) throw new Error(`texture format ${obj.format} not mirrored`);
+                this._send({ op: 'texture', key, format: obj.format, size: [obj.width, obj.height, obj.depthOrArrayLayers], mips: obj.mipLevelCount, dimension: obj.dimension });
+            }
+            mirror = { obj, dirty: false, exe: false };
+            this._mirrors.set(key, mirror);
+        }
+        mirror.dirty = false;
+        const enc = pre ? (pre.encoder ||= device.createCommandEncoder()) : device.createCommandEncoder();
+        let payload;
+        if (isBuffer) {
+            const size = Math.ceil(obj.size / 4) * 4;
+            const st = O.createBuffer.call(device, { size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+            O.copyBufferToBuffer.call(enc, obj, 0, st, 0, size);
+            payload = async () => {
+                await st.mapAsync(GPUMapMode.READ);
+                const out = new Uint8Array(st.getMappedRange(), 0, obj.size).slice();
+                st.destroy();
+                return out;
+            };
+        } else {
+            const bpp = BPP[obj.format], parts = [];
+            for (let mip = 0; mip < obj.mipLevelCount; mip++) {
+                const w = Math.max(1, obj.width >> mip), h = Math.max(1, obj.height >> mip);
+                const d = obj.dimension === '3d' ? Math.max(1, obj.depthOrArrayLayers >> mip) : obj.depthOrArrayLayers;
+                const row = w * bpp, bpr = Math.ceil(row / 256) * 256;
+                const st = O.createBuffer.call(device, { size: bpr * h * d, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+                O.copyTextureToBuffer.call(enc, { texture: obj, mipLevel: mip }, { buffer: st, bytesPerRow: bpr, rowsPerImage: h }, [w, h, d]);
+                parts.push({ st, mip, w, h, d, row, bpr });
+            }
+            payload = async () => {
+                const out = [];
+                for (const p of parts) {
+                    await p.st.mapAsync(GPUMapMode.READ);
+                    const src = new Uint8Array(p.st.getMappedRange());
+                    const bytes = new Uint8Array(p.row * p.h * p.d);
+                    for (let s = 0; s < p.h * p.d; s++) bytes.set(src.subarray(s * p.bpr, s * p.bpr + p.row), s * p.row);
+                    p.st.destroy();
+                    out.push({ header: { mip: p.mip, origin: [0, 0, 0], size: [p.w, p.h, p.d] }, bytes });
+                }
+                return out;
+            };
+        }
+        let resolveDone;
+        const done = new Promise(resolve => { resolveDone = resolve; });
+        const send = async () => { try { return await payload(); } finally { resolveDone(); } };
+        if (!pre) O.submit.call(device.queue, [enc.finish()]);
+        this._send(isBuffer ? { op: 'writeBuffer', key, offset: 0, snapshot: 1 } : { op: 'writeTexture', key, snapshot: 1 }, send);
+        return { done };
+    }
+
+    // mirrored and up to date there before an op of the program uses it
+    _ensure(obj, pre) {
+        if (this._meta.get(obj)?.destroyed) return;
+        const m = this._mirrors.get(this._key(obj));
+        if (!m || m.dirty) this._snapshot(obj, pre);
+    }
+
+    _bindings(groups, writes = null, writeOnly = null) {
+        const out = [];
+        groups.forEach((g, group) => {
+            for (const e of (g && this._meta.get(g)?.entries) || []) {
+                const r = e.resource, b = { group, binding: e.binding };
+                if (r instanceof GPUSampler) Object.assign(b, { type: 'sampler', sampler: this._meta.get(r)?.desc ?? {} });
+                else if (r instanceof GPUTextureView) { const vm = this._meta.get(r); Object.assign(b, { type: 'texture', key: this._key(vm.texture), view: vm.desc, obj: vm.texture }); }
+                else if (r instanceof GPUTexture) Object.assign(b, { type: 'texture', key: this._key(r), view: {}, obj: r });
+                else if (r instanceof GPUBuffer) Object.assign(b, { type: 'buffer', key: this._key(r), obj: r });
+                else if (r?.buffer) Object.assign(b, { type: 'buffer', key: this._key(r.buffer), offset: r.offset || 0, size: r.size || 0, obj: r.buffer });
+                b.writable = writes ? writes.has(`${group}:${e.binding}`) : e.writable;
+                b.reads = !writeOnly?.has(`${group}:${e.binding}`);
+                out.push(b);
+            }
+        });
+        return out;
+    }
+
+    // exeOut: what it writes is newer there afterwards (it read such data, or it is the megakernel) – else the same in both
+    // (it ran here too, from the same inputs)
+    _dispatch(op, pm, bindings, pre, exeOut) {
+        for (const b of bindings) if (b.obj) this._ensure(b.obj, pre);
+        // the binding list once per distinct list (a set there), afterwards its number
+        const list = JSON.stringify(bindings.map(({ obj, writable, reads, ...b }) => b));
+        let set = this._sets.get(list);
+        const header = { op: 'dispatch', kernel: this._kernels.get(pm.code).id, dims: op.dims };
+        if (set === undefined) {
+            this._sets.set(list, set = this._sets.size + 1);
+            this._send({ ...header, set, bindings: JSON.parse(list) });
+        } else this._send({ ...header, set });
+        for (const b of bindings) {
+            const m = b.writable && b.obj && this._mirrors.get(this._key(b.obj));
+            if (m) { m.exe = exeOut; m.dirty = false; }
+        }
+    }
+
+    // one recorded command at the submit, in queue order. A mirror is clean (the same in both), dirty (newer here: copied
+    // over before the program uses it) or exe (newer there: the program's samples – never copied over from here)
+    _handle(op, pre) {
+        const dirty = (obj, why) => {
+            const m = this._mirrors.get(this._key(obj));
+            if (!m) return;
+            m.dirty = true;
+            m.exe = false;
+            const k = `${this._key(obj)} ${why}`;
+            this.stats.dirty[k] = (this.stats.dirty[k] || 0) + 1;
+        };
+        const mirrorOf = obj => obj && this._mirrors.get(this._key(obj));
+        if (op.op === 'written') { dirty(op.obj, op.why || 'written'); return; }
+        if (op.op === 'copyBuffer' || op.op === 'copyTexture' || op.op === 'readTexture') {
+            const src = op.op === 'copyBuffer' ? op.src : op.src.texture;
+            const dst = op.op === 'copyBuffer' ? op.dst : op.dst.texture ?? op.dst.buffer;
+            const sm = mirrorOf(src), dm = mirrorOf(dst);
+            if (!dm) {
+                // the browser reads the program's newer data: into a buffer it maps – filled from there when mapped
+                // (mapAsync); else it gets the older data of this side
+                if (sm?.exe) {
+                    const target = op.op === 'copyTexture' ? null : dst;
+                    if (target && (target.usage & GPUBufferUsage.MAP_READ)) (this._m(target).patches ||= []).push(op);
+                    else this._warnOnce('stale', '[Accelerator] the browser reads data the accelerator has newer (copy into a texture or an unmapped buffer)');
+                }
+                return;
+            }
+            if (op.op === 'readTexture') return;
+            // the source newer here (or not there at all): the copy happens here, the target goes over when the program needs it
+            if (!sm || sm.dirty) { dirty(dst, 'copy from the browser'); return; }
+            if (this._meta.get(dst)?.destroyed) return;
+            if (op.op === 'copyBuffer') this._send({ op: 'copyBuffer', src: this._key(src), srcOffset: op.srcOffset, dst: this._key(dst), dstOffset: op.dstOffset, size: op.size });
+            else this._send({ op: 'copyTexture', src: this._key(src), srcMip: op.src.mipLevel || 0, srcOrigin: origin3(op.src.origin), dst: this._key(dst), dstMip: op.dst.mipLevel || 0, dstOrigin: origin3(op.dst.origin), size: op.size });
+            dm.exe = dm.exe || sm.exe;
+            return;
+        }
+        if (op.op !== 'dispatch') return;
+        const pm = this._meta.get(op.pipeline);
+        const bindings = this._bindings(op.groups, pm?.writes, pm?.writeOnly);
+        if (op.forwarded) { this._dispatch(op, pm, bindings, pre, true); this.stats.dispatches++; return; }
+        const readsExe = bindings.some(b => b.reads && mirrorOf(b.obj)?.exe);
+        const writesExe = bindings.some(b => b.writable && mirrorOf(b.obj)?.exe);
+        const tally = why => { const k = `${pm?.mega ? 'mega' : pm?.code?.length} ${why}${op.scope ? ' (scope)' : ''}`; this.stats.kernels[k] = (this.stats.kernels[k] || 0) + 1; };
+        tally(readsExe ? (writesExe ? 'reads+writes exe' : 'reads exe') : writesExe ? 'writes exe' : 'plain');
+        if (pm?.mega) {
+            // the browser traces itself (orbiting, paused): it continues from its own picture – after a restart the same as
+            // there (zeros in both); what it writes is newer here
+            if (readsExe) debugLog('[Accelerator] the browser continues a picture the accelerator has newer');
+            for (const b of bindings) {
+                const m = mirrorOf(b.obj);
+                if (!m) continue;
+                if (b.writable) dirty(b.obj, 'megakernel here');
+                else m.exe = false;
+            }
+            return;
+        }
+        // data newer there in it: the kernel runs there too (compiled first – in queue order) – inside the path tracer's
+        // sample step (scope: the adaptive sampler's error map and marks; what it writes is newer there then), or when it
+        // only writes over such data (a restart's zero-out: the same in both afterwards). Other readers (the image
+        // chain: filters, fade, denoiser) stay here with the picture brought back last (pull)
+        if (readsExe && !op.scope) {
+            if (bindings.some(b => b.writable && mirrorOf(b.obj))) this._warnOnce('outside', '[Accelerator] a kernel outside the samples writes data of the accelerator from older data');
+            return;
+        }
+        if (pm && (readsExe || writesExe)) {
+            if (op.indirect) {
+                this._warnOnce('indirect', '[Accelerator] an indirect dispatch on data the accelerator has newer');
+                for (const b of bindings) if (b.writable && b.obj) dirty(b.obj, 'indirect');
+                return;
+            }
+            this._kernel(pm);
+            this._dispatch(op, pm, bindings, pre, readsExe);
+            return;
+        }
+        const written = bindings.filter(b => b.writable && b.obj && mirrorOf(b.obj));
+        if (!written.length) return;
+        // another kernel writing what the program has (same inputs in both): run there too when it is compiled there and
+        // needs nothing large the program has not got; else copied again before the next use there
+        const small = b => !b.obj || mirrorOf(b.obj) || (b.type === 'buffer' && b.obj.size <= SMALL_BUFFER);
+        if (pm && !op.indirect && bindings.every(small)) {
+            const state = this._kernels.get(pm.code)?.state;
+            if (state === 'ready') { this._dispatch(op, pm, bindings, pre, false); return; }
+            if (!state) this._kernel(pm);
+        }
+        for (const b of written) dirty(b.obj, `${pm?.mega ? 'megakernel' : 'kernel'} ${pm?.code?.length} ${this._kernels.get(pm?.code)?.state ?? '-'}${op.indirect ? ' indirect' : ''}`);
+    }
+
+    _warnOnce(key, text) {
+        if ((this._warned ||= new Set()).has(key)) return;
+        this._warned.add(key);
+        console.warn(text);
+    }
+
+    // a mapped buffer the browser copied the program's newer data into: that data from there
+    async _patch(buffer, patches, mapOffset) {
+        const reads = patches.map(op => (op.op === 'copyBuffer'
+            ? this._call({ op: 'readBuffer', key: this._key(op.src), offset: op.srcOffset, size: op.size })
+            : this._call({ op: 'readTexture', key: this._key(op.src.texture), mip: op.src.mipLevel || 0, origin: origin3(op.src.origin), size: op.size })));
+        return async mapped => {
+            const u8 = new Uint8Array(mapped);
+            const data = await Promise.all(reads);
+            patches.forEach((op, i) => {
+                const bytes = data[i].payload;
+                if (op.op === 'copyBuffer') { u8.set(bytes, op.dstOffset - mapOffset); return; }
+                const [w, h, d] = op.size, row = w * BPP[op.src.texture.format];
+                const bpr = op.dst.bytesPerRow ?? row, rpi = op.dst.rowsPerImage ?? h, base = (op.dst.offset ?? 0) - mapOffset;
+                for (let z = 0; z < d; z++) for (let y = 0; y < h; y++)
+                    u8.set(bytes.subarray((z * h + y) * row, (z * h + y + 1) * row), base + (z * rpi + y) * bpr);
+            });
+        };
+    }
+
+    /**
+     * End of a round of dispatches (one frame of the path tracer). Resolves when the program finished them (its GPU time
+     * per dispatch: ms); pull = textures to bring back into the browser (the picture) – every PULL_MS, or now (final).
+     */
+    async endRound({ pull = [], final = false } = {}) {
+        if (!this._roundForwarded) return null;
+        const n = this._roundForwarded;
+        this._roundForwarded = 0;
+        // a picture to bring back: no further round meanwhile (the next one would swap the targets – the read must see
+        // this round's); else one more round may be on its way (the program does not idle for the browser's frame)
+        const pulling = pull.length > 0 && (final || performance.now() - this._lastPull > this._pullEvery);
+        if (pulling) this._pulling = true;
+        this._inFlight++;
+        try {
+            const t0 = performance.now();
+            const { h } = await this._call({ op: 'sync' });
+            this.stats.syncMs += performance.now() - t0;
+            this.stats.rounds++;
+            this.stats.gpuMs += h.gpuMs;
+            if (pulling) {
+                const t1 = performance.now();
+                for (const t of pull) await this.pull(t, { approx: !final });
+                const ms = performance.now() - t1;
+                this.stats.pulls++;
+                this.stats.pullMs += ms;
+                if (!final) this._pullEvery = Math.max(PULL_MS, ms / PULL_SHARE);
+                // the last sample: everything newer there comes back (the denoiser and the rest of the chain read it here)
+                if (final) for (const m of [...this._mirrors.values()]) if (m.exe && !this._meta.get(m.obj)?.destroyed) await this.pull(m.obj);
+                this._lastPull = performance.now();
+            }
+            return { ms: h.dispatches ? h.gpuMs / h.dispatches : 0, dispatches: n };
+        } finally {
+            this._inFlight--;
+            if (pulling) this._pulling = false;
+        }
+    }
+
+    /** the program's content of a mirrored texture (mip 0, x/y/w/h) – tight rows; half: float data as float16 */
+    async readTexture(texture, w = texture.width, h = texture.height, half = false) {
+        const { payload } = await this._call({ op: 'readTexture', key: this._key(texture), mip: 0, origin: [0, 0, 0], size: [w, h, 1], half });
+        this.stats.pulled += payload.byteLength;
+        return payload;
+    }
+
+    /**
+     * a mirrored texture or buffer as the program has it → into the browser's (not sent back); the same in both then.
+     * approx: an intermediate picture to look at – a float texture comes as float16 (half the bytes), it stays newer there
+     */
+    async pull(obj, { approx = false } = {}) {
+        const m = this._mirrors.get(this._key(obj));
+        if (!m) return;
+        const isBuffer = obj instanceof GPUBuffer;
+        if (!isBuffer && (obj.mipLevelCount > 1 || obj.depthOrArrayLayers > 1)) return;   // (the program keeps those – nothing here reads such)
+        const half = approx && !isBuffer && /32float$/.test(obj.format) && typeof Float16Array !== 'undefined';
+        let bytes = isBuffer ? (await this._call({ op: 'readBuffer', key: this._key(obj), offset: 0, size: obj.size })).payload
+            : await this.readTexture(obj, obj.width, obj.height, half);
+        if (half) bytes = new Float32Array(new Float16Array(bytes.slice().buffer));
+        const queue = this._meta.get(obj).device.queue;
+        this._own = true;
+        try {
+            if (isBuffer) queue.writeBuffer(obj, 0, bytes);
+            else queue.writeTexture({ texture: obj }, bytes, { bytesPerRow: obj.width * BPP[obj.format], rowsPerImage: obj.height }, [obj.width, obj.height, 1]);
+        } finally {
+            this._own = false;
+        }
+        if (!half) m.exe = false;
+    }
+}
