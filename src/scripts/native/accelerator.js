@@ -760,12 +760,21 @@ class Accelerator {
      */
     async pull(obj, { approx = false } = {}) {
         const m = this._mirrors.get(this._key(obj));
-        if (!m) return;
+        const gone = () => !!this._meta.get(obj)?.destroyed;
+        if (!m || gone()) return;
         const isBuffer = obj instanceof GPUBuffer;
         if (!isBuffer && (obj.mipLevelCount > 1 || obj.depthOrArrayLayers > 1)) return;   // (the program keeps those – nothing here reads such)
         const half = approx && !isBuffer && /32float$/.test(obj.format) && typeof Float16Array !== 'undefined';
-        let bytes = isBuffer ? (await this._call({ op: 'readBuffer', key: this._key(obj), offset: 0, size: obj.size })).payload
-            : await this.readTexture(obj, obj.width, obj.height, half);
+        let bytes;
+        try {
+            bytes = isBuffer ? (await this._call({ op: 'readBuffer', key: this._key(obj), offset: 0, size: obj.size })).payload
+                : await this.readTexture(obj, obj.width, obj.height, half);
+        } catch (err) {
+            if (gone()) return;   // released there meanwhile
+            throw err;
+        }
+        // destroyed while the picture came (the path tracer resized its targets: window, orbiting) – nothing to show it in
+        if (gone()) return;
         if (half) bytes = new Float32Array(new Float16Array(bytes.slice().buffer));
         const queue = this._meta.get(obj).device.queue;
         this._own = true;

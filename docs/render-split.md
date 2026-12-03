@@ -431,7 +431,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   ohne Browser: aufgenommene Szene aus `tests/render-server/scenes`, Bild bitgleich zur Referenz), `native-hq-test.cjs`
   (eine Seite, A/B über `getAccelerator().paused`: Samples/s, gleiche N Samples verglichen; `ADAPTIVE=0`),
   `native-rate-test.cjs` (getrennte Ladevorgänge, eingeschwungen), `native-flow-test.cjs` (HQ bis fertig, Orbit,
-  Bucket-Job – je ohne/mit). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
+  Bucket-Job – je ohne/mit), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
+  inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):
   `sg-test.cjs` (Scene Graph: 29 Schritte Klicks/Tasten – Zeilen, Häkchen, Auswahl, ausgeblendete Teile, Kamera),
