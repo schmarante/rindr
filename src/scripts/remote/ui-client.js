@@ -233,8 +233,9 @@ export async function createRemoteUi(options) {
     canvas.className = 'block size-full';
     canvas.style.touchAction = 'none';
     viewport.prepend(canvas);
-    const video = createVideoReceiver(canvas);
+    const video = createVideoReceiver(canvas, { onBehind: () => link.notify('video.keyFrame') });
     link.on('video', m => video.receive(m));
+    link.on('cursor', cursor => { canvas.style.cursor = cursor; });   // the engine canvas's pointer (crosshair while picking)
     if (videoTransport) videoTransport.onmessage = m => video.receive(m);
     // the transform gizmo: drawn here over the video, its pointer gestures stay here
     const gizmo = createRemoteGizmo(canvas, link);
@@ -317,9 +318,11 @@ export async function createRemoteUi(options) {
     });
 
     // the size of the 3D area: the engine renders at it (pixel ratio limited – the hardware encoder takes ≤ 1920 × 1080)
+    // (HiDPI: the screen's pixel ratio, up to the largest picture the engine's hardware encoder takes – videoLimit)
+    let videoLimit = { width: 1920, height: 1080 };
     const reportSize = () => {
         const width = Math.max(1, Math.round(viewport.clientWidth)), height = Math.max(1, Math.round(viewport.clientHeight));
-        const [long, short] = width >= height ? [1920, 1080] : [1080, 1920];
+        const [long, short] = width >= height ? [videoLimit.width, videoLimit.height] : [videoLimit.height, videoLimit.width];
         const dpr = Math.min(window.devicePixelRatio || 1, long / width, short / height);
         call('viewSize', { width, height, dpr });
     };
@@ -338,6 +341,7 @@ export async function createRemoteUi(options) {
     // the engine's state now: status line, view mode, Scene Graph
     const hello = await link.call('hello');
     engineStatus = hello.status;
+    if (hello.video) videoLimit = hello.video;
     for (const part of ['message', 'progress', 'dark']) statusLine.render(hello.status, part);
     viewModeBar.set(hello.mode.mode, hello.mode.options);
     if (hello.tree.prepare) sceneView.prepare({ ...hello.tree.prepare, reset: true });
@@ -391,9 +395,39 @@ function remotePanelCtx(shape, link) {
         const values = await link.call('panel.read', calls);
         calls.forEach((c, i) => cache.set(JSON.stringify(c), values[i]));
     };
-    const write = (path, args) => link.call('panel.write', path, args)
-        .then(async value => { await ctx.refresh(['']); return value; })
-        .catch(err => console.warn(`[Remote] ${path}:`, err.message));
+    // a command of the panel; a slider sends one per input event – at most one per field on its way, a newer value
+    // replaces the one waiting (the same path, the same fields of its patch; another field is another write). Sent one by
+    // one, every step queued up on the engine and the way back: the UI showed the slider's picture seconds late
+    const writes = new Map();   // coalescing key → { args, waiting: [resolve], running }
+    const writeKey = (path, args) => path + JSON.stringify(args.map(a => (a && typeof a === 'object' && !Array.isArray(a) && !('undo' in a) ? Object.keys(a).sort() : a)));
+    const write = (path, args) => new Promise(resolve => {
+        const key = writeKey(path, args);
+        let w = writes.get(key);
+        if (w) { w.args = args; w.waiting.push(resolve); return; }
+        w = { args, waiting: [resolve] };
+        writes.set(key, w);
+        const send = async () => {
+            const { args: now, waiting } = w;
+            w.waiting = [];
+            w.args = null;
+            const value = await link.call('panel.write', path, now).catch(err => { console.warn(`[Remote] ${path}:`, err.message); return undefined; });
+            const refreshed = refreshAll();
+            if (w.args) send(); else writes.delete(key);   // the newest value on its way while the values are read
+            await refreshed;
+            waiting.forEach(done => done(value));   // (answered once the panel's values are fresh, as before)
+        };
+        send();
+    });
+    // the values read so far anew after a command – one round at a time, one more if commands came meanwhile
+    let refreshing = null, refreshAgain = false;
+    const refreshAll = () => {
+        if (refreshing) { refreshAgain = true; return refreshing; }
+        refreshing = (async () => {
+            do { refreshAgain = false; await ctx.refresh(['']).catch(() => {}); } while (refreshAgain);
+            refreshing = null;
+        })();
+        return refreshing;
+    };
     const build = (form, path) => {
         const o = {};
         for (const [name, v] of Object.entries(form)) {

@@ -5,12 +5,15 @@
 // Pairing: ?engine=<session> – a UI tab of this browser (?remote=<session>); ?engine#pair=<code> – a UI on another
 // computer (WebRTC, the code from its pairing link; the answer code is shown here).
 import { broadcastTransport, createLink } from './link.js';
-import { startVideoSender } from './video.js';
+import { startVideoSender, hardwareVideoLimit } from './video.js';
 import { MATERIAL_MIME } from '../material-mime.js';
 import { MATERIAL_PRESETS, loadLibraryPresets } from '../material-presets.js';
 
 // properties panel (properties.js) of the UI page: which calls into its ctx only read – the UI asks their values
 // (panel.read), every other function is a command (panel.write); viewer.js panelCtx answers both, no panel here
+// video bytes that may wait for the way to the UI (a key frame of a large picture ~100–300 KB) – more: frames dropped
+const VIDEO_WAITING = 512 * 1024;
+
 export const PANEL_READS = new Set(['get', 'list', 'available', 'shown', 'posed', 'poses', 'joint', 'inherited', 'info', 'only',
     'isLocked', 'isHidden', 'isOpen', 'partSize', 'splats', 'item', 'sceneSize', 'focusRange', 'currentLook', 'bim']);
 const plain = value => { try { return value === undefined ? null : JSON.parse(JSON.stringify(value)); } catch { return null; } };
@@ -175,6 +178,14 @@ export async function startEngineHost(api) {
 
     // replay the UI's input on the canvas (positions as fractions of the 3D area)
     const canvas = api.canvas;
+    // the canvas's mouse pointer (crosshair while a click sets the focus or a light …): the UI's video shows it
+    let lastCursor = '';
+    new MutationObserver(() => {
+        const cursor = canvas.style.cursor || '';
+        if (cursor !== lastCursor) { lastCursor = cursor; forward('cursor', cursor); }
+    }).observe(canvas, { attributes: true, attributeFilter: ['style'] });
+    // the largest picture the hardware encoder takes (the UI asks for its pixel ratio up to it)
+    const videoLimit = hardwareVideoLimit();
     // synthetic pointers have no real pointer to capture – the orbit controls and the gizmo ask for it
     const capture = canvas.setPointerCapture.bind(canvas), release = canvas.releasePointerCapture.bind(canvas);
     canvas.setPointerCapture = id => { try { capture(id); } catch { /* replayed pointer */ } };
@@ -235,19 +246,25 @@ export async function startEngineHost(api) {
         if (filesTransport) createLink(filesTransport, { fallback: link });
         link.onclose = () => { video?.stop(); video = null; link = null; };
         const sendVideo = videoTransport ? m => videoTransport.send(m) : m => forward('video', m);
+        // the way to the UI full: more than the frame on its way waits (another computer – a tab of this browser takes all)
+        const congested = videoTransport
+            ? () => { const b = videoTransport.backlog; return b.messages > 1 || b.bytes > VIDEO_WAITING; }
+            : () => false;
         link.handle('hello', () => {
             // a new UI: the picture with a key frame, and the state it shows
-            video ??= startVideoSender(canvas, sendVideo);
+            video ??= startVideoSender(canvas, sendVideo, { congested });
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             forgetSent.forEach(forget => forget());
+            setTimeout(() => forward('cursor', canvas.style.cursor || ''));
             lastGizmoCamera = '';
             setTimeout(() => { for (const name of gizmos.keys()) sendGizmo(name, true); });   // (after this answer)
             api.refreshHq();
             setTimeout(() => { api.showProperties(); api.refreshSelectionMaterials?.(); api.refreshTools?.(); api.playbar?.refresh(); });   // the panels with their values (after this answer)
-            return { status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] } };
+            return videoLimit.then(limit => ({ status: api.status(), mode: api.mode(), tree: { prepare: lastPrepare, expanded: [...api.sceneView.expanded] }, video: limit }));
         });
         link.handle('viewSize', size => { api.setViewSize(size); video?.keyFrame(); });
+        link.on('video.keyFrame', () => video?.keyFrame());   // the UI's decoder fell behind and dropped frames
         link.handle('tree', (command, ...args) => {
             if (command === 'rows') return api.sceneView.commands.rows(new Set(args[0]));
             api.sceneView.commands[command](...args);
@@ -395,7 +412,7 @@ export async function startEngineHost(api) {
         view.showCode(answer.code);
         const [channel, videoChannel, filesChannel] = await Promise.all([answer.channel, answer.channels.video, answer.channels.files]);
         view.close();
-        connect(channelTransport(channel), channelTransport(videoChannel), channelTransport(filesChannel));
+        connect(channelTransport(channel), channelTransport(videoChannel, { buffer: { high: VIDEO_WAITING, low: VIDEO_WAITING / 4 } }), channelTransport(filesChannel));
     } catch (err) {
         view.fail(err?.message || String(err));
     }

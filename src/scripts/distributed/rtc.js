@@ -196,17 +196,23 @@ export async function answerOffer(offerCode, { extra = [] } = {}) {
  * while a large message comes in, close().
  * buffer: how much may wait in the channel ({ high, low } bytes) – the channels of one connection share its way: what
  * waits in one goes before the messages of the others (a file next to commands: a small buffer)
+ * backlog: { messages, bytes } not on their way yet – messages queued here, bytes in the channel's buffer (a sender of
+ * live data – the video – drops what would only queue up)
  */
 export function channelTransport(channel, { buffer = { high: BUFFER_HIGH, low: BUFFER_LOW } } = {}) {
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = buffer.low;
     let queue = Promise.resolve();
+    let queued = 0;
     let incoming = null;   // { header, index, parts, got, bins, received, total }
     const transport = {
         onmessage: null, onclose: null, onprogress: null,
         send(msg, { onProgress } = {}) {
-            queue = queue.then(() => sendMessage(msg, onProgress)).catch(err => console.warn('[Distributed] send:', err?.message || err));
+            queued++;
+            queue = queue.then(() => sendMessage(msg, onProgress)).catch(err => console.warn('[Distributed] send:', err?.message || err))
+                .finally(() => { queued--; });
         },
+        get backlog() { return { messages: queued, bytes: channel.bufferedAmount }; },
         close: () => channel.close(),
     };
 

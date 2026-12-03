@@ -9,18 +9,22 @@ import { debugLog } from '../log.js';
 //           GPU adapter any more (requestAdapter never answered – a render client tab next to the engine hung at its start
 //           or in its kernel compile)
 //   UI:     createVideoReceiver(canvas) – receive(message) decodes and draws into a 2D canvas
-// The hardware encoder takes at most 1920 × 1080 (portrait 1080 × 1920): the engine asks for a pixel ratio that fits
-// (remote/ui-client.js); otherwise the software encoder is used.
+// The picture's size: the UI asks for its own pixel ratio up to what the engine's hardware encoder takes
+// (hardwareVideoLimit – 4K, 1440p or 1080p, sent with hello; remote/ui-client.js reportSize).
 
 const CODEC = 'avc1.640033';   // H.264 High, level 5.1
 const KEY_EVERY = 240;         // frames between key frames (a lost/late viewer catches up)
 
-/** engine side; returns { frame(), keyFrame(), stop() } */
-export function startVideoSender(canvas, send, { maxMbit = 12 } = {}) {
+/**
+ * engine side; returns { frame(), keyFrame(), stop() }
+ * congested(): the way to the UI is full (frames still waiting) – the frame is dropped instead of queued (queued ones made
+ * the picture lag behind more and more: a slider moved, the UI saw it seconds later); the next one sent is a key frame
+ */
+export function startVideoSender(canvas, send, { maxMbit = 12, congested = () => false } = {}) {
     let encoder = null, size = null, forceKey = true, frames = 0, stopped = false, retryAt = 0, queued = false, busy = false, mode = '';
     // the hardware encoder stops once or twice a few frames after the start (the engine compiling its path tracer at the
     // same time) – set up again at once; it keeps failing: warned, software from then on
-    let hardwareErrors = 0;
+    let hardwareErrors = 0, dropped = 0;
     const QUIET_ERRORS = 3;
     const t0 = performance.now();
 
@@ -59,6 +63,7 @@ export function startVideoSender(canvas, send, { maxMbit = 12 } = {}) {
     async function grab() {
         queued = false;
         if (stopped || busy || !canvas.width || !canvas.height || performance.now() < retryAt) return;
+        if (congested()) { forceKey = true; dropped++; frame(); return; }   // (tried again with the next animation frame)
         busy = true;
         let frame = null;
         try {
@@ -85,12 +90,30 @@ export function startVideoSender(canvas, send, { maxMbit = 12 } = {}) {
     return {
         frame,
         keyFrame() { forceKey = true; frame(); },
+        get dropped() { return dropped; },
         stop() { stopped = true; try { encoder?.close(); } catch { /* closed */ } },
     };
 }
 
-/** UI side: draws the decoded frames into `canvas` (2D, its size = the frames') */
-export function createVideoReceiver(canvas, { onFrame } = {}) {
+/**
+ * the largest picture (landscape { width, height }) the hardware encoder takes – 4K, 1440p or 1080p; without one 1080p
+ * (the software encoder: more would cost the engine's CPU too much)
+ */
+export async function hardwareVideoLimit() {
+    for (const [width, height] of [[3840, 2160], [2560, 1440], [1920, 1080]]) {
+        const config = { codec: CODEC, width, height, bitrate: 20e6, framerate: 60, latencyMode: 'realtime', avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware' };
+        const support = await VideoEncoder.isConfigSupported(config).catch(() => null);
+        if (support?.supported) return { width, height };
+    }
+    return { width: 1920, height: 1080 };
+}
+
+/**
+ * UI side: draws the decoded frames into `canvas` (2D, its size = the frames'). onBehind(): the decoder fell behind
+ * (frames waiting) – the frames up to the next key frame are dropped, ask the engine for one (a large picture on a slow
+ * computer: otherwise the picture lagged further and further behind)
+ */
+export function createVideoReceiver(canvas, { onFrame, onBehind } = {}) {
     const ctx = canvas.getContext('2d');
     let decoder = null, waitKey = true;
     const make = config => {
@@ -119,6 +142,7 @@ export function createVideoReceiver(canvas, { onFrame } = {}) {
             if (!c) return;
             if (!decoder && lastConfig) make(lastConfig);
             if (!decoder || (waitKey && !c.key)) return;
+            if (!c.key && decoder.decodeQueueSize > 3) { waitKey = true; onBehind?.(); return; }
             waitKey = false;
             decoder.decode(new EncodedVideoChunk({ type: c.key ? 'key' : 'delta', timestamp: c.ts, data: c.data }));
         },

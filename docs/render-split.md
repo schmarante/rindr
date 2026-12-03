@@ -215,6 +215,25 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   (`engine/material-previews.js` `source`, engine-host `fromLibrary`); die Material-Befehle laufen dafür nacheinander
   (ein Befehl direkt nach dem Übernehmen gilt diesem Material). Geprüft (`remote-library-test.cjs`): Holz 13/13
   sichtbare Kacheln mit Bild (vorher 0), Glas 13/13 (vorher 7), „Eiche geölt“ per Doppelklick mit Graph angelegt.
+- Regler auf der Oberfläche (`remotePanelCtx` in ui-client.js): je Feld höchstens ein Schreiben unterwegs, ein neuer Wert
+  ersetzt den wartenden (Schlüssel: Pfad + Felder des Patches – ein anderes Feld ist ein eigenes Schreiben); danach
+  höchstens eine Runde Neu-Lesen gleichzeitig, eine weitere, wenn inzwischen geschrieben wurde. Vorher ging jeder
+  Reglerschritt einzeln hinaus und danach jedes Mal alle Werte neu: die Engine zeigte die Drehung des HDRI sofort, die
+  Oberfläche Sekunden später. Gemessen (`remote-lag-test.cjs`, HDRI-Drehung 3 s): 2–65 → 97 Schritte, 19 Bildwechsel
+  während des Ziehens, kein Nachlauf.
+- Video bei voller Leitung (zwei Rechner): `channelTransport.backlog` (wartende Nachrichten + Bytes im Puffer, Videokanal
+  mit 512 KB Puffer); wartet mehr als das Bild unterwegs, lässt die Engine Bilder aus und schickt danach ein
+  Schlüsselbild (`congested` in `startVideoSender`) – sonst reihte sie jedes Bild ein und die Oberfläche sah ein immer
+  älteres. Der Decoder der Oberfläche verwirft Zwischenbilder, wenn mehr als 3 warten, und holt ein Schlüsselbild
+  (`onBehind` → `video.keyFrame`). Die Messung mit gedrosseltem Kanal im Test-Browser taugt nicht (Engine und Oberfläche
+  teilen dort einen Renderer-Prozess, die Drossel bremst beide).
+- Mauszeiger: die Engine meldet den Zeiger ihrer Leinwand (`cursor`, z.B. Fadenkreuz bei Fokus/Licht per Klick), das
+  Video der Oberfläche übernimmt ihn (`remote-hidpi-test.cjs`).
+- HiDPI: die Oberfläche fordert ihr Pixelverhältnis an, bis zur Grenze des Hardware-Encoders der Engine
+  (`hardwareVideoLimit`, mit `hello`). Chrome auf Windows kodiert H.264/HEVC in Hardware nur bis 1080p (die Karte könnte
+  mehr) – darüber nur Software. Gemessen (wechselndes Bild): 1080p Hardware 20 ms je Bild, Software 1080p 38 ms, 1440p
+  68 ms, 4K 145 ms. Darum bleibt das Video bis 1080p; offen: scharfes Standbild in voller Auflösung, wenn die Kamera ruht
+  (Software, einzelnes Schlüsselbild), oder Kacheln ≤ 1080p mit mehreren Hardware-Encodern.
 - Offen (Browser): neben einer Engine-Seite im selben Browser-Prozess wird bei anderen Seiten kein asynchrones Kompilieren
   mehr fertig (eine frische Seite: Adapter und Gerät ja, `createComputePipelineAsync` nie – auch ohne Oberfläche und Video;
   neben einer App-Seite nicht). Ein Render-Client-Tab neben der Engine hing deshalb beim Laden der Szene (Node-Graphen
