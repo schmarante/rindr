@@ -373,8 +373,18 @@ Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen 
 Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server.
 
 **Stufe 7 – HQ-Beschleuniger (nativ).** RINDR-Render.exe rechnet den Megakernel des Pathtracers mit Hardware-Raytracing
-(D3D12, DXR 1.1 Inline-RayQuery). Start ohne Argument: Beschleuniger + RINDR als App-Fenster (`--base`, sonst die
-öffentliche Adresse; Profil `app`) mit `?native`; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
+(D3D12, DXR 1.1 Inline-RayQuery). Fenster: mit WebView2 (Laufzeit auf Windows 10/11 vorhanden; `native/webview.cpp`) öffnet die
+Exe RINDR in eigenen Fenstern (Profil `%LOCALAPPDATA%\RINDR-Render\window`, dieselben Chromium-Schalter wie für Chrome,
+`--devtools` für F12, `window.open` ebenfalls als eigenes Fenster) – der Beschleuniger dann über einen Kanal je Seite statt des
+WebSockets: zwei Ringe zu je 256 MB im geteilten Speicher (`CreateSharedBuffer` → `PostSharedBufferToScript`, Kopf: Leseposition
+des Empfängers als double), je Nachricht nur `{o, n, w}` über `postMessage`/`PostWebMessageAsJson` (`WindowLink` in
+accelerator.js – für den übrigen Code ein WebSocket; im Dienst ein `service::Link` wie der WebSocket eines Browser-Tabs).
+Gemessen (Beispielszene, 1578 × 844): Szene hinüber 0,5–0,7 s statt 5–6 s (≈ 480 MB/s statt 60–75), Zwischenbild zurück
+54 ms statt 130–170, 46–47 Samples/s; frische Seite, 128 Samples: erstes Bild 4,1–4,3 s (nur Browser 4,4–4,5), jedes weitere
+1,7 s statt 3,1–3,4. Die Übertragungsrate misst der Beschleuniger selbst (`bytesPerMs`, Startwert je Kanal) – die Abwägung
+`worthIt` nimmt sie. Ohne WebView2 oder mit `--browser`: Chrome/Edge als App-Fenster wie zuvor. Der WebSocket bleibt für
+Browser-Tabs (`service::listen`). Start ohne Argument: Beschleuniger + RINDR im Fenster (`--base`, sonst die
+öffentliche Adresse) mit `?native`; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
 Engine-/Render-Client-Fenster, ebenfalls mit `&native` (Origins der geöffneten Fenster erlaubt `service::allowOrigin`);
 das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
 Einstellung). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Weiterer Plan:
@@ -465,7 +475,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   `native-app-gpu-test.cjs` (das echte App-Fenster der Exe über `--debug-port`, GPU-Last je Prozess und Engine aus den
   Windows-Zählern mit `gpu-watch.ps1` – wie der Task-Manager: Fenster 2501 × 940 bei 150 %, HQ über den Beschleuniger:
   Chrome 35–88 % (Rückholen, Anzeige, am Ende der Entrauscher), Exe 10–30 %; fertig: Chrome ~21 % (Bildschleife), Exe 0;
-  Fenster zu: 0), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
+  Fenster zu: 0), `native-window-test.cjs` (startet die Exe mit `--debug-port 9555` – das eigene Fenster per CDP: Kanal,
+  Beschleunigung, Samples/s, Rückholen), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
   inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):

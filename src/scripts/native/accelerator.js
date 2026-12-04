@@ -58,6 +58,79 @@ function writesOf(code) {
 
 const origin3 = v => (Array.isArray(v) ? [v[0] || 0, v[1] || 0, v[2] || 0] : [v?.x || 0, v?.y || 0, v?.z || 0]);
 
+// The channel of a window of RINDR-Render.exe (clients/windows/native/webview.cpp): two rings in shared memory (up: page →
+// program, down: program → page; 64 bytes head – the reader's position as a double, bytes in all), a message's place
+// announced over the WebView's message channel ({o, n, w}: offset, length, the writer's position after it). Like a
+// WebSocket to the code above: send(bytes), bufferedAmount (waiting for room in the ring), onmessage({ data }), close().
+const RING_HEAD = 64;
+class WindowLink {
+    constructor(webview) {
+        this.wv = webview;
+        this.pending = [];
+        this.bufferedAmount = 0;
+        this.written = 0;
+        this.onmessage = null;
+        this.onclose = null;
+    }
+
+    async open(timeoutMs) {
+        const rings = {};
+        await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => { this.wv.removeEventListener('sharedbufferreceived', onBuffer); reject(new Error('no rings')); }, timeoutMs);
+            const onBuffer = e => {
+                const which = e.additionalData?.ring;
+                if (which) rings[which] = e.getBuffer();
+                if (rings.up && rings.down) { clearTimeout(timer); this.wv.removeEventListener('sharedbufferreceived', onBuffer); resolve(); }
+            };
+            this.wv.addEventListener('sharedbufferreceived', onBuffer);
+            this.wv.postMessage({ op: 'connect' });
+        });
+        this.up = new Uint8Array(rings.up);
+        this.upHead = new DataView(rings.up, 0, 8);
+        this.down = new Uint8Array(rings.down);
+        this.downHead = new DataView(rings.down, 0, 8);
+        this.cap = this.up.byteLength - RING_HEAD;
+        this._onMessage = e => {
+            const d = e.data;
+            if (!d || typeof d.o !== 'number') return;
+            const bytes = this.down.slice(RING_HEAD + d.o, RING_HEAD + d.o + d.n);
+            this.downHead.setFloat64(0, d.w, true);   // taken: the program may write there again
+            this.onmessage?.({ data: bytes.buffer });
+        };
+        this.wv.addEventListener('message', this._onMessage);
+    }
+
+    send(bytes) {
+        if (bytes.byteLength > this.cap) throw new Error(`message of ${bytes.byteLength} bytes larger than the channel`);
+        this.pending.push(bytes);
+        this.bufferedAmount += bytes.byteLength;
+        this._drain();
+    }
+
+    _drain() {
+        while (this.pending.length) {
+            const m = this.pending[0], n = m.byteLength;
+            let w = this.written, pos = w % this.cap;
+            if (pos + n > this.cap) { w += this.cap - pos; pos = 0; }   // (no message across the end)
+            if (w + n - this.upHead.getFloat64(0, true) > this.cap) {   // the program has not taken it yet: again soon
+                this._timer ??= setTimeout(() => { this._timer = null; this._drain(); }, 1);
+                return;
+            }
+            this.up.set(m, RING_HEAD + pos);
+            this.written = w + n;
+            this.pending.shift();
+            this.bufferedAmount -= n;
+            this.wv.postMessage({ o: pos, n, w: this.written });
+        }
+    }
+
+    close() {
+        if (this._onMessage) this.wv.removeEventListener('message', this._onMessage);
+        this.pending.length = 0;
+        this.onclose?.();
+    }
+}
+
 let instance = null;
 /** the accelerator of this page (null: not wanted) */
 export const getAccelerator = () => instance;
@@ -81,6 +154,9 @@ class Accelerator {
         // (bytes to send) => true (hand the scene over now) | false (the browser is done sooner: after its picture –
         // prefetch()) | null (not known yet) – pathtracer.js; without it the scene goes over at once
         this.worthIt = null;
+        // the scene transfer's pace (bytes per ms): measured with every transfer; until then by the way – a window's
+        // shared memory ≈ 400 MB/s, a socket ≈ 60 MB/s
+        this.bytesPerMs = 60e3;
         this._deferred = null;   // { pm, k }: the scene goes over after the current picture
         this.onChange = null;        // () => void – state changed (settings show it)
         this._meta = new WeakMap();
@@ -115,6 +191,14 @@ class Accelerator {
     get forwardedThisRound() { return this._roundForwarded > 0; }
 
     async connect() {
+        // in a window of RINDR-Render.exe (WebView2): its own channel – shared memory instead of a socket
+        if (globalThis.chrome?.webview) {
+            if (await this._tryWindow()) return;
+            this.state = 'off';
+            this.error = 'no channel';
+            this.onChange?.();
+            return;
+        }
         // opened by RINDR-Render.exe (?native): it may still be starting – a few more tries
         const tries = new URLSearchParams(location.search).has('native') ? 8 : 1;
         for (let t = 0; t < tries; t++) {
@@ -124,6 +208,27 @@ class Accelerator {
         this.state = 'off';
         this.error = 'not reachable';
         this.onChange?.();
+    }
+
+    async _tryWindow() {
+        const link = new WindowLink(globalThis.chrome.webview);
+        try {
+            await link.open(10000);
+            this._ws = link;
+            link.onmessage = e => this._receive(e.data);
+            const { h } = await Promise.race([this._call({ op: 'hello' }),
+                new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer')), 10000))]);
+            this.info = { adapter: h.adapter, rayTracing: !!h.rayTracing, port: 'window' };
+            this.bytesPerMs = 300e3;
+            this.state = 'ready';
+            debugLog(`[Accelerator] ${h.adapter} through the window's channel, hardware ray tracing ${h.rayTracing ? 'yes' : 'no'}`);
+            this.onChange?.();
+            return true;
+        } catch (err) {
+            console.warn('[Accelerator] window channel:', err?.message || err);
+            link.close();
+            return false;
+        }
     }
 
     async _tryPorts() {
@@ -516,7 +621,7 @@ class Accelerator {
     async _handOver(pm, k) {
         const handover = this._handover = { pm };
         try {
-            const t0 = performance.now();
+            const t0 = performance.now(), up0 = this.stats.uploaded;
             const objs = new Set();
             // (the groups of the browser's last dispatch – some of their resources may be destroyed since: skipped, the next
             // dispatch there brings what it uses)
@@ -544,7 +649,9 @@ class Accelerator {
                 if (this.state !== 'ready') return;
             }
             await this._call({ op: 'sync' });
-            debugLog(`[Accelerator] scene over in ${(performance.now() - t0).toFixed(0)} ms (${(this.stats.uploaded / 1e6).toFixed(0)} MB)`);
+            const ms = performance.now() - t0, sent = this.stats.uploaded - up0;
+            if (sent > 32 << 20) this.bytesPerMs = (this.bytesPerMs + sent / ms) / 2;
+            debugLog(`[Accelerator] scene over in ${ms.toFixed(0)} ms (${(sent / 1e6).toFixed(0)} MB, ${(sent / ms / 1e3).toFixed(0)} MB/s)`);
             if (this._handover === handover) k.state = 'ready';
         } catch (err) {
             this._lost(err?.message || String(err));

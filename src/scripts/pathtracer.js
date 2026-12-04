@@ -34,7 +34,6 @@ import { kernelFeatures } from './kernel-features.js';
 import { AdaptiveSampler, ADAPTIVE, setAdaptiveHandler } from './adaptive-sampling.js';
 import { getAccelerator } from './runtime.js';
 
-const ACCEL_BYTES_PER_MS = 60e3;   // the HQ accelerator's scene transfer (WebSocket + read-back): ≈ 60 MB/s
 
 // environments up to this size get their importance-sampling table from the library directly (updateEnvironment)
 const SMALL_ENV_PIXELS = 512 * 512;
@@ -1544,8 +1543,9 @@ export class PathTracingView {
         if (!this._accelHooked) {
             this._accelHooked = true;
             accel.lostListeners.add(() => { if (this.pathTracer && this.ready) this.pathTracer.reset(); });
-            // the scene's first transfer only when the browser would not finish this picture sooner (≈ 60 MB/s over the
-            // socket – a short picture of a large scene was slower with it); else after the picture (prefetch in render)
+            // the scene's first transfer only when the browser would not finish this picture sooner (its pace measured by
+            // the accelerator: ≈ 60 MB/s over a socket – a short picture of a large scene was slower with it –, ≈ 400 MB/s in
+            // a window of the program); else after the picture (prefetch in render)
             // (the browser's pace measured here over ≥ 1 s from its second sample – the library's samplesPerSecond counts from
             // the restart with the kernel's compile in it, and the first samples run slower (warming up): both far too slow,
             // the transfer always seemed worth it and slowed the browser's picture down)
@@ -1560,7 +1560,7 @@ export class PathTracingView {
                 if (now - pace.at < 1000 || done <= pace.samples) return null;   // the browser's pace not known yet
                 const rate = (done - pace.samples) / (now - pace.at);   // samples per ms
                 const remainingMs = (pt.maxSamples - done) / rate;
-                return remainingMs > 2 * bytes / ACCEL_BYTES_PER_MS;
+                return remainingMs > 2 * bytes / accel.bytesPerMs;
             };
         }
         const backend = this.pathTracer?._pathTracer;

@@ -27,6 +27,7 @@ export const RUNTIME = [
     // in RINDR-Render.exe (clients/windows, HQ accelerator): the path tracer's WGSL → HLSL → DXIL
     { id: 'tint', name: 'Tint (Dawn)', license: 'BSD-3-Clause', url: 'https://dawn.googlesource.com/dawn' },
     { id: 'dxc', name: 'DirectX Shader Compiler', license: 'NCSA', url: 'https://github.com/microsoft/DirectXShaderCompiler' },
+    { id: 'webview2', name: 'WebView2 SDK', license: 'BSD-3-Clause', url: 'https://www.nuget.org/packages/Microsoft.Web.WebView2' },
 ];
 // assets: HDRI environment maps (public/hdr)
 export const ASSETS = [

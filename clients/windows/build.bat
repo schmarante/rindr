@@ -14,8 +14,11 @@ if errorlevel 1 (
     for /d %%v in ("%VS%\VC\Tools\MSVC\*") do set VER=%%~nxv
     call "%VS%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=!VER:~0,5! >nul
 )
-cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp ^
-  /Fe:RINDR-Render.exe user32.lib dxgi.lib d3d12.lib shell32.lib ws2_32.lib bcrypt.lib crypt32.lib
+rem WebView2 SDK (NuGet package Microsoft.Web.WebView2 – headers + static loader): %WEBVIEW2_SDK% = its build\native folder
+if not defined WEBVIEW2_SDK set WEBVIEW2_SDK=%LOCALAPPDATA%\rindr-build\webview2\pkg\build\native
+if not exist "%WEBVIEW2_SDK%\include\WebView2.h" (echo WebView2 SDK missing: webview2\get-webview2.bat & exit /b 1)
+cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /I"%WEBVIEW2_SDK%\include" rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp native\webview.cpp ^
+  /Fe:RINDR-Render.exe user32.lib dxgi.lib d3d12.lib shell32.lib ws2_32.lib bcrypt.lib crypt32.lib ole32.lib advapi32.lib "%WEBVIEW2_SDK%\x64\WebView2LoaderStatic.lib"
 if errorlevel 1 exit /b 1
 del /q *.obj 2>nul
 rem DXC from the newest Windows SDK

@@ -3209,6 +3209,7 @@
             "oidnWeb": "Open Image Denoise in the browser",
             "tint": "WGSL translator in the HQ accelerator (RINDR-Render)",
             "dxc": "Shader compiler in the HQ accelerator (RINDR-Render)",
+            "webview2": "Windows of the HQ accelerator (RINDR-Render)",
             "upscaler": "Upscaling (AMD FSR)",
             "earcut": "Triangulation of STEP faces",
             "cdt2d": "Delaunay triangulation (fallback)",

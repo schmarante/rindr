@@ -7,6 +7,7 @@
 #include <cstring>
 #include <algorithm>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include "service.h"
@@ -81,12 +82,12 @@ static std::map<std::string, int> kernelCache;
 static std::mutex gpuLock;
 
 // one page's session (its own thread)
-static void serve(ws::Connection& conn, gpu::Device& device, const Options& o, const std::string& prefix) {
+static void serve(Link& conn, gpu::Device& device, const Options& o, const std::string& prefix) {
     std::map<std::string, int> kernels;   // page's kernel id → device kernel
     std::map<uint32_t, std::vector<gpu::Binding>> sets;   // binding lists the page sent once (dispatch {set})
     auto send = [&](const std::string& header, const uint8_t* payload = nullptr, size_t size = 0) {
         auto f = frame(header, payload, size);
-        conn.sendBinary(f.data(), f.size());
+        conn.send(f.data(), f.size());
     };
     auto fail = [&](const json::Value& h, const std::string& message) {
         json::Object e;
@@ -95,9 +96,9 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o, c
         send(e.str());
         if (o.verbose) fprintf(stderr, "error (%s): %s\n", h["op"].str().c_str(), message.c_str());
     };
-    ws::Message m;
-    while (conn.receive(m)) {
-        if (!m.binary || m.data.size() < 4) continue;
+    struct { std::vector<uint8_t> data; } m;
+    while (conn.receive(m.data)) {
+        if (m.data.size() < 4) continue;
         uint32_t hl;
         memcpy(&hl, m.data.data(), 4);
         if (4ull + hl > m.data.size()) continue;
@@ -227,43 +228,82 @@ void allowOrigin(const std::string& origin) {
     laterOrigins.push_back(o);
 }
 
-bool run(const Options& o) {
-    ws::Server server;
-    server.allowedOrigins = o.origins;
-    server.alsoAllowed = [](const std::string& origin) {
+static gpu::Device* device = nullptr;
+static Options options;
+static std::atomic<int> pages{ 0 };
+
+bool start(const Options& o) {
+    if (device) return true;
+    options = o;
+    auto* d = new gpu::Device();
+    std::string error;
+    if (!d->init(error)) {
+        fprintf(stderr, "No GPU for the accelerator: %s\n", error.c_str());
+        delete d;
+        return false;
+    }
+    device = d;
+    printf("Accelerator: %s, hardware ray tracing %s\n", device->adapter.c_str(), device->rayTracing ? "yes" : "no (pages render themselves)");
+    fflush(stdout);
+    return true;
+}
+
+void serveLink(Link& link, const std::string& name) {
+    if (!device) return;
+    const std::string prefix = "c" + std::to_string(++pages) + ":";
+    printf("Page connected (%s)\n", name.c_str());
+    serve(link, *device, options, prefix);
+    {
+        std::lock_guard<std::mutex> lock(gpuLock);
+        device->reset(prefix);
+    }
+    printf("Page disconnected (%s)\n", name.c_str());
+}
+
+// a browser tab's WebSocket as a page's connection
+struct WsLink : Link {
+    ws::Connection* c;
+    explicit WsLink(ws::Connection* conn) : c(conn) {}
+    ~WsLink() override { delete c; }
+    bool receive(std::vector<uint8_t>& message) override {
+        ws::Message m;
+        for (;;) {
+            if (!c->receive(m)) return false;
+            if (m.binary) { message.swap(m.data); return true; }
+        }
+    }
+    bool send(const uint8_t* data, size_t size) override { return c->sendBinary(data, size); }
+};
+
+bool listen() {
+    auto* server = new ws::Server();
+    server->allowedOrigins = options.origins;
+    server->alsoAllowed = [](const std::string& origin) {
         std::string l = origin;
         std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return (char)tolower(c); });
         std::lock_guard<std::mutex> lock(originsLock);
         return std::find(laterOrigins.begin(), laterOrigins.end(), l) != laterOrigins.end();
     };
     uint16_t port = 0;
-    for (uint16_t p : PORTS) if ((!o.port || p == o.port) && server.listen(p)) { port = p; break; }
-    if (!port && o.port && server.listen(o.port)) port = o.port;
-    if (!port) return false;
-    gpu::Device device;
-    std::string error;
-    if (!device.init(error)) {
-        fprintf(stderr, "No GPU for the accelerator: %s\n", error.c_str());
-        return true;
-    }
-    printf("Accelerator on 127.0.0.1:%u - %s, hardware ray tracing %s\n", port, device.adapter.c_str(), device.rayTracing ? "yes" : "no (pages render themselves)");
+    for (uint16_t p : PORTS) if ((!options.port || p == options.port) && server->listen(p)) { port = p; break; }
+    if (!port && options.port && server->listen(options.port)) port = options.port;
+    if (!port) { delete server; return false; }
+    printf("Browser tabs: 127.0.0.1:%u\n", port);
     fflush(stdout);
-    for (int n = 1;; n++) {
-        ws::Connection* c = server.accept();
-        if (!c) break;
-        printf("Page connected (%s)\n", c->origin.c_str());
-        std::thread([c, &device, &o, n]() {
-            const std::string prefix = "c" + std::to_string(n) + ":";
-            serve(*c, device, o, prefix);
-            {
-                std::lock_guard<std::mutex> lock(gpuLock);
-                device.reset(prefix);
-            }
-            printf("Page disconnected (%s)\n", c->origin.c_str());
-            delete c;
-        }).detach();
-    }
+    std::thread([server]() {
+        for (;;) {
+            ws::Connection* c = server->accept();
+            if (!c) break;
+            std::thread([c]() { WsLink link(c); serveLink(link, c->origin); }).detach();
+        }
+    }).detach();
     return true;
+}
+
+bool run(const Options& o) {
+    if (!start(o)) return true;
+    if (!listen()) return false;
+    for (;;) Sleep(INFINITE);
 }
 
 }  // namespace service

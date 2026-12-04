@@ -360,6 +360,7 @@ RINDR is built on great open-source projects. Thanks to everyone who contributes
 | [MaterialX, ltc-sheen (fuzz fits)](https://github.com/tizian/ltc-sheen) | Fitted formulas for the OpenPBR fuzz sheen (Zeltner et al. 2022) | Apache-2.0 |
 | [Tint (Dawn)](https://dawn.googlesource.com/dawn) | WGSL translator in the HQ accelerator (RINDR-Render) | BSD-3-Clause |
 | [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) | Shader compiler in the HQ accelerator (RINDR-Render) | NCSA |
+| [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) | Windows of the HQ accelerator (RINDR-Render) | BSD-3-Clause |
 
 ### HDRI environments
 

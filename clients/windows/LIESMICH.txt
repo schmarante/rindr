@@ -1,8 +1,9 @@
 RINDR Render-Rechner
 ====================
 
-RINDR-Render.exe starten (Doppelklick): RINDR öffnet sich als eigenes Fenster und rechnet HQ mit Hardware-Raytracing
-in diesem Programm (HQ-Beschleuniger). Mehr ist nicht zu tun.
+RINDR-Render.exe starten (Doppelklick): RINDR öffnet sich in einem eigenen Fenster und rechnet HQ mit Hardware-Raytracing
+in diesem Programm (HQ-Beschleuniger). Mehr ist nicht zu tun. Das Fenster nutzt WebView2 (auf Windows 10/11 vorhanden) –
+ein Browser muss nicht installiert sein; fehlt WebView2, öffnet sich RINDR stattdessen in Chrome oder Edge.
 
 Zusätzlich kann dieser Rechner Render-Rechner für ein anderes Gerät sein – dafür einen Kopplungs-Link in das
 Konsolenfenster von RINDR-Render.exe einfügen und Enter drücken (jederzeit, auch mehrere):
@@ -38,6 +39,7 @@ RINDR in einem normalen Browser-Tab nutzt ihn auch: RINDR-Render.exe --service (
 starten, in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)" einschalten, Seite neu laden.
 Neben RINDR-Render.exe gehören tint.exe, dxc.exe, dxcompiler.dll und dxil.dll (liegen im Paket bei).
 --no-accelerator: alles ohne Beschleuniger. --base <Adresse>: RINDR von einer anderen Adresse (eigener Server).
+--browser: RINDR in Chrome/Edge statt im eigenen Fenster. --devtools: Entwicklerwerkzeuge (F12) im eigenen Fenster.
 
 Kann dieser Rechner die Adresse der anderen Seite nicht erreichen (z.B. ein Entwicklungs-Server auf dem Laptop):
    RINDR-Render.exe "<Link>" --base https://<andere RINDR-Adresse>/

@@ -1,20 +1,23 @@
 // RINDR-Render.exe (clients/windows – build.bat) – RINDR on a render computer, with the HQ accelerator of this computer
-// (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12, 127.0.0.1:39821 or
-// the next free of service::PORTS; docs/render-split.md stage 7). Pages it opens use it (&native).
-//   RINDR-Render.exe                     opens RINDR as an app window (--base, default the public address) with the
+// (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12; docs/render-split.md
+// stage 7). Pages it opens use it (&native).
+//   RINDR-Render.exe                     opens RINDR in a window (--base, default the public address) with the
 //                                         accelerator; pairing links pasted into the console open their window as well
 //   …?engine#pair=<code>                 the engine of a remote 3D window (docs/render-split.md stage 6) – from a UI
 //                                         page (?remote)
 //   …?render-client#pair=<code>          a render client of distributed rendering (docs/distributed.md) – from the
 //                                         master's settings ("Distributed Rendering" > "Pair computer …"), renders buckets
-// Windows in Chrome or Edge as app windows – own profile per kind (app, engine, client), the high-performance GPU, no
-// throttling when covered or in the background (else it stops drawing: no video, no buckets). The browsers run in a job
-// object: closing the console ends them; closing the last window ends the program.
-//   RINDR-Render.exe [<pairing link>] [--base <address>] [--service] [--gpus] [--print] [--port <n>]
-//                    [--allow-origin <origin>] [--no-accelerator] [--verbose]
+// Windows of this program (WebView2, native/webview.h – the accelerator over shared memory); without WebView2 or with
+// --browser, Chrome or Edge as app windows (own profile per kind: app, engine, client – the accelerator over a WebSocket on
+// 127.0.0.1:39821 or the next free of service::PORTS, which also serves browser tabs). Both with the high-performance GPU
+// and no throttling when covered or in the background (else it stops drawing: no video, no buckets); closing the console
+// or the last window ends everything.
+//   RINDR-Render.exe [<pairing link>] [--base <address>] [--service] [--browser] [--devtools] [--gpus] [--print]
+//                    [--port <n>] [--allow-origin <origin>] [--no-accelerator] [--verbose] [--debug-port <n>]
 // --service: the accelerator only, no window (RINDR in an ordinary browser uses it with the setting "HQ accelerator")
-// --base: RINDR from this address (app window; with a link: the same pairing code on the page of this address – the
-// render computer may not reach the address the other page came from, e.g. a development server)
+// --base: RINDR from this address (with a link: the same pairing code on the page of this address – the render computer
+// may not reach the address the other page came from, e.g. a development server)
+// --browser: Chrome/Edge app windows instead of own ones; --devtools: F12 in own windows
 // --print: show the browser command only (nothing started)
 // --debug-port <n>: development – the windows' browser with remote debugging on this port (tests)
 // --allow-origin: one more address whose pages may use the accelerator (the addresses of opened windows are allowed)
@@ -28,6 +31,7 @@
 #include <thread>
 #include <vector>
 #include "native/service.h"
+#include "native/webview.h"
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "shell32.lib")
 
@@ -67,6 +71,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring link, base;
     bool print = false, accelerator = true, serviceOnly = false;
     std::wstring debugPort;   // development: the windows' Chrome with remote debugging on this port (tests)
+    bool useBrowser = false, devTools = false;   // Chrome/Edge app windows instead of own ones; F12 in own windows
     service::Options so;
     so.origins = { "https://schmarante.github.io", "https://rindr.dev.dasachtegebot.local", "http://localhost:*", "https://localhost:*",
                    "http://127.0.0.1:*", "https://127.0.0.1:*" };
@@ -77,6 +82,8 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--base" && i + 1 < argc) { base = argv[++i]; continue; }
         if (a == L"--print") { print = true; continue; }
         if (a == L"--service") { serviceOnly = true; continue; }
+        if (a == L"--browser") { useBrowser = true; continue; }
+        if (a == L"--devtools") { devTools = true; continue; }
         if (a == L"--debug-port" && i + 1 < argc) { debugPort = argv[++i]; continue; }
         if (a == L"--port" && i + 1 < argc) { so.port = (uint16_t)_wtoi(argv[++i]); continue; }
         if (a == L"--allow-origin" && i + 1 < argc) { so.origins.push_back(narrow(argv[++i])); continue; }
@@ -128,8 +135,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         return withNative(line);
     };
+    // windows of this program (WebView2: the system's Chromium – no browser to start, the accelerator over shared memory);
+    // Chrome/Edge as app windows only without WebView2 or with --browser
+    std::wstring webviewVersion;
+    const bool ownWindows = !useBrowser && !serviceOnly && webview::available(&webviewVersion);
     std::wstring browser = findBrowser();
-    if (browser.empty()) {
+    if (browser.empty() && !ownWindows) {
         if (print) { wprintf(L"Neither Chrome nor Edge was found.\n"); return 1; }
         if (!link.empty() || !serviceOnly) { MessageBoxW(nullptr, L"Neither Chrome nor Edge was found.", L"RINDR", MB_ICONERROR); return 1; }
     }
@@ -178,6 +189,34 @@ int wmain(int argc, wchar_t** argv) {
                 L"Close this window to stop.\n\n");
         if (!service::run(so)) { wprintf(L"No port free - another RINDR-Render runs already?\n"); getchar(); return 1; }
         return 0;
+    }
+    if (ownWindows) {
+        bool accel = accelerator && service::start(so);
+        if (accel && !service::listen()) wprintf(L"(browser tabs: no port free - another RINDR-Render serves them)\n");
+        webview::Options wo;
+        wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + L"\\RINDR-Render\\window";
+        wo.browserArguments = L"--force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
+            L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
+        if (!debugPort.empty()) wo.browserArguments += L" --remote-debugging-port=" + debugPort;
+        wo.accelerator = accel;
+        wo.devTools = devTools;
+        wprintf(L"RINDR in its own window (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
+        wprintf(L"\nTo make this computer a render computer as well, paste a pairing link here and press Enter:\n"
+                L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
+                L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
+                L"Closing this window (or the last RINDR window) ends everything.\n> ");
+        std::thread([&]() {
+            std::wstring line;
+            while (std::getline(std::wcin, line)) {
+                if (trim(line).empty()) { wprintf(L"> "); continue; }
+                const wchar_t* kind = L"engine";
+                std::wstring url = pairingPage(line, kind);
+                if (url.empty()) { wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=).\n> "); continue; }
+                webview::open(url);
+                wprintf(L"%s window opened - enter the answer code it shows on the other side.\n> ", !wcscmp(kind, L"client") ? L"Render client" : L"Engine");
+            }
+        }).detach();
+        ExitProcess(webview::run(wo, firstUrl));
     }
     // the accelerator in the background (another instance may serve already: then that one)
     if (accelerator) std::thread([so]() { if (!service::run(so)) wprintf(L"(accelerator: no port free - another instance serves)\n"); }).detach();

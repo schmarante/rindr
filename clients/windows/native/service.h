@@ -26,10 +26,25 @@ struct Options {
     bool verbose = false;
 };
 
+// a page's connection: whole messages ([u32 header length][header][payload]) in both directions – a WebSocket of a
+// browser tab (ws.h) or the channel of a window of this program (webview.h)
+struct Link {
+    virtual ~Link() {}
+    virtual bool receive(std::vector<uint8_t>& message) = 0;   // false: closed
+    virtual bool send(const uint8_t* data, size_t size) = 0;
+};
+
 // a page address allowed from now on (a pairing link pasted while the service runs)
 void allowOrigin(const std::string& origin);
 
-// runs the service (blocks; false: no port free – another instance serves already)
+// the GPU set up (once; false: none usable – pages render themselves)
+bool start(const Options& options);
+// browser tabs over the WebSocket, in the background (false: no port free – another instance serves already)
+bool listen();
+// serves one page's connection until it closes (blocks; its own thread)
+void serveLink(Link& link, const std::string& name);
+
+// start + listen, then serves (blocks; false: no port free)
 bool run(const Options& options);
 
 }  // namespace service
