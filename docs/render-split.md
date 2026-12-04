@@ -123,9 +123,15 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Pixelverhältnis `pixelRatioOverride` in viewer.js); Eingaben (`input`: Zeiger, Rad, Doppelklick, Kontextmenü, Tasten
   als Bruchteile des 3D-Bereichs) als synthetische Ereignisse auf der Leinwand – `setPointerCapture` dort abgefangen
   (kein echter Zeiger). `hello` liefert Statuszeile, Darstellungsart, Scene-Graph-Vorbereitung + aufgeklappte Einträge.
-- `remote/video.js`: Leinwand → je gezeichnetem Bild `new VideoFrame(canvas)` (die Engine meldet es über `toUi.view` →
-  `frame()`, geholt beim nächsten Animations-Takt, höchstens 60 je Sekunde) → WebCodecs → Oberfläche: Software-Decoder →
-  2D-Leinwand. Schlüsselbild bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern. Format nach
+- `remote/video.js`: Leinwand → je gezeichnetem Bild `new VideoFrame(canvas)` (der Player meldet es am Ende des Bilds über
+  `toUi.frameDone` → `frame()`, gelesen sofort im selben Takt, höchstens 60 je Sekunde) → WebCodecs → Oberfläche:
+  Software-Decoder → 2D-Leinwand. Die Engine zeichnet nur, solange sich etwas ändert (`docs/player.md` „S5“): jede Nachricht
+  der Oberfläche weckt sie (`link.onreceive`); beim Einschlafen geht ihr letztes Bild noch einmal als Schlüsselbild mit
+  feinster Quantisierung hinaus (`toUi.settled` → `settle()`); ein gewünschtes Schlüsselbild lässt sie ein Bild mehr
+  zeichnen (`needFrame` → `drawOnce`). Verworfen: das Bild beim nächsten Animations-Takt holen – nach dem letzten Bild vor
+  dem Einschlafen war das ein Takt ohne Zeichnen, die WebGPU-Leinwand gab dem Hardware-Encoder ein ungültiges Bild
+  („Encoding error“); sofort gelesen kommt außerdem jedes Bild einen Takt früher (beim Drehen 36–44 statt 28–30 Bilder/s).
+  Schlüsselbild bei neuer Größe/neuer Oberfläche, alle 240 Bilder, nach verworfenen Bildern. Format nach
   Videogröße: passt sie in 1920 × 1080 quer, H.264 auf dem Hardware-Encoder; größer (HiDPI, 21:9, 4K) VP9 in Software,
   ohne VP9 H.264 in Software. Chrome auf Windows bietet den Hardware-Encoder nur in diesem Rahmen an (Breite ≤ 1920 und
   Höhe ≤ 1080, H.264 wie HEVC; 2560 × 720 nicht, hochkant nicht – die Karte könnte mehr). Die Oberfläche fordert ihr

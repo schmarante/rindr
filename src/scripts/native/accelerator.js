@@ -11,6 +11,7 @@
 // The picture comes back on request (pull: into the browser's texture – the image chain as usual; readTexture: buckets).
 // Rounds: the path tracer ends each frame's dispatches with endRound() – busy until the program finished them (and,
 // every PULL_MS and at the last sample, the picture is back).
+/* global GPUDevice, GPUTexture, GPUTextureView, GPUSampler, GPUBuffer, GPUBufferUsage, GPUTextureUsage, GPUMapMode, GPUQueue, GPUCommandEncoder, GPUComputePassEncoder, Float16Array */
 import { debugLog } from '../log.js';
 
 const PORTS = [39821, 39822, 39823, 39824];   // as service::PORTS (clients/windows/native/service.h)

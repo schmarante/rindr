@@ -133,18 +133,14 @@ export function removePlayer(p) {
     if (current === p) current = null;
 }
 
+// every player draws only while it is awake (something changes or its picture is not finished – viewer.js settleCheck/wake)
 function tick(time) {
-    // a single player (the app): exactly the earlier loop – errors stay uncaught (console, test harness)
-    if (players.length === 1) {
-        const p = players[0];
-        usePlayer(p);
-        p.frame(time);
-        return;
-    }
+    const single = players.length === 1;
     for (const p of players) {
         if (p.awake && !p.awake()) continue;
         usePlayer(p);
-        try { p.frame(time); } catch (err) { reportError(err); }   // one player's error does not stop the others
+        if (single) p.frame(time);   // (the app: errors stay uncaught – console, test harness)
+        else try { p.frame(time); } catch (err) { reportError(err); }   // one player's error does not stop the others
     }
 }
 

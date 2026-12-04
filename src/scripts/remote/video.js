@@ -4,8 +4,9 @@ import { debugLog } from '../log.js';
 // WebCodecs H.264 over a data channel ~80 ms input → picture, a WebRTC video track 117–175 ms – its playout buffer).
 //   engine: startVideoSender(canvas, send) – the canvas's frames → H.264/VP9 chunks: send({ config }) when the video's
 //           size or codec changes,
-//           send({ chunk: { key, ts, data } }) per frame; frame() – the canvas was drawn (taken at the next animation
-//           frame: new VideoFrame(canvas)); keyFrame() asks for a key frame of what it shows now (a new viewer).
+//           send({ chunk: { key, ts, data } }) per frame; frame() – the canvas was drawn (taken right away, in the same
+//           task: new VideoFrame(canvas)); keyFrame() asks for a key frame of what it shows now (a new viewer), settle() for
+//           one at the finest quantizer (the engine stopped drawing) – both have the engine draw once more (needFrame).
 //           Not canvas.captureStream: while it captured the engine's WebGPU canvas, no other page of the same browser got a
 //           GPU adapter any more (requestAdapter never answered – a render client tab next to the engine hung at its start
 //           or in its kernel compile)
@@ -30,12 +31,13 @@ const HARDWARE_BOX = [1920, 1080];
 const KEY_EVERY = 240;         // frames between key frames (a lost/late viewer catches up)
 
 /**
- * engine side; returns { frame(), keyFrame(), stop(), dropped, scale }
+ * engine side; returns { frame(), keyFrame(), settle(), stop(), dropped, scale }
  * congested(): the way to the UI is full (frames still waiting) – the frame is dropped instead of queued (queued ones made
  * the picture lag behind more and more: a slider moved, the UI saw it seconds later); the next one sent is a key frame
  */
-export function startVideoSender(canvas, send, { maxMbit = 12, congested = () => false, pathTracing = () => false, onStats = null } = {}) {
-    let encoder = null, current = null, forceKey = true, frames = 0, stopped = false, retryAt = 0, queued = false, busy = false;
+export function startVideoSender(canvas, send, { maxMbit = 12, congested = () => false, pathTracing = () => false, onStats = null, needFrame = null } = {}) {
+    let encoder = null, current = null, forceKey = true, frames = 0, stopped = false, retryAt = 0, busy = false;
+    let fine = false;   // the next key frame at the finest quantizer (the engine stopped drawing: its last picture stays)
     // the hardware encoder stops once or twice a few frames after the start (the engine compiling its path tracer at the
     // same time) – set up again at once; it keeps failing: warned, software from then on
     let hardwareErrors = 0, dropped = 0, sentConfig = '';
@@ -150,7 +152,8 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
                 if (hardwareErrors <= QUIET_ERRORS) debugLog(text); else console.warn(text);
                 current = null;
                 retryAt = hardwareErrors <= QUIET_ERRORS ? 0 : performance.now() + 1000;
-                frame();
+                forceKey = true;
+                needFrame?.();
             },
         });
         // bits per second with the picture's size (VP9 needs less for the same look) × the rate scale
@@ -165,14 +168,16 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
         sentConfig = '';   // (the decoder's config comes with the first chunk – its colour space)
     }
 
-    // the canvas's picture now (at an animation frame: the last frame drawn is on it) into the encoder
+    // the canvas's picture right after the engine drew it (same task – a WebGPU canvas read in a frame the engine did not
+    // draw gave the hardware encoder an invalid picture; the engine draws only while something changes) into the encoder.
+    // Not encoded (busy, the way full, too soon): the next frame drawn is taken – a key frame waiting has the engine draw
+    // one more (needFrame)
     async function grab() {
-        queued = false;
-        if (stopped || busy || !canvas.width || !canvas.height || performance.now() < retryAt) return;
-        if (!forceKey && performance.now() - lastEncode < FRAME_MS) { frame(); return; }   // (60 a second are enough)
-        // the way is full: this frame not encoded (no key frame needed – the decoder misses nothing it would refer to); again
-        // at the next animation frame
-        if (congested()) { dropped++; rateCongested++; stats.congested++; countFrame(true); adaptRate(); frame(); return; }
+        const skip = () => { if (forceKey) needFrame?.(); };
+        if (stopped || busy || !canvas.width || !canvas.height || performance.now() < retryAt) { skip(); return; }
+        if (!forceKey && performance.now() - lastEncode < FRAME_MS) return;   // (60 a second are enough)
+        // the way is full: this frame not encoded (no key frame needed – the decoder misses nothing it would refer to)
+        if (congested()) { dropped++; rateCongested++; stats.congested++; countFrame(true); adaptRate(); skip(); return; }
         busy = true;
         let picture = null;
         try {
@@ -180,10 +185,12 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
             const { displayWidth: width, displayHeight: height } = picture;
             if (!current || current.width !== width || current.height !== height || current.scale !== scale) await configure(width, height);
             // behind (the encoder): drop this frame, the next one a key frame
-            if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { dropped++; stats.busy++; countFrame(true); adaptRate(); return; }
+            if (encoder.state !== 'configured' || encoder.encodeQueueSize > 2) { dropped++; stats.busy++; countFrame(true); adaptRate(); skip(); return; }
             const key = forceKey || ++frames % KEY_EVERY === 0;
             forceKey = false;
-            encoder.encode(picture, config.quantizer ? { keyFrame: key, avc: { quantizer: qp } } : { keyFrame: key });
+            const q = fine && key ? QP_MIN : qp;
+            if (key) fine = false;
+            encoder.encode(picture, config.quantizer ? { keyFrame: key, avc: { quantizer: q } } : { keyFrame: key });
             lastEncode = performance.now();
             stats.encoded++;
             countFrame(false);
@@ -195,15 +202,13 @@ export function startVideoSender(canvas, send, { maxMbit = 12, congested = () =>
             busy = false;
         }
     }
-    function frame() {
-        if (queued || stopped) return;
-        queued = true;
-        requestAnimationFrame(() => { grab(); });
-    }
-
     return {
-        frame,
-        keyFrame() { forceKey = true; frame(); },
+        // the engine drew a frame (its canvas holds it now)
+        frame: () => { grab(); },
+        keyFrame() { forceKey = true; needFrame?.(); },
+        // the engine stopped drawing (nothing changes): its last picture once more as a key frame at the finest quantizer –
+        // else the coarse one of the last movement would stay
+        settle() { forceKey = true; fine = true; needFrame?.(); },
         get dropped() { return dropped; },
         get scale() { return scale; },
         stop() { stopped = true; try { encoder?.close(); } catch { /* closed */ } },

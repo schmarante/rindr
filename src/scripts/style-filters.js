@@ -79,6 +79,11 @@ export class StyleFilter {
         return this.mode !== 'none' && STYLE_MODES.includes(this.mode) && !SCENE_LOOKS.has(this.mode);
     }
 
+    /** the look moves by itself (time in its shader): the picture keeps changing while it is shown */
+    get animated() {
+        return (this.mode === 'rain' && this.settings.rain.speed > 0) || this.mode === 'zebra' || this.mode === 'codeSpace';
+    }
+
     /** the code look is chosen: the viewer turns splats and background into code (code-look.js) */
     get codeSpace() {
         return this.mode === 'codeSpace';

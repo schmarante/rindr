@@ -128,7 +128,6 @@ export async function startEngineHost(api) {
     const viewHere = local(ownView);
     api.toUi.view = matrix => {
         viewHere(matrix);
-        video?.frame();   // (every frame of the render loop: the picture for the video)
         sendGizmoCamera();
         const key = matrix.join();
         if (key === lastView) return;
@@ -241,8 +240,14 @@ export async function startEngineHost(api) {
     function connect(transport, videoTransport = null, filesTransport = null) {
         link?.close();
         link = createLink(transport);
-        if (filesTransport) createLink(filesTransport, { fallback: link });
+        const filesLink = filesTransport ? createLink(filesTransport, { fallback: link }) : null;
         link.onclose = () => { video?.stop(); video = null; link = null; };
+        // anything from the UI may change the picture (commands, pointer, a key frame for its video): the engine draws again
+        // (it draws only while something changes – viewer.js wake)
+        link.onreceive = () => api.wake?.('remote');
+        api.toUi.settled = () => video?.settle();
+        api.toUi.frameDone = () => video?.frame();   // (a frame drawn: the picture for the video)
+        if (filesLink) filesLink.onreceive = link.onreceive;
         const sendVideo = videoTransport ? m => videoTransport.send(m) : m => forward('video', m);
         // the way to the UI full: more than the frame on its way waits (another computer – a tab of this browser takes all)
         const congested = videoTransport
@@ -251,7 +256,8 @@ export async function startEngineHost(api) {
         link.handle('hello', () => {
             // a new UI: the picture with a key frame, and the state it shows
             video ??= startVideoSender(canvas, sendVideo, { congested, pathTracing: () => api.pathTracingBusy?.() ?? false,
-                onStats: s => forward('videoStats', s) });   // (the UI shows them with ?debug)
+                onStats: s => forward('videoStats', s),   // (the UI shows them with ?debug)
+                needFrame: () => api.drawOnce?.() });   // (one more frame of a settled engine: its picture for a key frame)
             video.keyFrame();
             lastView = '';   // the view cube's turn with the next frame
             forgetSent.forEach(forget => forget());

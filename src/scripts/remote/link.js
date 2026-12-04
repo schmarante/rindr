@@ -1,7 +1,8 @@
 // Link between a remote UI page (?remote) and the engine page (?engine) of a remote 3D window (docs/render-split.md
 // stage 4): calls with answers and notifications in both directions.
 //   createLink(transport, { fallback }) → { call(method, ...args) → Promise, callWith(method, args, sendOptions),
-//                             notify(type, data), handle(method, fn), handlerFor(method), on(type, fn), onclose }
+//                             notify(type, data), handle(method, fn), handlerFor(method), on(type, fn), onclose,
+//                             onreceive(msg) – every incoming message first }
 //   fallback: another link whose handlers answer calls this one has none for (the channel for files of another computer
 //   – its calls are the main link's methods); sendOptions go to the transport (channelTransport: onProgress)
 // Messages: { t: 'call', id, m, a } → { t: 'ret', id, v } | { t: 'ret', id, e } · { t: 'ev', n, d }.
@@ -56,6 +57,7 @@ export function createLink(transport, { fallback = null } = {}) {
         close: () => transport.close(),
     };
     transport.onmessage = async msg => {
+        link.onreceive?.(msg);
         if (msg?.t === 'ev') {
             for (const fn of listeners.get(msg.n) || []) {
                 try { fn(msg.d); } catch (err) { console.error(`[Remote] ${msg.n}:`, err); }

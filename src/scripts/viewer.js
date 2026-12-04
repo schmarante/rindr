@@ -186,10 +186,11 @@ export async function createPlayer(options = {}) {
     // size changes: the window's resize event for the app (timing as before); an embedded player watches its element
     // and applies a new size before its next frame (resizing inside the observer would clear the already drawn canvas –
     // a black frame while dragging)
-    // Freezing and sleeping (several players on a page, docs/player.md stage 3): a player whose picture is settled stops
-    // drawing – its canvas keeps the last frame, no GPU work – until something changes (wake: input in the player, a resize,
-    // a load, an export, HQ coming back …); a player out of sight sleeps (unless it loads or exports). A single player (the
-    // app) always draws.
+    // Drawing only while something changes (every player – the app, an embedded one, the engine page; docs/player.md
+    // stage 3): a player whose picture is settled (busyReason: nothing loading, fading, moving, animating, the HQ picture
+    // done …) stops drawing – its canvas keeps the last frame, no GPU work – until something changes (wake: input in the
+    // player, a resize, a load, an export, HQ coming back, a command from a remote UI …); a player out of sight sleeps
+    // (unless it loads or exports).
     const rest = { quiet: 0, since: 0, frozen: false, visible: true };
     const QUIET_FRAMES = 60, QUIET_MS = 1500;   // settled this long (frames and time) before it freezes
     function wake(why = 'change') {
@@ -197,10 +198,20 @@ export async function createPlayer(options = {}) {
         rest.frozen = false;
         rest.why = why;   // (debug: the last reason – getRest)
     }
+    // one more frame of a frozen player, which stays frozen (the remote engine's video: its last picture as a key frame)
+    function drawOnce() { rest.once = true; }
+    // a frozen player: something changing now (the render loop asks every tick)
+    function wakeIfBusy() {
+        const why = busyReason();
+        if (why) wake(why);
+        return !!why;
+    }
+    // freezing: the last picture stays – the engine of a remote 3D window sends it once more at full quality (toUi.settled)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake('visible'); });
     const sizeHandlers = [];
     let sizePending = false;
     function onViewSizeChange(fn) {
-        if (APP_MODE || !playerEl) window.addEventListener('resize', fn);
+        if (APP_MODE || !playerEl) window.addEventListener('resize', () => { wake('resize'); fn(); });
         else sizeHandlers.push(fn);
     }
     if (!APP_MODE && playerEl) new ResizeObserver(() => { sizePending = true; wake('resize'); }).observe(viewportEl);   // (a frozen player draws anew)
@@ -466,8 +477,10 @@ export async function createPlayer(options = {}) {
         refreshMedia: null,   // its path tracer media (clouds, grid volumes, splats) – set once those systems exist
         // drawn while its element is in the page (taken out by the page's framework: no frames until it is back), in sight
         // and not frozen – a load or an export draws anyway (imports stream through the render loop)
+        // – a frozen one wakes by itself as soon as something registers as changing (busyReason: a flight, an explosion, an
+        // animation, a bake, HQ restarting … started from anywhere – keys, the host page, a timer)
         awake: () => (!options.element || options.element.isConnected)
-            && ((rest.visible && !rest.frozen) || !!loading || !!exportRequest || !!captureRequest),
+            && ((rest.visible && (!rest.frozen || rest.once || wakeIfBusy())) || !!loading || !!exportRequest || !!captureRequest),
     };
     usePlayer(player);
     // the canvas' pixels per CSS pixel: the screen's, unless the view is larger than the GPU's biggest texture (a very tall
@@ -945,6 +958,7 @@ export async function createPlayer(options = {}) {
     // material buffers; rotated triangle corners (first build of a geometry) = new path tracer scene
     const edges = new EdgeSystem(() => [rootGroup, ...extraModels.map(x => x.root)]);
     edges.onChange = rebuild => {
+        wake('edges');   // (its worker's result)
         if (rebuild) { invalidatePathTracing(); updatePathTracingScene(); }
         else { pathTracing.updateMaterials(); pathTracing.reset(); }
     };
@@ -1543,7 +1557,8 @@ export async function createPlayer(options = {}) {
             else if (selection?.kind === 'missing') removeMissingModel(selection);
         },
     };
-    installKeys({ owns: ownsEvent, targetOf: eventTarget, editing, selecting, panels, run: (name, arg) => keyCommands[name](arg) });
+    // (keys reach the page's window, not the player element: a command wakes it – selection, gizmo mode …)
+    installKeys({ owns: ownsEvent, targetOf: eventTarget, editing, selecting, panels, run: (name, arg) => { wake('key'); return keyCommands[name](arg); } });
 
     // --- Scenes with several models + asset tracking (scene-state.js, assets.js) ---
     // All loaded models in one list (main model first); sceneIndex = position in the opened scene file
@@ -2099,6 +2114,7 @@ export async function createPlayer(options = {}) {
     // Node graphs: constants directly, textures are baked (then update the path tracer)
     const graphApplier = new GraphApplier(renderer, {
         onBaked: entry => {
+            wake('bake');
             pathTracing.updateMaterials();
             // the means of the new maps: the locked value fields of the material panel and the output node show them
             materialPanel?.refreshValues?.(entry.def.id);
@@ -2161,7 +2177,7 @@ export async function createPlayer(options = {}) {
         for (const entry of materialManager.list) if (isUvMode(entry.def.graph)) graphApplier.apply(entry);
     });
     materialManager.onApply = entry => graphApplier.apply(entry);
-    materialManager.addEventListener('change', () => pathTracing.updateMaterials());
+    materialManager.addEventListener('change', () => { wake('material'); pathTracing.updateMaterials(); });   // (also from the library, a transfer)
     materialManager.addEventListener('update', () => pathTracing.updateMaterials());
     materialManager.addEventListener('change', () => { clouds.invalidate(); wool.invalidate(); grass.invalidate(); hair.invalidate(); edges.invalidate(); });
     materialManager.addEventListener('update', () => { clouds.invalidate(); wool.invalidate(); grass.invalidate(); hair.invalidate(); edges.invalidate(); });
@@ -2408,6 +2424,7 @@ export async function createPlayer(options = {}) {
             updateHighlight();
         },
         onSelect: entry => {
+            wake('select');   // (also from keys, the host page, a remote UI: highlight and gizmo)
             if (entry?.kind === 'view') activateCamera(entry.view);   // click on a camera: it becomes the active one
             selection = entry;
             if (skeletonView.selected >= 0) skeletonView.select(-1);
@@ -7175,6 +7192,8 @@ export async function createPlayer(options = {}) {
     if (ENGINE_PAGE) {
         import('./remote/engine-host.js').then(m => m.startEngineHost({
             toUi,
+            wake: why => wake(why),
+            drawOnce: () => drawOnce(),
             sceneView: sceneGraph.view,
             panel: properties,
             panelCtx,
@@ -7933,24 +7952,28 @@ export async function createPlayer(options = {}) {
         settleCheck();
     }
     let frameRaster = false;   // this frame drew the raster view (its batches and occlusion count for settling)
-    // several players: frozen once nothing has changed for QUIET_FRAMES frames and QUIET_MS (wake() starts over) – nothing
+    const HQ_PROGRESS = new Set(['bvh', 'compiling', 'preview', 'motion', 'rendering', 'denoise-loading', 'denoising']);
+    // frozen once nothing has changed for QUIET_FRAMES frames and QUIET_MS (wake() starts over) – nothing
     // loading, fading, moving, playing, compiling or baking, the HQ picture of the owner done (another player's HQ: its
     // picture stays or the raster view until it gets the engine)
     function settleCheck() {
-        if (playerCount() < 2) return;
         const busy = busyReason();
         const now = performance.now();
         if (busy) { rest.quiet = 0; rest.why = busy; return; }
         if (rest.quiet++ === 0) rest.since = now;
-        if (rest.quiet >= QUIET_FRAMES && now - rest.since >= QUIET_MS) rest.frozen = true;
+        if (!rest.frozen && rest.quiet >= QUIET_FRAMES && now - rest.since >= QUIET_MS) { rest.frozen = true; toUi.settled?.(); }
     }
     // what keeps the picture changing (null: settled) – hq false: the path tracer does not count (a raster image of the view)
     function busyReason({ hq = true } = {}) {
-        const hqBusy = hq && viewMode === 'hq' && pathTracing.enabled && pathTracing.owner && pathTracing.getStatus().phase !== 'done';
+        // HQ: only while its picture develops (not waiting for a scene, queued behind another player, suspended, failed) –
+        // or its last picture still coming back from the HQ accelerator
+        const hqBusy = hq && viewMode === 'hq' && pathTracing.enabled && pathTracing.owner
+            && (HQ_PROGRESS.has(pathTracing.getStatus().phase) || !!getAccelerator()?.busy);
         return hqBusy ? 'hq' : loading ? 'loading' : loadRender.active ? 'import' : fading.size ? 'fading' : grass.fading ? 'grass'
-            : flight ? 'flight' : animPlaying || poseBlend ? 'animation' : exploder.anim ? 'explode' : splatSpin.active ? 'spin'
+            : flight ? 'flight' : animPlaying || poseBlend ? 'animation' : exploder.anim ? 'explode' : splatSpin.active && viewMode !== 'hq' ? 'spin'
+            : lens.style.animated ? 'style' : splatMesh?.reveal?.active ? 'reveal'
             : !preloaderGone ? 'preloader' : optimizeWait ? 'optimize' : frameRaster && (!batcher.synced || batcher.pending) ? 'batcher'
-            : graphApplier.pending.size || graphApplier.waiting.size ? 'bake' : screenFade.active ? 'transition'
+            : graphApplier.pending.size || graphApplier.waiting.size || graphApplier.baking.size || graphApplier.previewing ? 'bake' : screenFade.active ? 'transition'
             : pathTracing._dragging ? 'drag' : frameRaster && rasterAO.on && rasterAO.dirty ? 'ao' : splatEnv.busy ? 'splats' : null;
     }
     // until the raster picture is settled (fades, flights, baking done – a few frames in a row), at most maxMs
@@ -7971,8 +7994,11 @@ export async function createPlayer(options = {}) {
         try {
             renderFrame();
         } finally {
+            rest.once = false;
             lens.restoreToneMapping();
         }
+        // the canvas drawn: whoever takes its picture (the remote engine's video – right after drawing, in the same task)
+        if (renderer.info.render.drawCalls > frameInfo.drawCalls) toUi.frameDone?.();
     };
     // this player's path tracer media again when it becomes the current one (the uniforms are the page's)
     player.refreshMedia = () => {
