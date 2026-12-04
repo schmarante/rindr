@@ -23,9 +23,11 @@ struct Compiled {
     std::vector<uint8_t> dxil;
     std::vector<Register> registers;
     double tintMs = 0, dxcMs = 0;
+    bool cached = false;             // from the cache on disk (no Tint, no DXC)
 };
 
-// toolDir: where tint.exe and dxc.exe are; rt: patch hardware ray tracing in (when the kernel traces rays)
+// toolDir: where tint.exe and dxc.exe are; rt: patch hardware ray tracing in (when the kernel traces rays). Compiled
+// kernels are kept on disk (%LOCALAPPDATA%\RINDR-Render\kernels) – the same WGSL again loads in milliseconds
 Compiled compile(const std::string& wgsl, const std::string& toolDir, bool rt);
 
 }  // namespace kernel

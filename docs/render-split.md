@@ -401,9 +401,19 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   „HQ-Beschleuniger“ je Browser, wirkt nach Neuladen, oder `?native`): Hooks auf den WebGPU-Objekten (Puffer bekommen
   `COPY_SRC`). Die Ressourcen des Megakernels werden gespiegelt – einmal kopiert (Übergabe, sobald die Exe den Kernel hat:
   eine nach der anderen), danach CPU-Schreibvorgänge und Kopien zwischen gespiegelten Ressourcen mitgeschickt.
-  Die Übergabe beginnt erst, wenn der Pathtracer wieder rechnet (Kernel fertig übersetzt, aber Bild schon fertig: nichts
-  übertragen – sonst ~0,4 GB und BVH-Aufbau nach dem Ende, GPU-Last ohne Nutzen); währenddessen rechnet der Browser weiter
-  (seine Ausgaben gelten als hier neuer und werden vor dem ersten Dispatch dort nachkopiert). Megakernel-Dispatches im Gültigkeitsbereich (`scope` = nur `backend.update()` des Pathtracers, ohne Orbit) laufen nur
+  Übersetzen: bestellt, sobald der Browser das Shader-Modul des Megakernels anlegt (parallel zu seinem eigenen Übersetzen);
+  die Exe hält Kompilate auf der Platte (`%LOCALAPPDATA%\RINDR-Render\kernels`, Schlüssel SHA-256 über WGSL, RT-Patch,
+  Format und Größe/Datum von tint.exe/dxc.exe, höchstens 64) – erster Start Tint 0,6 s + DXC 7 s, danach 0,2 s (Pipeline:
+  der Treiber cacht selbst). Übergabe der Szene: in Paketen bis 256 MB (je Paket ein Submit, alle Staging-Puffer sofort
+  gemappt – einzeln wartete jedes `mapAsync` hinter den Samples des Browsers: 45 MB/s), gesendet direkt aus dem gemappten
+  Speicher in Nachrichten ≤ 4 MB (Texturen nach Ebenen/Zeilenbändern) mit Zeitscheiben (alle 8 ms eine Pause – ohne fror
+  die Seite sekundenlang ein); effektiv ≈ 60–75 MB/s. Ob sie sich für das laufende Bild lohnt, entscheidet `worthIt`
+  (pathtracer.js): Restzeit des Browsers (eigene Rate ab dem 2. Sample über ≥ 1 s – `samplesPerSecond` der Bibliothek
+  zählt ab dem Neustart samt Kompilieren, die ersten Samples sind langsamer) gegen die doppelte Übertragungszeit; Buckets
+  und endlose Samples immer. Lohnt sie nicht, rechnet der Browser das Bild allein und die Szene geht erst danach hinüber
+  (`prefetch` bei Phase „done“ – nicht schon während des Entrauschers, der wurde dadurch langsamer); die folgenden Bilder
+  (Kamera, Material) laufen dann über die Exe, nur die Ausgaben werden nachkopiert. Während einer Übergabe rechnet der
+  Browser weiter (seine Ausgaben gelten als hier neuer und werden vor dem ersten Dispatch dort nachkopiert). Megakernel-Dispatches im Gültigkeitsbereich (`scope` = nur `backend.update()` des Pathtracers, ohne Orbit) laufen nur
   dort. Jede Spiegelung ist gleich, „dirty“ (hier neuer: vor der nächsten Nutzung dort neu kopiert) oder „exe“ (dort
   neuer: nie von hier überschrieben). Andere Kernel: lesen/schreiben sie exe-Daten im Sample-Schritt → laufen dort mit
   (adaptiver Sampler: Fehlerkarte, Markierung), überschreiben sie exe-Daten ohne sie zu lesen → dort mit, danach gleich
@@ -423,8 +433,12 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   14 Samples/s, Beschleuniger 39 Samples/s (Exe zu ~80 % ausgelastet; ~10 ms je Dispatch). Buckets 32 Samples:
   128 px 34 ms statt 49–84 ms, 256 px 71 ms statt 114–163 ms. Bild gegen Browser 0,03 % mittlere Abweichung
   (Hardware-Dreieckstest statt Software-BVH: einzelne Ausreißer an anderer Stelle; Browser gegen Browser bitgleich).
-  Erstes Bild über die Exe nach ~6–13 s (Kernel kompilieren: Tint 0,4 s, DXC 6,5 s, Treiber ~5 s; dann 0,4 GB Szene).
-- Offen: Kompilat auf Platte cachen (Start ~6–13 s), Licht-Passes über die Exe, das Zwischenbild ohne Blockieren der
+  Alltag (`native-done-test.cjs`, frische Seite, 128 Samples bis fertig): erstes Bild wie ohne Beschleuniger (5–5,5 s;
+  vor `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
+  2,8–2,9 s statt 3,2–3,4 s – bei dieser kleinen Szene wenig, der Gewinn wächst mit schweren Materialien, Auflösung und
+  Samplezahl.
+- Offen: Licht-Passes über die Exe, schnellere Übergabe (Szenendaten aus dem Arbeitsspeicher statt Rücklesen von der GPU,
+  über Ladevorgänge hinweg behalten), das Zwischenbild ohne Blockieren der
   Runden, Mehr-GPU, Stufen (2)–(4).
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)

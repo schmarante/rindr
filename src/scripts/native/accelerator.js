@@ -17,8 +17,9 @@ import { debugLog } from '../log.js';
 const PORTS = [39821, 39822, 39823, 39824];   // as service::PORTS (clients/windows/native/service.h)
 const PULL_MS = 250;   // at most this often an intermediate picture comes back – less often when that takes long (PULL_SHARE)
 const PULL_SHARE = 0.2;
-const SMALL_BUFFER = 256 * 1024;   // mirrored on demand for a kernel run in both (uniforms)
-const CHUNK = 16 << 20;
+const SMALL_BUFFER = 256 * 1024;
+const HANDOVER_BATCH = 256 << 20;   // the scene goes over in batches of this many bytes (staging memory)   // mirrored on demand for a kernel run in both (uniforms)
+const CHUNK = 4 << 20;   // bytes per message of a large write – one at a time with a pause between (the page stays responsive)
 const BPP = { rgba32float: 16, rgba32uint: 16, rgba32sint: 16, rgba16float: 8, rgba16uint: 8, rg32float: 8, rg32uint: 8, rgba8unorm: 4,
     'rgba8unorm-srgb': 4, bgra8unorm: 4, rgba8uint: 4, r32uint: 4, r32sint: 4, r32float: 4, rg16float: 4, r16float: 2, r8unorm: 1,
     rg8unorm: 2, rgb10a2unorm: 4, rg11b10ufloat: 4 };
@@ -77,6 +78,10 @@ class Accelerator {
         this.scope = false;          // pathtracer.js: megakernel dispatches go to the program
         this.paused = false;         // everything in the browser (A/B tests: tests/render-split/native-hq-test.cjs)
         this.lostListeners = new Set();   // () => void – the program's pictures are gone (restart in the browser)
+        // (bytes to send) => true (hand the scene over now) | false (the browser is done sooner: after its picture –
+        // prefetch()) | null (not known yet) – pathtracer.js; without it the scene goes over at once
+        this.worthIt = null;
+        this._deferred = null;   // { pm, k }: the scene goes over after the current picture
         this.onChange = null;        // () => void – state changed (settings show it)
         this._meta = new WeakMap();
         this._id = 1;
@@ -208,19 +213,12 @@ class Accelerator {
             while (this._queue.length && this.state !== 'off') {
                 const { header, payload } = this._queue.shift();
                 let data = typeof payload === 'function' ? await payload() : payload;
-                if (this.state === 'off') break;
-                if (data && header.op === 'writeBuffer' && data.byteLength > CHUNK) {
-                    for (let o = 0; o < data.byteLength; o += CHUNK) {
-                        await this._room();
-                        this._ws.send(this._frame({ ...header, offset: header.offset + o }, data.subarray(o, Math.min(o + CHUNK, data.byteLength))));
-                    }
-                    this._count(header, data.byteLength);
+                if (this.state === 'off') { data?.release?.(); break; }
+                if (data?.release) {   // a snapshot's mapped staging memory: sent from there, then released
+                    try { await this._sendLarge(header, data.bytes, data.parts); } finally { data.release(); }
                     continue;
                 }
-                if (Array.isArray(data)) {   // texture: one write per mip
-                    for (const part of data) { await this._room(); this._ws.send(this._frame({ ...header, ...part.header }, part.bytes)); this._count(header, part.bytes.byteLength); }
-                    continue;
-                }
+                if (data && header.op === 'writeBuffer' && data.byteLength > CHUNK) { await this._sendLarge(header, data); continue; }
                 await this._room();
                 this._ws.send(this._frame(header, data));
                 if (data) this._count(header, data.byteLength);
@@ -231,6 +229,29 @@ class Accelerator {
             this._pumping = false;
         }
     }
+    // a large write in messages of at most CHUNK bytes: a buffer by offset; a texture (parts: per mip, rows padded in the
+    // staging memory) by layers and bands of rows – tight rows in each message
+    async _sendLarge(header, bytes, parts = null) {
+        if (!parts) {
+            for (let o = 0; o < bytes.byteLength; o += CHUNK) {
+                await this._room();
+                this._ws.send(this._frame({ ...header, offset: header.offset + o }, bytes.subarray(o, Math.min(o + CHUNK, bytes.byteLength))));
+            }
+            this._count(header, bytes.byteLength);
+            return;
+        }
+        for (const p of parts) {
+            const rows = Math.max(1, Math.min(p.h, Math.floor(CHUNK / p.row)));
+            for (let z = 0; z < p.d; z++) for (let y = 0; y < p.h; y += rows) {
+                const n = Math.min(rows, p.h - y);
+                const out = new Uint8Array(p.row * n);
+                for (let i = 0; i < n; i++) out.set(p.src.subarray(((z * p.h) + y + i) * p.bpr, ((z * p.h) + y + i) * p.bpr + p.row), i * p.row);
+                await this._room();
+                this._ws.send(this._frame({ ...header, mip: p.mip, origin: [0, y, z], size: [p.w, n, 1] }, out));
+                this._count(header, out.byteLength);
+            }
+        }
+    }
     _count(header, bytes) {
         this.stats.uploaded += bytes;
         const k = `${header.op} ${header.key}${header.snapshot ? ' (copy)' : ''}`;
@@ -238,8 +259,14 @@ class Accelerator {
         e.n++;
         e.bytes += bytes;
     }
+    // before a message: the socket's buffer not too full, and – every 8 ms of sending – the page's other work gets its turn
+    // (a scene of hundreds of MB sent without a pause froze the page for seconds)
     async _room() {
-        while (this._ws.bufferedAmount > 64 << 20) await new Promise(resolve => setTimeout(resolve, 2));
+        if (performance.now() - (this._slice || 0) > 8) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            this._slice = performance.now();
+        }
+        while (this._ws.bufferedAmount > 16 << 20) await new Promise(resolve => setTimeout(resolve, 2));
     }
 
     // --- hooks ---
@@ -293,6 +320,9 @@ class Accelerator {
         wrap(GPUDevice.prototype, 'createShaderModule', function (orig, d) {
             const m = orig.call(this, d);
             self._m(m).code = d.code;
+            // the path tracer's megakernel: compiled there at once, while the browser compiles its own (from the program's
+            // cache on disk in a moment) – not only at its first dispatch
+            if (self.usable && typeof d.code === 'string' && isMega(d.code)) self._kernel({ code: d.code, mega: true });
             return m;
         });
         // (three.js reuses and resets the descriptor right after the call – read it first)
@@ -370,8 +400,13 @@ class Accelerator {
                 pm.lastGroups = op.groups;
                 const k = self._kernels.get(pm.code);
                 if (self.scope && self.usable && !self._handover && k?.state === 'ready') op.forwarded = true;
-                // compiled there: the scene goes over once the path tracer traces again (not for a picture already done)
-                else if (self.scope && self.usable && !self._handover && k?.state === 'compiled') self._handOver(pm, k);
+                // compiled there: the scene goes over once the path tracer traces again (not for a picture already done) –
+                // unless the browser finishes this picture sooner than the transfer takes (worthIt): then after it
+                else if (self.scope && self.usable && !self._handover && k?.state === 'compiled') {
+                    const verdict = self.worthIt ? self.worthIt(self._pendingBytes(pm)) : true;
+                    if (verdict === true) { self._deferred = null; self._handOver(pm, k); }
+                    else if (verdict === false) self._deferred = { pm, k };
+                }
                 else if (self.usable) self._kernel(pm);
             }
             ops(pass.encoder).push(op);
@@ -434,7 +469,7 @@ class Accelerator {
                 console.warn('[Accelerator]', err);
                 self._lost(err?.message || String(err));
             }
-            if (pre.encoder) O.submit.call(this, [pre.encoder.finish()]);
+            if (pre.encoder) { O.submit.call(this, [pre.encoder.finish()]); pre.maps.forEach(map => map()); }
             return orig.call(this, cbs);
         });
     }
@@ -489,12 +524,23 @@ class Accelerator {
                 const o = this._resourceOf(e.resource);
                 if (o && !this._meta.get(o)?.destroyed) objs.add(o);
             }
-            for (const o of objs) {
-                if (this._meta.get(o)?.destroyed) continue;   // destroyed while the ones before went over
-                const key = this._key(o);
-                if (this._mirrors.has(key) && !this._mirrors.get(key).dirty) continue;
-                const read = this._snapshot(o, null);
-                await read.done;
+            // in batches of up to HANDOVER_BATCH bytes: one submit and one wait each (one at a time waited each time for the
+            // browser's queue – full of its own samples meanwhile: 45 MB/s), the staging memory stays bounded
+            const todo = [...objs];
+            while (todo.length) {
+                const pre = { encoder: null };
+                const reads = [];
+                let bytes = 0;
+                while (todo.length && (bytes === 0 || bytes + this._bytesOf(todo[0]) <= HANDOVER_BATCH)) {
+                    const o = todo.shift();
+                    if (this._meta.get(o)?.destroyed) continue;   // destroyed while the ones before went over
+                    const key = this._key(o);
+                    if (this._mirrors.has(key) && !this._mirrors.get(key).dirty) continue;
+                    bytes += this._bytesOf(o);
+                    reads.push(this._snapshot(o, pre).done);
+                }
+                if (pre.encoder) { this._orig.submit.call(pre.device.queue, [pre.encoder.finish()]); pre.maps.forEach(map => map()); }
+                await Promise.all(reads);
                 if (this.state !== 'ready') return;
             }
             await this._call({ op: 'sync' });
@@ -505,6 +551,36 @@ class Accelerator {
         } finally {
             if (this._handover === handover) this._handover = null;
         }
+    }
+
+    /** the deferred scene transfer now (the browser's picture is done – the next one runs there from the start) */
+    prefetch() {
+        const d = this._deferred;
+        if (!d || this._handover || !this.usable) return;
+        this._deferred = null;
+        if (d.k.state === 'compiled') this._handOver(d.pm, d.k);
+    }
+
+    // what the scene transfer of a megakernel still has to send (not there or newer here)
+    _pendingBytes(pm) {
+        let n = 0;
+        const seen = new Set();
+        for (const g of pm.lastGroups || []) for (const e of (g && this._meta.get(g)?.entries) || []) {
+            const o = this._resourceOf(e.resource);
+            if (!o || seen.has(o)) continue;
+            seen.add(o);
+            const m = this._mirrors.get(this._key(o));
+            if (!m || m.dirty) n += this._bytesOf(o);
+        }
+        return n;
+    }
+
+    _bytesOf(o) {
+        if (o instanceof GPUBuffer) return o.size;
+        let n = 0;
+        for (let mip = 0; mip < o.mipLevelCount; mip++)
+            n += Math.max(1, o.width >> mip) * Math.max(1, o.height >> mip) * (o.dimension === '3d' ? Math.max(1, o.depthOrArrayLayers >> mip) : o.depthOrArrayLayers) * (BPP[o.format] || 4);
+        return n;
     }
 
     _resourceOf(r) {
@@ -530,17 +606,22 @@ class Accelerator {
             this._mirrors.set(key, mirror);
         }
         mirror.dirty = false;
+        if (pre) { pre.device ??= device; pre.maps ??= []; }
         const enc = pre ? (pre.encoder ||= device.createCommandEncoder()) : device.createCommandEncoder();
+        // the staging buffers mapped right after the copy's submit (map) – mapped only when the sender got to them, each
+        // waited again for everything the browser submitted meanwhile (its samples)
+        const staging = [];
+        let mapping = null;
+        const map = () => (mapping ??= Promise.all(staging.map(st => st.mapAsync(GPUMapMode.READ))));
         let payload;
         if (isBuffer) {
             const size = Math.ceil(obj.size / 4) * 4;
             const st = O.createBuffer.call(device, { size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+            staging.push(st);
             O.copyBufferToBuffer.call(enc, obj, 0, st, 0, size);
             payload = async () => {
-                await st.mapAsync(GPUMapMode.READ);
-                const out = new Uint8Array(st.getMappedRange(), 0, obj.size).slice();
-                st.destroy();
-                return out;
+                await map();
+                return { bytes: new Uint8Array(st.getMappedRange(), 0, obj.size), release: () => st.destroy() };
             };
         } else {
             const bpp = BPP[obj.format], parts = [];
@@ -551,24 +632,25 @@ class Accelerator {
                 const st = O.createBuffer.call(device, { size: bpr * h * d, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
                 O.copyTextureToBuffer.call(enc, { texture: obj, mipLevel: mip }, { buffer: st, bytesPerRow: bpr, rowsPerImage: h }, [w, h, d]);
                 parts.push({ st, mip, w, h, d, row, bpr });
+                staging.push(st);
             }
             payload = async () => {
-                const out = [];
-                for (const p of parts) {
-                    await p.st.mapAsync(GPUMapMode.READ);
-                    const src = new Uint8Array(p.st.getMappedRange());
-                    const bytes = new Uint8Array(p.row * p.h * p.d);
-                    for (let s = 0; s < p.h * p.d; s++) bytes.set(src.subarray(s * p.bpr, s * p.bpr + p.row), s * p.row);
-                    p.st.destroy();
-                    out.push({ header: { mip: p.mip, origin: [0, 0, 0], size: [p.w, p.h, p.d] }, bytes });
-                }
-                return out;
+                await map();
+                for (const p of parts) p.src = new Uint8Array(p.st.getMappedRange());
+                return { parts, release: () => parts.forEach(p => p.st.destroy()) };
             };
         }
         let resolveDone;
         const done = new Promise(resolve => { resolveDone = resolve; });
-        const send = async () => { try { return await payload(); } finally { resolveDone(); } };
-        if (!pre) O.submit.call(device.queue, [enc.finish()]);
+        // done = sent and its staging memory released (the next batch of the scene transfer maps only then)
+        const send = async () => {
+            let d;
+            try { d = await payload(); } catch (err) { resolveDone(); throw err; }
+            const release = d.release;
+            d.release = () => { release(); resolveDone(); };
+            return d;
+        };
+        if (!pre) { O.submit.call(device.queue, [enc.finish()]); map(); } else pre.maps.push(map);
         this._send(isBuffer ? { op: 'writeBuffer', key, offset: 0, snapshot: 1 } : { op: 'writeTexture', key, snapshot: 1 }, send);
         return { done };
     }

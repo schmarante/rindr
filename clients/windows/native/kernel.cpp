@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -209,7 +211,106 @@ static std::vector<Register> reflect(const std::string& h) {
     return regs;
 }
 
+// --- compiled kernels on disk (%LOCALAPPDATA%\RINDR-Render\kernels): the megakernel of a scene compiles once (Tint +
+// DXC: seconds), later starts load it. Key: SHA-256 of the WGSL, the ray tracing patch, this cache format and the tools
+// (size + date of tint.exe / dxc.exe – an update compiles anew). At most CACHE_FILES kernels, the oldest go. ---
+static const int CACHE_FILES = 64;
+static const char CACHE_VERSION[] = "rindr-kernel-cache-1";
+
+static std::string cacheDir() {
+    wchar_t p[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return "";
+    std::wstring dir = std::wstring(p) + L"\\RINDR-Render\\kernels";
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    char out[MAX_PATH * 3];
+    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, out, sizeof out, nullptr, nullptr);
+    return out;
+}
+
+static std::string fileStamp(const std::string& path) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &a)) return "-";
+    return std::to_string(a.nFileSizeLow) + ":" + std::to_string(a.ftLastWriteTime.dwLowDateTime) + ":" + std::to_string(a.ftLastWriteTime.dwHighDateTime);
+}
+
+static std::string cacheKey(const std::string& wgsl, const std::string& toolDir, bool rt) {
+    std::string in = std::string(CACHE_VERSION) + (rt ? "|rt|" : "|sw|") + fileStamp(toolDir + "\\tint.exe") + "|" +
+                     fileStamp(toolDir + "\\dxc.exe") + "|" + wgsl;
+    unsigned char hash[32] = {};
+    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)in.data(), (ULONG)in.size(), hash, sizeof hash);
+    static const char* hex = "0123456789abcdef";
+    std::string out;
+    for (unsigned char b : hash) { out += hex[b >> 4]; out += hex[b & 15]; }
+    return out;
+}
+
+// format: "RKC1", rt (1 byte), register count, per register: letter, index, space, type, name; DXIL size + bytes
+static void put32(std::string& o, uint32_t v) { o.append((const char*)&v, 4); }
+static void putStr(std::string& o, const std::string& s) { put32(o, (uint32_t)s.size()); o += s; }
+
+static bool loadCached(const std::string& path, Compiled& c) {
+    std::string d = readText(path);
+    size_t at = 0;
+    auto get32 = [&](uint32_t& v) { if (at + 4 > d.size()) return false; memcpy(&v, d.data() + at, 4); at += 4; return true; };
+    auto getStr = [&](std::string& s) { uint32_t n; if (!get32(n) || at + n > d.size()) return false; s.assign(d, at, n); at += n; return true; };
+    if (d.size() < 9 || d.compare(0, 4, "RKC1") != 0) return false;
+    at = 4;
+    c.rt = d[at++] != 0;
+    uint32_t n;
+    if (!get32(n) || n > 4096) return false;
+    c.registers.resize(n);
+    for (auto& r : c.registers) {
+        if (at >= d.size()) return false;
+        r.letter = d[at++];
+        if (!get32(r.index) || !get32(r.space) || !getStr(r.type) || !getStr(r.name)) return false;
+    }
+    std::string dxil;
+    if (!getStr(dxil) || dxil.empty()) return false;
+    c.dxil.assign(dxil.begin(), dxil.end());
+    c.ok = true;
+    c.cached = true;
+    return true;
+}
+
+static void saveCached(const std::string& dir, const std::string& path, const Compiled& c) {
+    std::string o = "RKC1";
+    o += (char)(c.rt ? 1 : 0);
+    put32(o, (uint32_t)c.registers.size());
+    for (auto& r : c.registers) { o += r.letter; put32(o, r.index); put32(o, r.space); putStr(o, r.type); putStr(o, r.name); }
+    putStr(o, std::string(c.dxil.begin(), c.dxil.end()));
+    std::string tmp = path + ".tmp" + std::to_string(GetCurrentThreadId());
+    if (!writeFile(tmp, o) || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp.c_str()); return; }
+    // the oldest beyond CACHE_FILES go
+    std::vector<std::pair<uint64_t, std::string>> files;
+    WIN32_FIND_DATAA f;
+    HANDLE h = FindFirstFileA((dir + "\\*.kernel").c_str(), &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do files.push_back({ ((uint64_t)f.ftLastWriteTime.dwHighDateTime << 32) | f.ftLastWriteTime.dwLowDateTime, f.cFileName });
+    while (FindNextFileA(h, &f));
+    FindClose(h);
+    if ((int)files.size() <= CACHE_FILES) return;
+    std::sort(files.begin(), files.end());
+    for (size_t i = 0; i + CACHE_FILES < files.size(); i++) DeleteFileA((dir + "\\" + files[i].second).c_str());
+}
+
+static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir, bool rt);
+
 Compiled compile(const std::string& wgsl, const std::string& toolDir, bool rt) {
+    const std::string dir = cacheDir();
+    const std::string path = dir.empty() ? "" : dir + "\\" + cacheKey(wgsl, toolDir, rt) + ".kernel";
+    Compiled c;
+    if (!path.empty() && loadCached(path, c)) {
+        // (used: its date marks it as recent for the clean-up)
+        HANDLE h = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) { FILETIME now; GetSystemTimeAsFileTime(&now); SetFileTime(h, nullptr, nullptr, &now); CloseHandle(h); }
+        return c;
+    }
+    c = compileFresh(wgsl, toolDir, rt);
+    if (c.ok && !path.empty()) saveCached(dir, path, c);
+    return c;
+}
+
+static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir, bool rt) {
     Compiled c;
     using clock = std::chrono::steady_clock;
     std::string dir = tempDir();

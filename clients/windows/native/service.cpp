@@ -143,6 +143,7 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o, c
             const std::string& wgsl = h["wgsl"].str();
             kernel::Compiled c;
             int id = -1;
+            double pipelineMs = 0;
             lock.lock();
             auto cached = kernelCache.find(wgsl);
             if (cached != kernelCache.end()) { id = cached->second; c.ok = true; c.rt = device.rayTracing; }
@@ -150,18 +151,22 @@ static void serve(ws::Connection& conn, gpu::Device& device, const Options& o, c
             if (id < 0) {
                 c = kernel::compile(wgsl, o.toolDir, device.rayTracing);   // (outside the lock: seconds for the megakernel)
                 lock.lock();
+                auto tp = std::chrono::steady_clock::now();
                 if (c.ok) id = device.addKernel(c, c.error);
+                pipelineMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp).count();
                 if (id >= 0) kernelCache[wgsl] = id;
                 lock.unlock();
             }
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             json::Object r;
-            r.set("op", "kernel").set("req", req).set("ok", id >= 0).set("rt", c.rt).set("tintMs", c.tintMs).set("dxcMs", c.dxcMs).set("ms", ms);
+            r.set("op", "kernel").set("req", req).set("ok", id >= 0).set("rt", c.rt).set("tintMs", c.tintMs).set("dxcMs", c.dxcMs).set("ms", ms).set("cached", c.cached);
             if (id < 0) r.set("error", c.error);
             else kernels[h["id"].str()] = id;
             send(r.str());
-            printf("kernel %s: %s (Tint %.0f ms, DXC %.0f ms, %.0f ms in all%s)\n", h["id"].str().c_str(), id >= 0 ? "ready" : "failed",
-                   c.tintMs, c.dxcMs, ms, c.rt ? ", hardware ray tracing" : "");
+            printf("kernel %s: %s (%s%.0f ms in all%s)\n", h["id"].str().c_str(), id >= 0 ? "ready" : "failed",
+                   ((c.cached ? std::string("from the cache, ") : std::string("Tint ") + std::to_string((int)c.tintMs) + " ms, DXC " + std::to_string((int)c.dxcMs) + " ms, ") +
+                    "pipeline " + std::to_string((int)pipelineMs) + " ms, ").c_str(),
+                   ms, c.rt ? ", hardware ray tracing" : "");
             if (id < 0) fprintf(stderr, "%s\n", c.error.c_str());
         } else if (op == "dispatch") {
             auto it = kernels.find(h["kernel"].str());

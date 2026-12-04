@@ -34,6 +34,8 @@ import { kernelFeatures } from './kernel-features.js';
 import { AdaptiveSampler, ADAPTIVE, setAdaptiveHandler } from './adaptive-sampling.js';
 import { getAccelerator } from './runtime.js';
 
+const ACCEL_BYTES_PER_MS = 60e3;   // the HQ accelerator's scene transfer (WebSocket + read-back): ≈ 60 MB/s
+
 // environments up to this size get their importance-sampling table from the library directly (updateEnvironment)
 const SMALL_ENV_PIXELS = 512 * 512;
 const GLASS_FRINGE_SPREAD = 0.3;   // glass shadow colour fringe 1 = IOR ±15 % from red to blue (real glass ~1 %)
@@ -1208,6 +1210,9 @@ export class PathTracingView {
         }
         if (accel?.forwardedThisRound) this._acceleratedRound(accel, pt);
         else this._readTimestamps();
+        // the scene's transfer put off for this picture: now that it is finished (denoised and faded in – not during the
+        // denoiser: that slowed it down)
+        if (accel?._deferred && this.getStatus().phase === 'done') accel.prefetch();
         if (this._compiling && !injected) { rasterize(); return true; }
         if (pt.fadeState < 1 || (this._holdShown && this._holdCover)) rasterize();
 
@@ -1539,6 +1544,24 @@ export class PathTracingView {
         if (!this._accelHooked) {
             this._accelHooked = true;
             accel.lostListeners.add(() => { if (this.pathTracer && this.ready) this.pathTracer.reset(); });
+            // the scene's first transfer only when the browser would not finish this picture sooner (≈ 60 MB/s over the
+            // socket – a short picture of a large scene was slower with it); else after the picture (prefetch in render)
+            // (the browser's pace measured here over ≥ 1 s from its second sample – the library's samplesPerSecond counts from
+            // the restart with the kernel's compile in it, and the first samples run slower (warming up): both far too slow,
+            // the transfer always seemed worth it and slowed the browser's picture down)
+            let pace = null;
+            accel.worthIt = bytes => {
+                const pt = this.pathTracer;
+                if (this.regionBusy || !pt || !(pt.maxSamples > 0)) return true;   // buckets, endless samples
+                const inner = pt._pathTracer;
+                const done = (inner?._completedSamples ?? 0) + (inner?._tileProgress ?? 0), now = performance.now();
+                if (done < 2) return null;
+                if (!pace || done < pace.samples) { pace = { samples: done, at: now }; return null; }   // (restart: anew)
+                if (now - pace.at < 1000 || done <= pace.samples) return null;   // the browser's pace not known yet
+                const rate = (done - pace.samples) / (now - pace.at);   // samples per ms
+                const remainingMs = (pt.maxSamples - done) / rate;
+                return remainingMs > 2 * bytes / ACCEL_BYTES_PER_MS;
+            };
         }
         const backend = this.pathTracer?._pathTracer;
         if (backend && !backend.__accelScoped) {
