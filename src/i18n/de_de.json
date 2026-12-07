@@ -3053,7 +3053,13 @@
             "pairDone": "Verbunden – der Rechner erscheint gleich in der Liste.",
             "pairFailed": "Kopplung nicht möglich: {message}",
             "pairTimeout": "Keine Verbindung zustande gekommen – sind beide Rechner im selben Netz (keine Firewall dazwischen)? Neuen Link erzeugen und noch einmal versuchen.",
-            "pairBadCode": "Der Antwort-Code ist ungültig oder unvollständig – bitte vollständig kopieren."
+            "pairBadCode": "Der Antwort-Code ist ungültig oder unvollständig – bitte vollständig kopieren.",
+            "serve": "Dieser Rechner als Render-Rechner",
+            "serveHint": "Kopplungs-Link eines anderen Rechners einfügen („Rechner koppeln“ in seinen Distributed-Einstellungen oder „Mit Render-Rechner verbinden“ eines 3D-Fensters): hier öffnet sich das passende Fenster, dessen Antwort-Code dann dort eingeben.",
+            "servePlaceholder": "Kopplungs-Link einfügen",
+            "serveOpen": "Öffnen",
+            "serveOpened": "Fenster geöffnet – den Antwort-Code dort auf dem anderen Rechner eingeben.",
+            "serveInvalid": "Das ist kein Kopplungs-Link (er enthält „?engine“ oder „?render-client“ und „#pair=“)."
         },
         "ki": {
             "title": "KI-Rendering",

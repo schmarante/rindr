@@ -291,14 +291,16 @@ int run(const Options& o, const std::wstring& firstUrl) {
     opts = o;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    WNDCLASSW wc = {};
+    WNDCLASSEXW wc = { sizeof wc };
     wc.lpfnWndProc = windowProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"RINDR-Window";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(RGB(23, 23, 23));   // (the app's background until the page draws)
-    wc.hIcon = LoadIcon(GetModuleHandleW(nullptr), MAKEINTRESOURCE(1));
-    RegisterClassW(&wc);
+    // the program icon (rindr.rc): taskbar/Alt+Tab large, title bar small – each at its size
+    wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    wc.hIconSm = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    RegisterClassExW(&wc);
     WNDCLASSW mc = {};
     mc.lpfnWndProc = messageProc;
     mc.hInstance = GetModuleHandleW(nullptr);

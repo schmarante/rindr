@@ -1,32 +1,32 @@
 RINDR Render-Rechner
 ====================
 
-RINDR-Render.exe starten (Doppelklick). Es fragt, was passieren soll:
-  - Enter: RINDR öffnet sich in einem eigenen Fenster und rechnet HQ mit Hardware-Raytracing in diesem Programm
-    (HQ-Beschleuniger). Mehr ist nicht zu tun.
-  - einen Kopplungs-Link einfügen und Enter: dieser Rechner wird Render-Rechner für ein anderes Gerät (A oder B unten) –
-    es öffnet sich nur das Fenster dafür. Das Fenster nutzt WebView2 (auf Windows 10/11 vorhanden) –
-ein Browser muss nicht installiert sein; fehlt WebView2, öffnet sich RINDR stattdessen in Chrome oder Edge.
+RINDR-Render.exe starten (Doppelklick): RINDR öffnet sich in einem eigenen Fenster und rechnet HQ mit
+Hardware-Raytracing in diesem Programm (HQ-Beschleuniger). Mehr ist nicht zu tun – kein Konsolenfenster, alles läuft über
+die Oberfläche. Das Fenster nutzt WebView2 (auf Windows 10/11 vorhanden), ein Browser muss nicht installiert sein; fehlt
+WebView2, öffnet sich RINDR stattdessen in Chrome oder Edge.
 
-Weitere Kopplungs-Links lassen sich später jederzeit in das Konsolenfenster einfügen (auch mehrere):
+Dieser Rechner als Render-Rechner für ein anderes Gerät: in RINDR Einstellungen > Distributed Rendering > "Dieser Rechner
+als Render-Rechner" den Kopplungs-Link des anderen Geräts einfügen, "Öffnen" (auch mehrere nacheinander):
 
   A) Entferntes 3D-Fenster: dieser Rechner rechnet das 3D-Fenster, die Oberfläche läuft auf einem anderen Gerät
      (Laptop, Tablet …) und bekommt das Bild als Video.
   B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
      Master) rendert.
 
-Beide Geräte im selben lokalen Netz. Schließen des Konsolenfensters (oder des letzten RINDR-Fensters) beendet alles.
+Beide Geräte im selben lokalen Netz. Schließen des letzten RINDR-Fensters beendet das Programm. Meldungen des Programms
+stehen in %LOCALAPPDATA%\RINDR-Render\log.txt (aus einer Eingabeaufforderung gestartet: dort).
 
 A) Entferntes 3D-Fenster
 1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen (z.B. https://<RINDR-Adresse>/?remote).
    Es erscheint "Mit dem Render-Rechner verbinden" mit einem Link.
-2. Den Link in das Konsolenfenster von RINDR-Render.exe einfügen, Enter (oder: RINDR-Render.exe "<Link>").
+2. Den Link in RINDR auf dem Render-Rechner einfügen (siehe oben) – oder RINDR-Render.exe "<Link>" starten.
    Ein eigenes Fenster öffnet RINDR als Render-Rechner und zeigt einen Antwort-Code.
 3. Den Antwort-Code in der Oberfläche eintragen, "Verbinden".
 
 B) Verteiltes Rendern
 1. Auf dem Master: Einstellungen > Distributed Rendering > "Rechner koppeln …" – es erscheint ein Link.
-2. Den Link in das Konsolenfenster von RINDR-Render.exe einfügen, Enter. Das Fenster zeigt den Render-Client und
+2. Den Link in RINDR auf dem Render-Rechner einfügen (siehe oben). Ein Fenster zeigt den Render-Client und
    einen Antwort-Code.
 3. Den Antwort-Code beim Master eintragen, "Verbinden". Der Rechner steht dann in der Client-Liste; beim Rendern mit
    "Verteilt rendern" (Render-Fenster) bekommt er Buckets. Die Szene samt Modelldateien kommt über die Verbindung.
@@ -35,19 +35,19 @@ Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – beide Lin
 
 R) Render-Knoten (ohne Links)
 Auf jedem Render-Rechner RINDR-Render.exe --node starten (am einfachsten als Verknüpfung). Der Rechner meldet sich im Netz;
-RINDR-Viewer (RINDR-Render.exe, Enter) finden ihn von selbst und koppeln ihn: Einstellungen > Distributed Rendering >
+RINDR-Viewer (RINDR-Render.exe) finden ihn von selbst und koppeln ihn: Einstellungen > Distributed Rendering >
 "Render-Knoten im Netz" ("Gefundene Render-Knoten automatisch verbinden" ist an). Beim ersten Start fragt die Windows-Firewall
 - "Private Netzwerke" erlauben, sonst finden die anderen Rechner den Knoten nicht.
 Farm-Passwort: --farm <Passwort> auf den Knoten und den Viewern - dann koppeln nur Viewer, die es kennen. Ohne Passwort darf
 jeder RINDR-Viewer im Netz den Knoten nutzen. Ein Knoten arbeitet für einen Viewer zugleich. Das Knoten-Fenster darf verdeckt
-sein, aber nicht minimiert werden.
+sein, aber nicht minimiert werden; Schließen des Fensters beendet den Knoten.
 
 C) HQ-Beschleuniger
 Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige
 Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell. Grafikkarte mit
 Hardware-Raytracing nötig (sonst rechnet HQ wie gewohnt im Browser).
-RINDR in einem normalen Browser-Tab nutzt ihn auch: RINDR-Render.exe --service (nur der Beschleuniger, kein Fenster)
-starten, in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)" einschalten, Seite neu laden.
+RINDR in einem normalen Browser-Tab nutzt ihn auch: RINDR-Render.exe --service (nur der Beschleuniger, kein Fenster –
+ein RINDR-Symbol im Infobereich der Taskleiste, Rechtsklick > "Quit" beendet ihn) starten, in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)" einschalten, Seite neu laden.
 Neben RINDR-Render.exe gehören tint.exe, dxc.exe, dxcompiler.dll und dxil.dll (liegen im Paket bei).
 --no-accelerator: alles ohne Beschleuniger. --base <Adresse>: RINDR von einer anderen Adresse (eigener Server).
 --browser: RINDR in Chrome/Edge statt im eigenen Fenster. --devtools: Entwicklerwerkzeuge (F12) im eigenen Fenster.
@@ -56,12 +56,13 @@ Kann dieser Rechner die Adresse der anderen Seite nicht erreichen (z.B. ein Entw
    RINDR-Render.exe "<Link>" --base https://<andere RINDR-Adresse>/
 lädt die Seite von dort (die Verbindung läuft direkt zwischen den beiden Seiten).
 
-Das Render-Fenster darf verdeckt sein, aber nicht minimiert werden. Schließen dieses Konsolenfensters beendet alles.
+Das Render-Fenster darf verdeckt sein, aber nicht minimiert werden.
 Voraussetzungen: Windows 10/11, Chrome oder Edge, eine Grafikkarte mit WebGPU.
 
 Grafikkarte / Remotedesktop
 ---------------------------
-Beim Start listet das Fenster die Grafikkarten dieser Sitzung (nur die Liste: RINDR-Render.exe --gpus). Fehlt die
+Die Grafikkarten dieser Sitzung stehen beim Start in log.txt (nur die Liste, in einer Eingabeaufforderung:
+RINDR-Render.exe --gpus). Fehlt die
 dedizierte Karte in einer Remotedesktop-Sitzung: Gruppenrichtlinie "Hardwaregrafikadapter für alle
 Remotedesktopdienste-Sitzungen verwenden" aktivieren (gpedit.msc > Computerkonfiguration > Administrative Vorlagen >
 Windows-Komponenten > Remotedesktopdienste > Remotedesktop-Sitzungshost > Remotesitzungsumgebung), neu anmelden – oder

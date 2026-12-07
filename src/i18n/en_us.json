@@ -3053,7 +3053,13 @@
             "pairDone": "Connected – the computer shows up in the list in a moment.",
             "pairFailed": "Pairing not possible: {message}",
             "pairTimeout": "No connection came about – are both computers in the same network (no firewall in between)? Create a new link and try again.",
-            "pairBadCode": "The answer code is invalid or incomplete – please copy all of it."
+            "pairBadCode": "The answer code is invalid or incomplete – please copy all of it.",
+            "serve": "This computer as a render computer",
+            "serveHint": "Paste another computer's pairing link (\"Pair computer\" in its Distributed Rendering settings or \"Connect to the render computer\" of a 3D window): the matching window opens here; enter the answer code it shows over there.",
+            "servePlaceholder": "Paste a pairing link",
+            "serveOpen": "Open",
+            "serveOpened": "Window opened – enter its answer code on the other computer.",
+            "serveInvalid": "This is not a pairing link (it contains \"?engine\" or \"?render-client\" and \"#pair=\")."
         },
         "ki": {
             "title": "AI rendering",

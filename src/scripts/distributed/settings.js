@@ -96,6 +96,43 @@ function pairingBox(section, pair) {
     return { start };
 }
 
+/**
+ * In a window of RINDR-Render.exe: this computer as a render computer for another – its pairing link pasted here, the
+ * program opens the matching window (engine of a remote 3D window or render client), which shows the answer code
+ * (clients/windows/rindr-render.cpp, op 'open'). Not in a browser: there the link is opened in a tab of its own.
+ */
+function serveBox(section) {
+    const wv = globalThis.chrome?.webview;
+    if (!wv) return;
+    section.heading(t('setup.distributed.serve'));
+    const link = el('input', TEXT);
+    Object.assign(link, { type: 'text', autocomplete: 'off', spellcheck: false, placeholder: t('setup.distributed.servePlaceholder') });
+    const open = el('button', SMALL_BUTTON, t('setup.distributed.serveOpen'));
+    open.type = 'button';
+    const row = el('div', 'flex items-center gap-1.5');
+    row.append(link, open);
+    const status = el('div', 'text-white/60');
+    section.append(row, status);
+    section.hint(t('setup.distributed.serveHint'));
+    let req = 0;
+    const setStatus = (key, tone) => { status.textContent = key ? t(key) : ''; status.className = tone; };
+    wv.addEventListener('message', e => {
+        const m = e.data;
+        if (m?.op !== 'opened' || m.req !== req) return;
+        if (m.error) setStatus('setup.distributed.serveInvalid', 'text-red-300');
+        else { link.value = ''; setStatus('setup.distributed.serveOpened', 'text-emerald-300'); }
+    });
+    const send = () => {
+        const url = link.value.trim();
+        if (!url) return;
+        // (checked by the program too – the same rule)
+        if (!/#pair=/.test(url) || !/[?&](engine|render-client)/.test(url)) { setStatus('setup.distributed.serveInvalid', 'text-red-300'); return; }
+        wv.postMessage({ op: 'open', req: ++req, url });
+    };
+    open.addEventListener('click', send);
+    link.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+}
+
 /** pairing on this page: the offer's channel becomes a client of the master here */
 function localPair(addPeer) {
     return {
@@ -130,6 +167,7 @@ export function buildDistributedSection(section, api) {
         pairing = pairingBox(section, api.pair ?? localPair(api.addPeer));
     }
     if (api.openClient) section.button(t('setup.distributed.openClient'), api.openClient);
+    serveBox(section);
     // render nodes in the network (farm.js – only in a window of RINDR-Render.exe): found by its program, paired without links
     const farmList = api.farm ? el('div', 'flex flex-col gap-1') : null;
     if (api.farm) {

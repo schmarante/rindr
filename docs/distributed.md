@@ -53,7 +53,7 @@ Prüfwege (echte GPU, Scratchpad): `region-test.js` (Vollbild vs. Buckets), `dis
 
 ## Stufe 3: Render-Knoten im Netz (ohne Kopplungs-Link)
 
-- **Rollen** (ein Programm, RINDR-Render.exe): Viewer (`--viewer` bzw. Enter beim Start) und Render-Knoten (`--node`): ein
+- **Rollen** (ein Programm, RINDR-Render.exe): Viewer (Start ohne Argument) und Render-Knoten (`--node`): ein
   Render-Client im eigenen WebView2-Fenster (`?render-client=<Rechnername>&node&native`, eigenes Profil `RINDR-Render\node`),
   rechnet mit dem Beschleuniger des Programms. Geplant: Manager mit Warteschlange und Übersicht (Monitor) als weitere Rolle.
 - **Finden** (`clients/windows/native/farm.cpp`): der Knoten beantwortet auf UDP 39840 die Suche `RINDR-FIND 1` mit

@@ -383,12 +383,17 @@ Gemessen (Beispielszene, 1578 × 844): Szene hinüber 0,5–0,7 s statt 5–6 s 
 54 ms statt 130–170, 46–47 Samples/s; frische Seite, 128 Samples: erstes Bild 4,1–4,3 s (nur Browser 4,4–4,5), jedes weitere
 1,7 s statt 3,1–3,4. Die Übertragungsrate misst der Beschleuniger selbst (`bytesPerMs`, Startwert je Kanal) – die Abwägung
 `worthIt` nimmt sie. Ohne WebView2 oder mit `--browser`: Chrome/Edge als App-Fenster wie zuvor. Der WebSocket bleibt für
-Browser-Tabs (`service::listen`). Start ohne Argument: die Exe fragt – Enter: RINDR im Fenster (`--base`, sonst die
-öffentliche Adresse) mit `?native`, ein eingefügter Kopplungs-Link: nur dessen Fenster; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
-Engine-/Render-Client-Fenster, ebenfalls mit `&native` (Origins der geöffneten Fenster erlaubt `service::allowOrigin`);
-das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
-Einstellung). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Weiterer Plan:
-die Exe hostet RINDR in WebView2 (Kanal + geteilter Speicher statt WebSocket); Linux: gleiches Verhalten mit dem
+Browser-Tabs (`service::listen`). Windows-Programm ohne Konsole (`/SUBSYSTEM:WINDOWS`, Einstieg `wmain`): Start ohne
+Argument öffnet RINDR im Fenster (`--base`, sonst die öffentliche Adresse) mit `?native`; ein Kopplungs-Link als Argument
+nur dessen Fenster. Weitere Kopplungs-Links fügt man in RINDR ein (Einstellungen > Distributed Rendering > „Dieser Rechner
+als Render-Rechner“, nur in einem Fenster der Exe – `serveBox` in `distributed/settings.js`): die Seite schickt
+`{op:'open', url}`, die Exe öffnet das Engine-/Render-Client-Fenster, ebenfalls mit `&native` (Origins der geöffneten
+Fenster erlaubt `service::allowOrigin`), Antwort `{op:'opened'}`. Ausgabe: aus einer Eingabeaufforderung dorthin
+(`AttachConsole`), umgeleitet (Pipe/Datei – Tests) dorthin, sonst `%LOCALAPPDATA%\RINDR-Render\log.txt`; was der Nutzer
+sehen muss (kein WebView2/Browser, Port belegt), als Meldungsfenster (`fail`). Programm-Icon `clients/windows/rindr.ico`
+(aus `public/favicon.svg`, 16–256 px) über `rindr.rc`: Explorer, Taskleiste, Titelleiste (`hIconSm`), Infobereich.
+Das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
+Einstellung), ohne Fenster – Symbol im Infobereich mit „Quit“ (`native/tray.cpp`). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Linux: gleiches Verhalten mit dem
 installierten Chrome/Chromium, Kernel über Tint → SPIR-V (Vulkan, Ray-Query), WebSocket bleibt. Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,
 (2) entfernte Engine nutzt ihn (Exe mit Engine-Link: `&native` ✓, ungetestet auf zwei Rechnern), (3) Render-Slave mit
 aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).

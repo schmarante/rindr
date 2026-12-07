@@ -37,6 +37,7 @@
 #include "native/service.h"
 #include "native/webview.h"
 #include "native/farm.h"
+#include "native/tray.h"
 #include "native/json.h"
 #include <atomic>
 #include <map>
@@ -60,9 +61,40 @@ static std::wstring findBrowser() {
     return L"";
 }
 
+// started from a command prompt: its console gets the output (--print, --gpus, the log); else (double click – no console
+// window, everything in the windows) into %LOCALAPPDATA%\RINDR-Render\log.txt
+static bool console = false;
+static void setUpOutput() {
+    // output redirected by the caller (pipe, file – scripts, tests): stays there (the C runtime took these handles)
+    const DWORD type = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE));
+    if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) {
+        console = true;
+    } else if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        console = true;
+        FILE* f;
+        freopen_s(&f, "CONOUT$", "w", stdout);
+        freopen_s(&f, "CONOUT$", "w", stderr);
+        freopen_s(&f, "CONIN$", "r", stdin);
+        wprintf(L"\n");
+    } else {
+        std::wstring dir = folder(CSIDL_LOCAL_APPDATA) + L"\\RINDR-Render";
+        SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+        FILE* f;
+        _wfreopen_s(&f, (dir + L"\\log.txt").c_str(), L"w", stdout);
+        _wfreopen_s(&f, (dir + L"\\log.txt").c_str(), L"a", stderr);
+    }
+    setvbuf(stdout, nullptr, _IONBF, 0);   // (the accelerator's thread prints too – at once)
+    setvbuf(stderr, nullptr, _IONBF, 0);
+}
+// something the user must see: a message box (and the log)
+static int fail(const std::wstring& text) {
+    fwprintf(stderr, L"%s\n", text.c_str());
+    MessageBoxW(nullptr, text.c_str(), L"RINDR", MB_ICONERROR);
+    return 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    SetConsoleTitleW(L"RINDR render computer");
-    setvbuf(stdout, nullptr, _IONBF, 0);   // (the accelerator's thread prints too – at once, also into a file)
+    setUpOutput();
     // the GPUs Windows offers in this session (a remote desktop session often gets only the integrated one)
     std::wstring gpuName;   // the first (a render node names it in the network)
     IDXGIFactory6* f = nullptr;
@@ -118,7 +150,7 @@ int wmain(int argc, wchar_t** argv) {
         dir = dir.substr(0, dir.find_last_of(L"\\/"));
         so.toolDir = narrow(dir);
         if (accelerator && (!exists(dir + L"\\tint.exe") || !exists(dir + L"\\dxc.exe"))) {
-            wprintf(L"Accelerator off: tint.exe and dxc.exe (with dxcompiler.dll, dxil.dll) belong next to this program.\n\n");
+            fwprintf(stderr, L"Accelerator off: tint.exe and dxc.exe (with dxcompiler.dll, dxil.dll) belong next to this program.\n");
             accelerator = false;
         }
     }
@@ -161,7 +193,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring browser = findBrowser();
     if (browser.empty() && !ownWindows) {
         if (print) { wprintf(L"Neither Chrome nor Edge was found.\n"); return 1; }
-        if (!link.empty() || !serviceOnly) { MessageBoxW(nullptr, L"Neither Chrome nor Edge was found.", L"RINDR", MB_ICONERROR); return 1; }
+        if (!serviceOnly) return fail(L"RINDR needs WebView2 (Windows 10/11), Chrome or Edge - none was found.");
     }
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
@@ -190,36 +222,14 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(pi.hProcess);
         return true;
     };
-    // started without a link: what should happen – RINDR itself (Enter) or the window of a pairing link pasted here
-    if (node && !ownWindows) {
-        wprintf(L"A render node needs WebView2 (Windows 10/11). Press Enter to close.");
-        getchar();
-        return 1;
-    }
-    if (link.empty() && !serviceOnly && !node && !viewer) {
-        wprintf(L"What should start?\n"
-                L"  [Enter]  RINDR (the viewer, HQ with this computer's accelerator)\n"
-                L"  or paste a pairing link and press Enter - this computer as a render computer:\n"
-                L"           remote 3D window (\"Connect to the render computer\" on the interface, ?remote) or\n"
-                L"           distributed rendering (Settings > Distributed Rendering > \"Pair computer\")\n> ");
-        for (std::wstring line; std::getline(std::wcin, line);) {
-            line = trim(line);
-            const wchar_t* kind = L"engine";
-            if (line.empty() || !pairingPage(line, kind).empty()) { link = line; break; }
-            wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=) - paste it again, or Enter for RINDR:\n> ");
-        }
-        wprintf(L"\n");
-    }
-    // the first window: the pairing link given, else RINDR itself
+    if (node && !ownWindows) return fail(L"A render node needs WebView2 (Windows 10/11).");
+    // the first window: the pairing link given, a render node's page, else RINDR itself (more links: pasted in RINDR –
+    // Settings > Distributed Rendering, the page hands them to this program: op 'open')
     std::wstring firstUrl, nodeName;
     const wchar_t* firstKind = L"app";
     if (!link.empty()) {
         firstUrl = pairingPage(link, firstKind);
-        if (firstUrl.empty()) {
-            wprintf(L"\nThis is not a pairing link (it contains ?engine or ?render-client and #pair=). Press Enter to close.");
-            getchar();
-            return 1;
-        }
+        if (firstUrl.empty()) return fail(L"This is not a pairing link (it contains ?engine or ?render-client and #pair=).");
     } else if (node) {
         // the render client page of distributed rendering as a node: named like this computer, paired by the viewers in
         // the network (its exe carries the codes – &node)
@@ -232,11 +242,13 @@ int wmain(int argc, wchar_t** argv) {
     } else if (!serviceOnly) firstUrl = withNative(appBase);
     if (print) { if (!firstUrl.empty()) open(firstUrl, firstKind); return 0; }
     if (serviceOnly) {
-        if (!accelerator) { wprintf(L"Nothing to do (no accelerator). Press Enter to close."); getchar(); return 1; }
-        wprintf(L"HQ accelerator only. RINDR in a browser on this computer uses it (Settings > Path tracing > \"HQ accelerator\").\n"
-                L"Close this window to stop.\n\n");
-        if (!service::run(so)) { wprintf(L"No port free - another RINDR-Render runs already?\n"); getchar(); return 1; }
-        return 0;
+        // no window: an icon in the notification area ends it
+        if (!accelerator) return fail(L"Nothing to do: the HQ accelerator needs tint.exe and dxc.exe next to RINDR-Render.exe.");
+        if (!service::start(so)) return fail(L"No GPU for the HQ accelerator.");
+        if (!service::listen()) return fail(L"Another RINDR-Render runs already (no port free).");
+        wprintf(L"HQ accelerator only. RINDR in a browser on this computer uses it (Settings > Path tracing > \"HQ accelerator\").\n");
+        tray::run(L"RINDR HQ accelerator", L"Quit");
+        ExitProcess(0);
     }
     if (ownWindows) {
         bool accel = accelerator && service::start(so);
@@ -250,16 +262,31 @@ int wmain(int argc, wchar_t** argv) {
         wo.accelerator = accel;
         wo.devTools = devTools;
         // render computers in the network (farm.h): a viewer's page asks for the nodes found and pairs with them; a
-        // node's page answers the offers its program receives
+        // node's page answers the offers its program receives. A pairing link pasted in RINDR: its window (op 'open')
         static std::mutex farmLock;
         static std::map<int, std::function<void(const std::string&, const std::string&)>> offers;   // node: id → done
         static std::atomic<bool> nodeBusy{ false };
         static std::once_flag watching;
-        wo.onMessage = [farmPassword](int window, const std::string& text) {
+        wo.onMessage = [&, farmPassword](int window, const std::string& text) {
             json::Value h;
             try { h = json::parse(text); } catch (...) { return; }
             const std::string op = h["op"].str();
-            if (op == "farm.watch") {
+            if (op == "open") {
+                const wchar_t* kind = L"engine";
+                std::wstring wide(h["url"].str().size() + 1, L'\0');
+                int n = MultiByteToWideChar(CP_UTF8, 0, h["url"].str().c_str(), -1, wide.data(), (int)wide.size());
+                wide.resize(n > 0 ? n - 1 : 0);
+                const std::wstring url = pairingPage(wide, kind);
+                json::Object r;
+                r.set("op", "opened").set("req", h["req"].num());
+                if (url.empty()) r.set("error", "invalid");
+                else {
+                    webview::open(url);
+                    r.set("kind", narrow(kind));
+                    wprintf(L"%s window opened\n", !wcscmp(kind, L"client") ? L"Render client" : L"Engine");
+                }
+                webview::post(window, r.str());
+            } else if (op == "farm.watch") {
                 std::call_once(watching, [] { farm::watch([](const std::string& list) { webview::post(0, "{\"op\":\"farm.nodes\",\"nodes\":" + list + "}"); }); });
             } else if (op == "farm.pair") {
                 const double req = h["req"].num();
@@ -304,44 +331,19 @@ int wmain(int argc, wchar_t** argv) {
                 m.set("op", "farm.pair").set("id", id).set("offer", offer);
                 webview::post(0, m.str());
             };
-            if (!farm::serve(no)) { wprintf(L"Press Enter to close."); getchar(); return 1; }
-            wprintf(L"Render node \"%s\" (%s%s) - viewers in this network find it (Settings > Distributed Rendering).\n%s"
-                    L"Keep its window open (it may be covered, not minimized). Closing this window ends the node.\n",
+            if (!farm::serve(no)) return fail(L"Another render node runs on this computer already (port 39840 taken).");
+            wprintf(L"Render node \"%s\" (%s%s) - viewers in this network find it (Settings > Distributed Rendering). %s\n",
                     nodeName.c_str(), gpuName.c_str(), rt ? L", hardware ray tracing" : L"",
-                    farmPassword.empty() ? L"No farm password: every RINDR in this network may use it (--farm <password>).\n" : L"Farm password set: only viewers that know it pair.\n");
-            ExitProcess(webview::run(wo, firstUrl));
+                    farmPassword.empty() ? L"No farm password: every RINDR in this network may use it." : L"Farm password set.");
+        } else {
+            wprintf(L"RINDR (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
         }
-        if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened in its own window (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
-        else wprintf(L"%s window opened (WebView2 %s)%s. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
-                     webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"",
-                     !wcscmp(firstKind, L"client") ? L"in the master's settings (\"Connect\")" : L"on the interface");
-        wprintf(L"\nAnother pairing link (this computer as a render computer for one more): paste it here and press Enter:\n"
-                L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
-                L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
-                L"Closing this window (or the last RINDR window) ends everything.\n> ");
-        std::thread([&]() {
-            std::wstring line;
-            while (std::getline(std::wcin, line)) {
-                if (trim(line).empty()) { wprintf(L"> "); continue; }
-                const wchar_t* kind = L"engine";
-                std::wstring url = pairingPage(line, kind);
-                if (url.empty()) { wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=).\n> "); continue; }
-                webview::open(url);
-                wprintf(L"%s window opened - enter the answer code it shows on the other side.\n> ", !wcscmp(kind, L"client") ? L"Render client" : L"Engine");
-            }
-        }).detach();
         ExitProcess(webview::run(wo, firstUrl));
     }
-    // the accelerator in the background (another instance may serve already: then that one)
+    // without WebView2: Chrome/Edge app windows; the accelerator in the background (another instance may serve already)
     if (accelerator) std::thread([so]() { if (!service::run(so)) wprintf(L"(accelerator: no port free - another instance serves)\n"); }).detach();
     if (!open(firstUrl, firstKind)) return 1;
-    if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened%s.\n", accelerator ? L" with the HQ accelerator" : L"");
-    else wprintf(L"%s window opened. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
-                 !wcscmp(firstKind, L"client") ? L"in the master's settings (\"Connect\")" : L"in the interface");
-    wprintf(L"\nAnother pairing link (this computer as a render computer for one more): paste it here and press Enter:\n"
-            L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
-            L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
-            L"Closing this window (or the last RINDR window) ends everything.\n> ");
+    wprintf(L"%s window opened in %s.\n", !wcscmp(firstKind, L"app") ? L"RINDR" : !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine", browser.c_str());
     // closing the last window ends the program (the first browser process hands over to its main process and ends:
     // the job's processes count)
     std::thread([job]() {
@@ -352,14 +354,16 @@ int wmain(int argc, wchar_t** argv) {
             Sleep(1000);
         }
     }).detach();
-    std::wstring line;
-    while (std::getline(std::wcin, line)) {
-        if (trim(line).empty()) { wprintf(L"> "); continue; }
-        const wchar_t* kind = L"engine";
-        std::wstring url = pairingPage(line, kind);
-        if (url.empty()) wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=).\n> ");
-        else if (open(url, kind)) wprintf(L"%s window opened - enter the answer code it shows on the other side.\n> ", !wcscmp(kind, L"client") ? L"Render client" : L"Engine");
+    // started from a command prompt: more pairing links typed there open their windows
+    if (console) {
+        std::wstring line;
+        while (std::getline(std::wcin, line)) {
+            if (trim(line).empty()) continue;
+            const wchar_t* kind = L"engine";
+            std::wstring url = pairingPage(line, kind);
+            if (url.empty()) wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=).\n");
+            else open(url, kind);
+        }
     }
-    // no console input (started without one): run while windows are open
     for (;;) Sleep(60000);
 }
