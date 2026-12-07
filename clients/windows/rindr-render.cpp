@@ -1,8 +1,9 @@
 // RINDR-Render.exe (clients/windows – build.bat) – RINDR on a render computer, with the HQ accelerator of this computer
 // (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12; docs/render-split.md
 // stage 7). Pages it opens use it (&native).
-//   RINDR-Render.exe                     opens RINDR in a window (--base, default the public address) with the
-//                                         accelerator; pairing links pasted into the console open their window as well
+//   RINDR-Render.exe                     asks: RINDR in a window (Enter – --base, default the public address) with the
+//                                         accelerator, or a pairing link pasted (its window only); more links pasted
+//                                         into the console later open their windows as well
 //   …?engine#pair=<code>                 the engine of a remote 3D window (docs/render-split.md stage 6) – from a UI
 //                                         page (?remote)
 //   …?render-client#pair=<code>          a render client of distributed rendering (docs/distributed.md) – from the
@@ -171,6 +172,21 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(pi.hProcess);
         return true;
     };
+    // started without a link: what should happen – RINDR itself (Enter) or the window of a pairing link pasted here
+    if (link.empty() && !serviceOnly) {
+        wprintf(L"What should start?\n"
+                L"  [Enter]  RINDR (the viewer, HQ with this computer's accelerator)\n"
+                L"  or paste a pairing link and press Enter - this computer as a render computer:\n"
+                L"           remote 3D window (\"Connect to the render computer\" on the interface, ?remote) or\n"
+                L"           distributed rendering (Settings > Distributed Rendering > \"Pair computer\")\n> ");
+        for (std::wstring line; std::getline(std::wcin, line);) {
+            line = trim(line);
+            const wchar_t* kind = L"engine";
+            if (line.empty() || !pairingPage(line, kind).empty()) { link = line; break; }
+            wprintf(L"Not a pairing link (it contains ?engine or ?render-client and #pair=) - paste it again, or Enter for RINDR:\n> ");
+        }
+        wprintf(L"\n");
+    }
     // the first window: the pairing link given, else RINDR itself
     std::wstring firstUrl;
     const wchar_t* firstKind = L"app";
@@ -200,8 +216,11 @@ int wmain(int argc, wchar_t** argv) {
         if (!debugPort.empty()) wo.browserArguments += L" --remote-debugging-port=" + debugPort;
         wo.accelerator = accel;
         wo.devTools = devTools;
-        wprintf(L"RINDR in its own window (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
-        wprintf(L"\nTo make this computer a render computer as well, paste a pairing link here and press Enter:\n"
+        if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened in its own window (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
+        else wprintf(L"%s window opened (WebView2 %s)%s. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
+                     webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"",
+                     !wcscmp(firstKind, L"client") ? L"in the master's settings (\"Connect\")" : L"on the interface");
+        wprintf(L"\nAnother pairing link (this computer as a render computer for one more): paste it here and press Enter:\n"
                 L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
                 L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
                 L"Closing this window (or the last RINDR window) ends everything.\n> ");
@@ -224,7 +243,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened%s.\n", accelerator ? L" with the HQ accelerator" : L"");
     else wprintf(L"%s window opened. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
                  !wcscmp(firstKind, L"client") ? L"in the master's settings (\"Connect\")" : L"in the interface");
-    wprintf(L"\nTo make this computer a render computer as well, paste a pairing link here and press Enter:\n"
+    wprintf(L"\nAnother pairing link (this computer as a render computer for one more): paste it here and press Enter:\n"
             L"  - remote 3D window: \"Connect to the render computer\" on the interface (?remote)\n"
             L"  - distributed rendering: Settings > Distributed Rendering > \"Pair computer\"\n"
             L"Closing this window (or the last RINDR window) ends everything.\n> ");

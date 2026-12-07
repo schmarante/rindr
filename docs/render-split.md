@@ -383,8 +383,8 @@ Gemessen (Beispielszene, 1578 × 844): Szene hinüber 0,5–0,7 s statt 5–6 s 
 54 ms statt 130–170, 46–47 Samples/s; frische Seite, 128 Samples: erstes Bild 4,1–4,3 s (nur Browser 4,4–4,5), jedes weitere
 1,7 s statt 3,1–3,4. Die Übertragungsrate misst der Beschleuniger selbst (`bytesPerMs`, Startwert je Kanal) – die Abwägung
 `worthIt` nimmt sie. Ohne WebView2 oder mit `--browser`: Chrome/Edge als App-Fenster wie zuvor. Der WebSocket bleibt für
-Browser-Tabs (`service::listen`). Start ohne Argument: Beschleuniger + RINDR im Fenster (`--base`, sonst die
-öffentliche Adresse) mit `?native`; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
+Browser-Tabs (`service::listen`). Start ohne Argument: die Exe fragt – Enter: RINDR im Fenster (`--base`, sonst die
+öffentliche Adresse) mit `?native`, ein eingefügter Kopplungs-Link: nur dessen Fenster; Kopplungs-Links jederzeit ins Konsolenfenster (oder als Argument) öffnen
 Engine-/Render-Client-Fenster, ebenfalls mit `&native` (Origins der geöffneten Fenster erlaubt `service::allowOrigin`);
 das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
 Einstellung). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Weiterer Plan:
