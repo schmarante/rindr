@@ -113,7 +113,8 @@ function localPair(addPeer) {
  *   pair?: { create(): Promise<{ code, accept(answer): Promise<void>, close() }> } }} api
  *   pair: pairing made elsewhere (the engine of a remote 3D window holds the connection); otherwise here, its channel
  *   to addPeer; openClient: none – no button (a render client tab reaches a master in this browser only); remote: the
- *   master is the engine of a remote 3D window – its own buckets are the render computer's, not this computer's
+ *   master is the engine of a remote 3D window – its own buckets are the render computer's, not this computer's;
+ *   farm: render nodes in the network (farm.js createFarm) – listed with their state, paired automatically or by a click
  * @returns {{ refresh: () => void }}
  */
 export function buildDistributedSection(section, api) {
@@ -129,6 +130,13 @@ export function buildDistributedSection(section, api) {
         pairing = pairingBox(section, api.pair ?? localPair(api.addPeer));
     }
     if (api.openClient) section.button(t('setup.distributed.openClient'), api.openClient);
+    // render nodes in the network (farm.js – only in a window of RINDR-Render.exe): found by its program, paired without links
+    const farmList = api.farm ? el('div', 'flex flex-col gap-1') : null;
+    if (api.farm) {
+        section.heading(t('setup.distributed.found'));
+        section.toggle(t('setup.distributed.foundAuto'), () => api.farm.auto, v => { api.farm.auto = v; refresh(); });
+        section.append(farmList);
+    }
     section.heading(t('setup.distributed.job'));
     section.toggle(t(api.remote ? 'setup.distributed.renderLocalRemote' : 'setup.distributed.renderLocal'), () => settings.renderLocal, v => { settings.renderLocal = v; master.setRenderLocal(v); api.save(); refresh(); });
     section.select(t('setup.distributed.bucketSize'), BUCKET_OPTIONS.map(n => ({ label: `${n} × ${n} px`, value: String(n) })),
@@ -165,6 +173,21 @@ export function buildDistributedSection(section, api) {
         }
         if (!master.clients.size) rows.push(el('div', 'text-white/40', t('setup.distributed.none')));
         list.replaceChildren(...rows);
+        if (farmList) {
+            const nodes = api.farm.list();
+            farmList.replaceChildren(...(nodes.length ? nodes.map(n => {
+                const state = n.state === 'failed' ? t('setup.distributed.node.failed', { message: t(`setup.distributed.node.error.${n.error}`, { message: n.error }) })
+                    : n.busy && n.state !== 'connected' ? t('setup.distributed.node.busy') : t(`setup.distributed.node.${n.state}`);
+                const r = row('#64748b', n.name, [n.gpu, n.rt ? t('setup.distributed.node.rt') : '', n.address].filter(Boolean).join(' · '), state);
+                if (n.state === 'found' || n.state === 'failed') {
+                    const b = el('button', SMALL_BUTTON, t('setup.distributed.connect'));
+                    b.type = 'button';
+                    b.addEventListener('click', () => api.farm.connect(n));
+                    r.append(b);
+                }
+                return r;
+            }) : [el('div', 'text-white/40', t('setup.distributed.foundNone'))]));
+        }
         const running = master.running;
         cancel.enable(running);
         status.textContent = running ? t('setup.distributed.progress', { done: job.done, total: job.total })

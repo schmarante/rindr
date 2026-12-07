@@ -3,6 +3,7 @@
 // channel of its own: two rings in shared memory (page → here, here → page) with the protocol's messages, a short
 // notification per message over the WebView's message channel (src/scripts/native/accelerator.js "webview").
 #pragma once
+#include <functional>
 #include <string>
 
 namespace webview {
@@ -15,11 +16,15 @@ struct Options {
     std::wstring browserArguments;   // e.g. the high-performance GPU, no throttling in the background
     bool accelerator = true;         // pages get a channel to service::serveLink
     bool devTools = false;           // F12 (development)
+    // other messages of a page (JSON – not the accelerator's channel): from which window (an id for post)
+    std::function<void(int window, const std::string& json)> onMessage;
 };
 
 // runs the windows on this thread (message loop) – returns when the last one was closed
 int run(const Options& options, const std::wstring& firstUrl);
 // another window (any thread, once run() runs)
 void open(const std::wstring& url);
+// a message (JSON) to a window's page – window 0: to all (any thread)
+void post(int window, const std::string& json);
 
 }  // namespace webview

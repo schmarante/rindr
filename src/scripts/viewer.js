@@ -113,6 +113,7 @@ const loadSplatLoader = () => import('./splat/splat-loader.js');
 const loadDistributed = () => Promise.all([
     import('./distributed/master.js'), import('./distributed/client.js'), import('./distributed/display.js'),
     import('./distributed/protocol.js'), import('./distributed/rtc.js'), import('./distributed/settings.js'),
+    import('./distributed/farm.js'),
 ]).then(modules => Object.assign({}, ...modules));
 
 // BVH-accelerated raycasting for every mesh (picking, focus, material drops) – once per page
@@ -6264,6 +6265,7 @@ export async function createPlayer(options = {}) {
                     master: renderMaster, settings: distSettings, save: saveDistSettings, cancel: cancelDistributed,
                     openClient: () => window.open(`${location.pathname}?render-client`, '_blank'),
                     addPeer: channel => distHub.add(dist.channelTransport(channel)),
+                    farm: distFarm,
                     get lastResult() { return distLastResult; },
                 });
             } : null,
@@ -7184,6 +7186,7 @@ export async function createPlayer(options = {}) {
 
     // distributed rendering (initDistributed below): master or render client
     let renderMaster = null, renderClient = null, distDisplay = null, distSection = null, distLastResult = null, distHub = null;
+    let distFarm = null;   // render nodes in the network (distributed/farm.js – in a window of RINDR-Render.exe)
     let distPass = null;   // pass of a transparent distributed image { n, total } (status: "Pass 1/2 · in front of black")
     let clientPage = false;   // this page is a render client (its status page instead of the interface)
     const distSettings = (() => {
@@ -8076,6 +8079,7 @@ export async function createPlayer(options = {}) {
             },
         });
         renderMaster.renderLocal = distSettings.renderLocal;
+        distFarm = dist.createFarm({ add: transport => distHub.add(transport), onChange: () => distChanged() });
         // the finished picture stays until the view changes
         controls.addEventListener('change', () => { if (distDisplay.active && !renderMaster.running) endDistributedView(); });
     }
@@ -8116,6 +8120,47 @@ export async function createPlayer(options = {}) {
             },
             onStatus: status => { if (!disconnected) view.update(status); },
         };
+        // a render node in a window of RINDR-Render.exe (--node): the viewers in the network pair through the programs –
+        // offers from its program answered here; one viewer at a time (another one gets "busy" until it disconnects)
+        if (new URLSearchParams(location.search).has('node') && globalThis.chrome?.webview) {
+            const wv = globalThis.chrome.webview;
+            let live = null;
+            view.update({ state: 'node' });
+            wv.addEventListener('message', async e => {
+                const m = e.data;
+                if (m?.op !== 'farm.pair') return;
+                if (live) { wv.postMessage({ op: 'farm.answer', id: m.id, error: 'busy' }); return; }
+                let answer;
+                try {
+                    answer = await dist.answerOffer(m.offer);
+                } catch (err) {
+                    wv.postMessage({ op: 'farm.answer', id: m.id, error: err?.message || String(err) });
+                    return;
+                }
+                wv.postMessage({ op: 'farm.answer', id: m.id, answer: answer.code });
+                try {
+                    const transport = dist.channelTransport(await answer.channel);
+                    live = transport;
+                    disconnected = false;
+                    wv.postMessage({ op: 'farm.busy', busy: true });
+                    transport.onprogress = (got, total) => {
+                        if (disconnected) return;
+                        const size = `${dist.formatSize(got, getLocale())} / ${dist.formatSize(total, getLocale())}`;
+                        view.update({ state: 'receiving', progress: got / total, size, done: renderClient?.done || 0 });
+                    };
+                    transport.onclose = () => {
+                        disconnected = true;
+                        live = null;
+                        renderClient?.dispose();
+                        renderClient = null;
+                        wv.postMessage({ op: 'farm.busy', busy: false });
+                        view.update({ state: 'node' });
+                    };
+                    renderClient = new dist.RenderClient(transport, hooks);
+                } catch { answer.close(); }   // (the viewer did not take the answer)
+            });
+            return;
+        }
         const offer = new URLSearchParams(location.hash.slice(1)).get('pair');
         if (offer === null) {
             if ('BroadcastChannel' in window) renderClient = new dist.RenderClient(dist.localTransport(), hooks);

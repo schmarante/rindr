@@ -53,6 +53,8 @@ Fertiges HDRI laden oder eigene Varianten der prozeduralen HDRIs anlegen (Vorlag
 [X] Master + Render-Clients (Tabs, `?render-client`), Buckets aus einer Warteschlange, Neuverteilung bei Ausfall, beschriftete Buckets je Client, „Dieser Rechner rendert mit“
 [X] Ergebnis entrauschen/exportieren, Zwischenstände je Bucket, transparentes PNG (Durchlässigkeits-Pass)
 [X] Rechner im lokalen Netz per WebRTC (Kopplung per Link + Antwort-Code), Szene samt Modelldateien über den Kanal, Übertragungsanzeige je Client
+[X] Render-Knoten im Netz finden sich selbst (RINDR-Render.exe `--node`, Kopplung ohne Link, Farm-Passwort)
+[ ] Manager mit Warteschlange und Übersicht aller Render-Knoten
 [X] Szene auf den Clients behalten (nur fehlende Dateien, sonst der Zustand)
 [ ] Aufbereitete Szenendaten übertragen, QR-Code für den Link
 

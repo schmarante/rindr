@@ -17,7 +17,7 @@ if errorlevel 1 (
 rem WebView2 SDK (NuGet package Microsoft.Web.WebView2 – headers + static loader): %WEBVIEW2_SDK% = its build\native folder
 if not defined WEBVIEW2_SDK set WEBVIEW2_SDK=%LOCALAPPDATA%\rindr-build\webview2\pkg\build\native
 if not exist "%WEBVIEW2_SDK%\include\WebView2.h" (echo WebView2 SDK missing: webview2\get-webview2.bat & exit /b 1)
-cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /I"%WEBVIEW2_SDK%\include" rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp native\webview.cpp ^
+cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /I"%WEBVIEW2_SDK%\include" rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp native\webview.cpp native\farm.cpp ^
   /Fe:RINDR-Render.exe user32.lib dxgi.lib d3d12.lib shell32.lib ws2_32.lib bcrypt.lib crypt32.lib ole32.lib advapi32.lib "%WEBVIEW2_SDK%\x64\WebView2LoaderStatic.lib"
 if errorlevel 1 exit /b 1
 del /q *.obj 2>nul

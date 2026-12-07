@@ -13,8 +13,11 @@
 // 127.0.0.1:39821 or the next free of service::PORTS, which also serves browser tabs). Both with the high-performance GPU
 // and no throttling when covered or in the background (else it stops drawing: no video, no buckets); closing the console
 // or the last window ends everything.
-//   RINDR-Render.exe [<pairing link>] [--base <address>] [--service] [--browser] [--devtools] [--gpus] [--print]
-//                    [--port <n>] [--allow-origin <origin>] [--no-accelerator] [--verbose] [--debug-port <n>]
+//   RINDR-Render.exe [<pairing link>] [--viewer] [--node] [--farm <password>] [--base <address>] [--service] [--browser]
+//                    [--devtools] [--gpus] [--print] [--port <n>] [--allow-origin <origin>] [--no-accelerator] [--verbose]
+//                    [--debug-port <n>]
+// --viewer: RINDR at once (no question); --node: a render node (found by the viewers in the network – native/farm.h);
+// --farm: the farm's password (a node takes only viewers that know it, a viewer proves it)
 // --service: the accelerator only, no window (RINDR in an ordinary browser uses it with the setting "HQ accelerator")
 // --base: RINDR from this address (with a link: the same pairing code on the page of this address – the render computer
 // may not reach the address the other page came from, e.g. a development server)
@@ -33,6 +36,11 @@
 #include <vector>
 #include "native/service.h"
 #include "native/webview.h"
+#include "native/farm.h"
+#include "native/json.h"
+#include <atomic>
+#include <map>
+#include <mutex>
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "shell32.lib")
 
@@ -56,13 +64,17 @@ int wmain(int argc, wchar_t** argv) {
     SetConsoleTitleW(L"RINDR render computer");
     setvbuf(stdout, nullptr, _IONBF, 0);   // (the accelerator's thread prints too – at once, also into a file)
     // the GPUs Windows offers in this session (a remote desktop session often gets only the integrated one)
+    std::wstring gpuName;   // the first (a render node names it in the network)
     IDXGIFactory6* f = nullptr;
     if (SUCCEEDED(CreateDXGIFactory2(0, __uuidof(IDXGIFactory6), (void**)&f))) {
         IDXGIAdapter1* a = nullptr;
         wprintf(L"GPUs in this session (high performance first):\n");
         for (UINT i = 0; f->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1), (void**)&a) == S_OK; i++) {
             DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d);
-            if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) wprintf(L"  %u: %s (%llu MB)\n", i, d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20));
+            if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                wprintf(L"  %u: %s (%llu MB)\n", i, d.Description, (unsigned long long)(d.DedicatedVideoMemory >> 20));
+                if (gpuName.empty()) gpuName = d.Description;
+            }
             a->Release();
         }
         f->Release();
@@ -73,6 +85,9 @@ int wmain(int argc, wchar_t** argv) {
     bool print = false, accelerator = true, serviceOnly = false;
     std::wstring debugPort;   // development: the windows' Chrome with remote debugging on this port (tests)
     bool useBrowser = false, devTools = false;   // Chrome/Edge app windows instead of own ones; F12 in own windows
+    bool node = false;              // a render node: found by the viewers in the network (farm.h)
+    bool viewer = false;            // RINDR at once (no question at the start)
+    std::string farmPassword;       // the farm's password (nodes take only pairings that know it)
     service::Options so;
     so.origins = { "https://schmarante.github.io", "https://rindr.dev.dasachtegebot.local", "http://localhost:*", "https://localhost:*",
                    "http://127.0.0.1:*", "https://127.0.0.1:*" };
@@ -85,6 +100,9 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--service") { serviceOnly = true; continue; }
         if (a == L"--browser") { useBrowser = true; continue; }
         if (a == L"--devtools") { devTools = true; continue; }
+        if (a == L"--node") { node = true; continue; }
+        if (a == L"--viewer") { viewer = true; continue; }
+        if (a == L"--farm" && i + 1 < argc) { farmPassword = narrow(argv[++i]); continue; }
         if (a == L"--debug-port" && i + 1 < argc) { debugPort = argv[++i]; continue; }
         if (a == L"--port" && i + 1 < argc) { so.port = (uint16_t)_wtoi(argv[++i]); continue; }
         if (a == L"--allow-origin" && i + 1 < argc) { so.origins.push_back(narrow(argv[++i])); continue; }
@@ -173,7 +191,12 @@ int wmain(int argc, wchar_t** argv) {
         return true;
     };
     // started without a link: what should happen – RINDR itself (Enter) or the window of a pairing link pasted here
-    if (link.empty() && !serviceOnly) {
+    if (node && !ownWindows) {
+        wprintf(L"A render node needs WebView2 (Windows 10/11). Press Enter to close.");
+        getchar();
+        return 1;
+    }
+    if (link.empty() && !serviceOnly && !node && !viewer) {
         wprintf(L"What should start?\n"
                 L"  [Enter]  RINDR (the viewer, HQ with this computer's accelerator)\n"
                 L"  or paste a pairing link and press Enter - this computer as a render computer:\n"
@@ -188,7 +211,7 @@ int wmain(int argc, wchar_t** argv) {
         wprintf(L"\n");
     }
     // the first window: the pairing link given, else RINDR itself
-    std::wstring firstUrl;
+    std::wstring firstUrl, nodeName;
     const wchar_t* firstKind = L"app";
     if (!link.empty()) {
         firstUrl = pairingPage(link, firstKind);
@@ -197,6 +220,15 @@ int wmain(int argc, wchar_t** argv) {
             getchar();
             return 1;
         }
+    } else if (node) {
+        // the render client page of distributed rendering as a node: named like this computer, paired by the viewers in
+        // the network (its exe carries the codes – &node)
+        wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1] = {};
+        DWORD cn = MAX_COMPUTERNAME_LENGTH + 1;
+        GetComputerNameW(computer, &cn);
+        nodeName = computer;
+        firstUrl = withNative(appBase + (appBase.find(L'?') == std::wstring::npos ? L"?" : L"&") + L"render-client=" + nodeName + L"&node");
+        firstKind = L"node";
     } else if (!serviceOnly) firstUrl = withNative(appBase);
     if (print) { if (!firstUrl.empty()) open(firstUrl, firstKind); return 0; }
     if (serviceOnly) {
@@ -210,12 +242,75 @@ int wmain(int argc, wchar_t** argv) {
         bool accel = accelerator && service::start(so);
         if (accel && !service::listen()) wprintf(L"(browser tabs: no port free - another RINDR-Render serves them)\n");
         webview::Options wo;
-        wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + L"\\RINDR-Render\\window";
+        // (a node in its own profile: two programs with different options cannot share one)
+        wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + (node ? L"\\RINDR-Render\\node" : L"\\RINDR-Render\\window");
         wo.browserArguments = L"--force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
             L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
         if (!debugPort.empty()) wo.browserArguments += L" --remote-debugging-port=" + debugPort;
         wo.accelerator = accel;
         wo.devTools = devTools;
+        // render computers in the network (farm.h): a viewer's page asks for the nodes found and pairs with them; a
+        // node's page answers the offers its program receives
+        static std::mutex farmLock;
+        static std::map<int, std::function<void(const std::string&, const std::string&)>> offers;   // node: id → done
+        static std::atomic<bool> nodeBusy{ false };
+        static std::once_flag watching;
+        wo.onMessage = [farmPassword](int window, const std::string& text) {
+            json::Value h;
+            try { h = json::parse(text); } catch (...) { return; }
+            const std::string op = h["op"].str();
+            if (op == "farm.watch") {
+                std::call_once(watching, [] { farm::watch([](const std::string& list) { webview::post(0, "{\"op\":\"farm.nodes\",\"nodes\":" + list + "}"); }); });
+            } else if (op == "farm.pair") {
+                const double req = h["req"].num();
+                const std::string address = h["address"].str(), offer = h["offer"].str();
+                std::thread([=]() {
+                    std::string answer, error;
+                    farm::pair(address, offer, farmPassword, answer, error);
+                    json::Object r;
+                    r.set("op", "farm.paired").set("req", req);
+                    if (!error.empty()) r.set("error", error); else r.set("answer", answer);
+                    webview::post(window, r.str());
+                }).detach();
+            } else if (op == "farm.answer") {
+                std::function<void(const std::string&, const std::string&)> done;
+                {
+                    std::lock_guard<std::mutex> l(farmLock);
+                    auto it = offers.find((int)h["id"].num());
+                    if (it == offers.end()) return;
+                    done = it->second;
+                    offers.erase(it);
+                }
+                done(h["answer"].str(), h["error"].str());
+            } else if (op == "farm.busy") {
+                nodeBusy = h["busy"].boolean();
+            }
+        };
+        if (node) {
+            farm::NodeOptions no;
+            no.name = narrow(nodeName);
+            std::string adapter = narrow(gpuName);
+            bool rt = false;
+            service::info(adapter, rt);
+            no.gpu = adapter;
+            no.rayTracing = rt;
+            no.password = farmPassword;
+            no.busy = [] { return nodeBusy.load(); };
+            no.pair = [](const std::string& offer, std::function<void(const std::string&, const std::string&)> done) {
+                static std::atomic<int> next{ 1 };
+                const int id = next++;
+                { std::lock_guard<std::mutex> l(farmLock); offers[id] = done; }
+                json::Object m;
+                m.set("op", "farm.pair").set("id", id).set("offer", offer);
+                webview::post(0, m.str());
+            };
+            if (!farm::serve(no)) { wprintf(L"Press Enter to close."); getchar(); return 1; }
+            wprintf(L"Render node \"%s\" (%s%s) - viewers in this network find it (Settings > Distributed Rendering).\n%s"
+                    L"Keep its window open (it may be covered, not minimized). Closing this window ends the node.\n",
+                    nodeName.c_str(), gpuName.c_str(), rt ? L", hardware ray tracing" : L"",
+                    farmPassword.empty() ? L"No farm password: every RINDR in this network may use it (--farm <password>).\n" : L"Farm password set: only viewers that know it pair.\n");
+            ExitProcess(webview::run(wo, firstUrl));
+        }
         if (!wcscmp(firstKind, L"app")) wprintf(L"RINDR opened in its own window (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
         else wprintf(L"%s window opened (WebView2 %s)%s. Enter the answer code it shows %s.\n", !wcscmp(firstKind, L"client") ? L"Render client" : L"Engine",
                      webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"",

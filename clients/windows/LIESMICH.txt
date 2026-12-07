@@ -33,6 +33,15 @@ B) Verteiltes Rendern
 Mehrere Render-Slaves: auf jedem Rechner RINDR-Render.exe mit einem eigenen Link ("Rechner koppeln …" je Rechner).
 Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – beide Links einfügen.
 
+R) Render-Knoten (ohne Links)
+Auf jedem Render-Rechner RINDR-Render.exe --node starten (am einfachsten als Verknüpfung). Der Rechner meldet sich im Netz;
+RINDR-Viewer (RINDR-Render.exe, Enter) finden ihn von selbst und koppeln ihn: Einstellungen > Distributed Rendering >
+"Render-Knoten im Netz" ("Gefundene Render-Knoten automatisch verbinden" ist an). Beim ersten Start fragt die Windows-Firewall
+- "Private Netzwerke" erlauben, sonst finden die anderen Rechner den Knoten nicht.
+Farm-Passwort: --farm <Passwort> auf den Knoten und den Viewern - dann koppeln nur Viewer, die es kennen. Ohne Passwort darf
+jeder RINDR-Viewer im Netz den Knoten nutzen. Ein Knoten arbeitet für einen Viewer zugleich. Das Knoten-Fenster darf verdeckt
+sein, aber nicht minimiert werden.
+
 C) HQ-Beschleuniger
 Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige
 Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell. Grafikkarte mit

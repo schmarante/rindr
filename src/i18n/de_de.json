@@ -2997,6 +2997,24 @@
             "none": "Noch keine Clients – „Rechner koppeln …“ oder „Client-Tab öffnen“.",
             "thisComputer": "Dieser Rechner",
             "renderComputer": "Render-Rechner",
+            "found": "Render-Knoten im Netz",
+            "foundAuto": "Gefundene Render-Knoten automatisch verbinden",
+            "foundNone": "Keine gefunden – auf den Render-Rechnern RINDR-Render.exe --node starten (gleiches Netz).",
+            "node": {
+                "found": "gefunden",
+                "pairing": "verbindet …",
+                "connected": "verbunden",
+                "busy": "arbeitet für einen anderen Viewer",
+                "rt": "Hardware-Raytracing",
+                "failed": "nicht verbunden: {message}",
+                "error": {
+                    "password": "Farm-Passwort falsch (--farm)",
+                    "busy": "belegt",
+                    "timeout": "keine Antwort",
+                    "unreachable": "nicht erreichbar",
+                    "no answer": "keine Antwort"
+                }
+            },
             "renderLocalRemote": "Der Render-Rechner rendert mit",
             "buckets": {
                 "one": "{count} Bucket",
@@ -3665,6 +3683,7 @@
             "receiving": "Empfängt die Szene … {percent} % · {size}",
             "disconnected": "Verbindung zum Master getrennt. Zum Weiterrendern einen neuen Link vom Master öffnen.",
             "pairFailed": "Kopplung fehlgeschlagen: {message}",
+            "node": "Render-Knoten – wartet auf einen Viewer im Netz …",
             "timeout": "Keine Verbindung zum Master – sind beide Rechner im selben Netz?",
             "badCode": "Der Link ist ungültig oder unvollständig."
         }

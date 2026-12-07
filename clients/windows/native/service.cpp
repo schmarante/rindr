@@ -248,6 +248,13 @@ bool start(const Options& o) {
     return true;
 }
 
+bool info(std::string& adapter, bool& rayTracing) {
+    if (!device) return false;
+    adapter = device->adapter;
+    rayTracing = device->rayTracing;
+    return true;
+}
+
 void serveLink(Link& link, const std::string& name) {
     if (!device) return;
     const std::string prefix = "c" + std::to_string(++pages) + ":";

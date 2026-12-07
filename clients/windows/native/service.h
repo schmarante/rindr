@@ -39,6 +39,8 @@ void allowOrigin(const std::string& origin);
 
 // the GPU set up (once; false: none usable – pages render themselves)
 bool start(const Options& options);
+// the GPU it uses (false: none)
+bool info(std::string& adapter, bool& rayTracing);
 // browser tabs over the WebSocket, in the background (false: no port free – another instance serves already)
 bool listen();
 // serves one page's connection until it closes (blocks; its own thread)

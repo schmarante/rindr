@@ -51,6 +51,30 @@ Prüfwege (echte GPU, Scratchpad): `region-test.js` (Vollbild vs. Buckets), `dis
 - Render-Client-Seite blendet den Preloader sofort aus (`clientPage`; sonst verdeckt er den Antwort-Code, bis die Render-Schleife ihn nach 4 s entfernt) und zeichnet die Szene nie (außer beim Laden).
 - Prüfweg (echte GPU, Scratchpad `start2.sh` startet zwei getrennte Chrome-Instanzen – eigene Profile, Ports 9333/9334, kein gemeinsamer BroadcastChannel): `rtc-test.js [modell]` – Modell als Datei abgelegt (muss über den Kanal), Kopplung über die Oberfläche (Code 112 Zeichen, Link 170), nur der Client rendert, danach Client schließen → Master entfernt ihn sofort; kleines Modell 60 Buckets in ~21 s, große Baugruppe (157 MB STEP) in ~6 s übertragen (~25 MB/s auf demselben Rechner), ~10 s geladen, 35 s bis zum fertigen Bild. `rtc-ui.js` – Bildschirmfotos der Kopplung, falscher Code (Hinweis, Link bleibt gültig), Master schließt → Client meldet Trennung. Tab-Clients (`dist-test.js`) laufen über den Hub.
 
+## Stufe 3: Render-Knoten im Netz (ohne Kopplungs-Link)
+
+- **Rollen** (ein Programm, RINDR-Render.exe): Viewer (`--viewer` bzw. Enter beim Start) und Render-Knoten (`--node`): ein
+  Render-Client im eigenen WebView2-Fenster (`?render-client=<Rechnername>&node&native`, eigenes Profil `RINDR-Render\node`),
+  rechnet mit dem Beschleuniger des Programms. Geplant: Manager mit Warteschlange und Übersicht (Monitor) als weitere Rolle.
+- **Finden** (`clients/windows/native/farm.cpp`): der Knoten beantwortet auf UDP 39840 die Suche `RINDR-FIND 1` mit
+  `{ id, name, gpu, rt, locked, busy }`; der Viewer fragt alle 2 s im ganzen Netz (255.255.255.255) und bei sich selbst
+  (127.0.0.1) und meldet seiner Seite die Liste (`farm.nodes`), verschwundene nach 7 s heraus.
+- **Koppeln** ohne Link: die Seite des Viewers (`distributed/farm.js`) erzeugt das WebRTC-Angebot wie „Rechner koppeln …“,
+  ihr Programm trägt es per TCP (Port 39840, eine JSON-Zeile) zum Knoten, dessen Programm reicht es seiner Seite
+  (`farm.pair`), die antwortet (`answerOffer`, `farm.answer`) – zurück wie hin; die Verbindung selbst bleibt Seite zu Seite
+  (WebRTC wie mit Link). Ein Knoten arbeitet für einen Viewer zugleich (sonst „busy“, `farm.busy` meldet es dem Programm), nach
+  dem Trennen wieder frei. „Gefundene Render-Knoten automatisch verbinden“ (Einstellungen, je Browser `rindr.farm.auto`, an)
+  koppelt jeden freien Knoten (nach Verlust nach 1 s, nach einem Fehler nach 15 s wieder); sonst „Verbinden“ je Knoten.
+- **Farm-Passwort** (`--farm <Passwort>` auf beiden Seiten): ein Knoten mit Passwort nimmt nur Kopplungen mit
+  HMAC-SHA256(Passwort, Angebot) – falsch → „Farm-Passwort falsch“ in der Liste, kein neuer Versuch. Ohne Passwort darf jeder
+  RINDR im Netz den Knoten nutzen (der Knoten sagt es beim Start).
+- Windows-Firewall: beim ersten Start fragt Windows für RINDR-Render.exe (privates Netz erlauben – sonst finden andere
+  Rechner den Knoten nicht; auf demselben Rechner geht es ohne).
+- Prüfweg: `tests/render-split/farm-test.cjs [password-test|password-right]` (Knoten + Viewer auf diesem Rechner, Ports
+  9556/9555: Kopplung ohne Link, ein Auftrag ohne eigenen Rechner nur vom Knoten – 91 Buckets; falsches Passwort abgewiesen,
+  richtiges gekoppelt). Nur auf der App-Seite im Fenster des Programms (die Seite eines normalen Browsers kann nicht suchen);
+  die Oberfläche eines entfernten 3D-Fensters zeigt die Liste noch nicht (die Engine koppelt die Knoten trotzdem).
+
 ## Grenzen / nächste Stufen
 
 1. ~~Ergebnis weiterverarbeiten~~ – erledigt (Render-Knopf, `injectImage`, siehe oben), auch transparent (ein Auftrag mit `passes: 'matte'` – docs/pathtracer.md „Transparentes PNG“; ohne Megakernel zwei verteilte Durchgänge). Clients behalten ihre Dateien: der Master merkt sich je Client, welche Dateien er schon hat (`fileKey` – Pfad, Größe, Änderungszeit), und schickt zu einer neuen Szene nur den Zustand und die fehlenden Dateien, dazu `keep` (alle Dateien der Szene); der Client behält diese aus seinem Pool (`loadScene(state, files, keep)`), gleiche Modelle bekommen nur den Zustand (`openSceneFile` ohne Neuladen). Ein Client, der verloren ging oder einen Fehler beim Laden meldet, bekommt die nächste Szene ganz. Geprüft mit `tests/render-split/dist-keep-test.cjs` (zwei Aufträge, dazwischen die Kamera gedreht: erst 2,4 MB Modelldatei, dann 0 Dateien – beide Bilder vollständig vom Client).

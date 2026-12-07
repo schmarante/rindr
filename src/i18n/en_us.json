@@ -2997,6 +2997,24 @@
             "none": "No clients yet – “Pair computer …” or “Open client tab”.",
             "thisComputer": "This computer",
             "renderComputer": "Render computer",
+            "found": "Render nodes in the network",
+            "foundAuto": "Connect render nodes found automatically",
+            "foundNone": "None found – start RINDR-Render.exe --node on the render computers (same network).",
+            "node": {
+                "found": "found",
+                "pairing": "connecting …",
+                "connected": "connected",
+                "busy": "working for another viewer",
+                "rt": "hardware ray tracing",
+                "failed": "not connected: {message}",
+                "error": {
+                    "password": "wrong farm password (--farm)",
+                    "busy": "busy",
+                    "timeout": "no answer",
+                    "unreachable": "unreachable",
+                    "no answer": "no answer"
+                }
+            },
             "renderLocalRemote": "The render computer renders along",
             "buckets": {
                 "one": "{count} bucket",
@@ -3665,6 +3683,7 @@
             "receiving": "Receiving the scene … {percent} % · {size}",
             "disconnected": "Connection to the master closed. Open a new link from the master to render again.",
             "pairFailed": "Pairing failed: {message}",
+            "node": "Render node – waiting for a viewer in the network …",
             "timeout": "No connection to the master – are both computers in the same network?",
             "badCode": "The link is invalid or incomplete."
         }

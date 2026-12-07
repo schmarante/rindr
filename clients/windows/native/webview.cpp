@@ -119,7 +119,10 @@ struct Channel : service::Link {
 };
 
 struct Window {
+    int id = 0;
     HWND hwnd = nullptr;
+    std::mutex postLock;
+    std::deque<std::wstring> posts;   // messages for the page besides the channel's (post)
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> view;
     std::shared_ptr<Channel> channel;
@@ -131,6 +134,8 @@ static ComPtr<ICoreWebView2Environment> environment;
 static HWND messageWindow = nullptr;
 static std::vector<std::unique_ptr<Window>> windows;
 static std::deque<std::wstring> waiting;   // windows asked for before the environment was there
+static int nextWindowId = 1;
+static std::mutex windowsLock;   // (post from other threads finds the windows)
 
 static Window* windowOf(HWND h) {
     for (auto& w : windows) if (w->hwnd == h) return w.get();
@@ -169,10 +174,13 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (w && w->controller) { RECT r; GetClientRect(h, &r); w->controller->put_Bounds(r); }
         return 0;
     case WM_APP_POST:
-        if (w && w->channel && w->view) {
+        if (w && w->view) {
             std::deque<std::wstring> batch;
-            { std::lock_guard<std::mutex> l(w->channel->postLock); batch.swap(w->channel->posts); }
+            if (w->channel) { std::lock_guard<std::mutex> l(w->channel->postLock); batch.swap(w->channel->posts); }
             for (auto& note : batch) w->view->PostWebMessageAsJson(note.c_str());
+            std::deque<std::wstring> other;
+            { std::lock_guard<std::mutex> l(w->postLock); other.swap(w->posts); }
+            for (auto& m : other) w->view->PostWebMessageAsJson(m.c_str());
         }
         return 0;
     case WM_CLOSE:
@@ -182,6 +190,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         for (size_t i = 0; i < windows.size(); i++) if (windows[i]->hwnd == h) {
             if (windows[i]->channel) windows[i]->channel->close();
             if (windows[i]->controller) windows[i]->controller->Close();
+            std::lock_guard<std::mutex> l(windowsLock);
             windows.erase(windows.begin() + i);
             break;
         }
@@ -194,11 +203,15 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 static void createWindow(const std::wstring& url) {
     auto w = std::make_unique<Window>();
     w->url = url;
+    w->id = nextWindowId++;
     w->hwnd = CreateWindowExW(0, L"RINDR-Window", L"RINDR", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1600, 900,
                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ShowWindow(w->hwnd, SW_SHOW);
     Window* raw = w.get();
-    windows.push_back(std::move(w));
+    {
+        std::lock_guard<std::mutex> l(windowsLock);
+        windows.push_back(std::move(w));
+    }
     HWND hwnd = raw->hwnd;
     environment->CreateCoreWebView2Controller(hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
         [hwnd](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
@@ -231,7 +244,8 @@ static void createWindow(const std::wstring& url) {
                     try {
                         json::Value h = json::parse(s);
                         if (h["op"].str() == "connect") { if (opts.accelerator) connect(w); }
-                        else if (w->channel) w->channel->fromPage(h);
+                        else if (h.has("o")) { if (w->channel) w->channel->fromPage(h); }
+                        else if (opts.onMessage) opts.onMessage(w->id, s);
                     } catch (std::exception& e) { fprintf(stderr, "channel: %s\n", e.what()); }
                     return S_OK;
                 }).Get(), nullptr);
@@ -255,6 +269,18 @@ static LRESULT CALLBACK messageProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
+}
+
+void post(int window, const std::string& json) {
+    std::wstring text(json.size() + 1, L'\0');
+    int n = MultiByteToWideChar(CP_UTF8, 0, json.c_str(), -1, text.data(), (int)text.size());
+    text.resize(n > 0 ? n - 1 : 0);
+    std::lock_guard<std::mutex> l(windowsLock);
+    for (auto& w : windows) {
+        if (window && w->id != window) continue;
+        { std::lock_guard<std::mutex> pl(w->postLock); w->posts.push_back(text); }
+        PostMessage(w->hwnd, WM_APP_POST, 0, 0);
+    }
 }
 
 void open(const std::wstring& url) {
