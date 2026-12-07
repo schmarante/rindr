@@ -3059,7 +3059,10 @@
             "servePlaceholder": "Kopplungs-Link einfügen",
             "serveOpen": "Öffnen",
             "serveOpened": "Fenster geöffnet – den Antwort-Code dort auf dem anderen Rechner eingeben.",
-            "serveInvalid": "Das ist kein Kopplungs-Link (er enthält „?engine“ oder „?render-client“ und „#pair=“)."
+            "serveInvalid": "Das ist kein Kopplungs-Link (er enthält „?engine“ oder „?render-client“ und „#pair=“).",
+            "manager": "Render-Manager",
+            "managerPlaceholder": "Adresse, z.B. 192.168.1.10",
+            "managerHint": "Rechner mit RINDR-Render.exe --manager im lokalen Netz: das Render-Fenster kann seine Aufträge dorthin schicken, die Render-Knoten des Managers rechnen sie."
         },
         "ki": {
             "title": "KI-Rendering",
@@ -3344,7 +3347,30 @@
         "passBackground": {
             "black": "vor Schwarz",
             "grey": "vor Grau"
-        }
+        },
+        "manager": "Auf dem Render-Manager rendern",
+        "managerHint": "Der Auftrag geht an {address}, dessen Render-Knoten rechnen das Bild. Beim ersten Mal fragt der Browser, ob die Seite auf das lokale Netz zugreifen darf.",
+        "managerConnecting": "Verbinde mit dem Render-Manager …",
+        "managerSending": "Sende die Szene … {percent}",
+        "managerQueued": "Wartet beim Render-Manager (Platz {n}) …",
+        "managerRendering": "Rendert beim Render-Manager … {percent}",
+        "managerDownloading": "Hole das Bild … {percent}",
+        "managerState": {
+            "sending": "Sende die Szene …",
+            "receiving": "Sende die Szene …",
+            "queued": "Wartet beim Render-Manager …",
+            "loading": "Der Render-Manager lädt die Szene …",
+            "rendering": "Rendert beim Render-Manager …",
+            "saving": "Der Render-Manager speichert das Bild …",
+            "done": "Fertig – hole das Bild …"
+        },
+        "managerError": {
+            "unreachable": "Render-Manager unter {address} nicht erreichbar. Läuft dort RINDR-Render.exe --manager? Hat der Browser den Zugriff auf das lokale Netz erlaubt (Schloss-Symbol neben der Adresse)? Lässt die Firewall dort Port 39841 zu?",
+            "unavailable": "Der Render-Manager startet gerade – gleich noch einmal versuchen.",
+            "lost": "Verbindung zum Render-Manager unterbrochen. Ein schon empfangener Auftrag läuft dort weiter, das Bild lässt sich dort speichern."
+        },
+        "managerFailed": "Render-Manager: {message}",
+        "managerCancelled": "Der Auftrag wurde beim Render-Manager abgebrochen."
     },
     "lightMix": {
         "light": "Licht {n}",
@@ -3746,5 +3772,28 @@
         "answerHint": "Diesen Code in die Oberfläche eintragen:",
         "waiting": "Warte auf die Verbindung …",
         "failed": "Verbindung fehlgeschlagen: {message}"
+    },
+    "manager": {
+        "title": "Render-Manager",
+        "address": "Viewer im lokalen Netz schicken ihre Render-Aufträge an diesen Rechner (Port {port}).",
+        "nodes": "Render-Knoten",
+        "noNodes": "Keine Render-Knoten gefunden – dieser Rechner rendert allein.",
+        "queue": "Aufträge",
+        "empty": "Keine Aufträge.",
+        "done": "Fertige Bilder",
+        "none": "Noch keine Bilder.",
+        "download": "Speichern",
+        "cancel": "Auftrag abbrechen",
+        "hint": "Die Render-Knoten (RINDR-Render.exe --node) findet der Manager im Netz von selbst. Fertige Bilder gehen an den Viewer zurück und bleiben hier zum Speichern, auch wenn der Viewer inzwischen geschlossen wurde.",
+        "state": {
+            "receiving": "Empfängt",
+            "queued": "Wartet (Platz {n})",
+            "loading": "Lädt die Szene",
+            "rendering": "Rendert",
+            "saving": "Speichert",
+            "done": "Fertig",
+            "error": "Fehler",
+            "cancelled": "Abgebrochen"
+        }
     }
 }

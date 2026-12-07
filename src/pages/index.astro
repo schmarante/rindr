@@ -37,7 +37,10 @@ const CSP = [
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "media-src 'self' data: blob:",
-    "connect-src 'self' data: blob: https: ws://127.0.0.1:*",
+    // ws: – the HQ accelerator (ws://127.0.0.1) and the render manager in the local network (ws://<private address>:39841 –
+    // no narrower source exists for "private addresses"; https: allows wss: already, the browser asks its user before a
+    // page reaches the local network)
+    "connect-src 'self' data: blob: https: ws:",
     "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",

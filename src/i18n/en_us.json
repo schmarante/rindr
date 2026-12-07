@@ -3059,7 +3059,10 @@
             "servePlaceholder": "Paste a pairing link",
             "serveOpen": "Open",
             "serveOpened": "Window opened – enter its answer code on the other computer.",
-            "serveInvalid": "This is not a pairing link (it contains \"?engine\" or \"?render-client\" and \"#pair=\")."
+            "serveInvalid": "This is not a pairing link (it contains \"?engine\" or \"?render-client\" and \"#pair=\").",
+            "manager": "Render manager",
+            "managerPlaceholder": "Address, e.g. 192.168.1.10",
+            "managerHint": "A computer with RINDR-Render.exe --manager in the local network: the render window can send its jobs there, the manager's render nodes render them."
         },
         "ki": {
             "title": "AI rendering",
@@ -3344,7 +3347,30 @@
         "passBackground": {
             "black": "in front of black",
             "grey": "in front of grey"
-        }
+        },
+        "manager": "Render on the render manager",
+        "managerHint": "The job goes to {address}, its render nodes render the picture. The first time, the browser asks whether the page may access the local network.",
+        "managerConnecting": "Connecting to the render manager …",
+        "managerSending": "Sending the scene … {percent}",
+        "managerQueued": "Waiting at the render manager (place {n}) …",
+        "managerRendering": "Rendering at the render manager … {percent}",
+        "managerDownloading": "Fetching the picture … {percent}",
+        "managerState": {
+            "sending": "Sending the scene …",
+            "receiving": "Sending the scene …",
+            "queued": "Waiting at the render manager …",
+            "loading": "The render manager loads the scene …",
+            "rendering": "Rendering at the render manager …",
+            "saving": "The render manager saves the picture …",
+            "done": "Done – fetching the picture …"
+        },
+        "managerError": {
+            "unreachable": "Render manager at {address} not reachable. Does RINDR-Render.exe --manager run there? Did the browser allow access to the local network (lock icon next to the address)? Does the firewall there allow port 39841?",
+            "unavailable": "The render manager is starting – try again in a moment.",
+            "lost": "Connection to the render manager lost. A job it received goes on there; the picture can be saved there."
+        },
+        "managerFailed": "Render manager: {message}",
+        "managerCancelled": "The job was cancelled at the render manager."
     },
     "lightMix": {
         "light": "Light {n}",
@@ -3746,5 +3772,28 @@
         "answerHint": "Enter this code in the interface:",
         "waiting": "Waiting for the connection …",
         "failed": "Connection failed: {message}"
+    },
+    "manager": {
+        "title": "Render manager",
+        "address": "Viewers in the local network send their render jobs to this computer (port {port}).",
+        "nodes": "Render nodes",
+        "noNodes": "No render nodes found – this computer renders alone.",
+        "queue": "Jobs",
+        "empty": "No jobs.",
+        "done": "Finished pictures",
+        "none": "No pictures yet.",
+        "download": "Save",
+        "cancel": "Cancel job",
+        "hint": "The manager finds the render nodes (RINDR-Render.exe --node) in the network by itself. Finished pictures go back to the viewer and stay here to be saved, even if the viewer was closed meanwhile.",
+        "state": {
+            "receiving": "Receiving",
+            "queued": "Waiting (place {n})",
+            "loading": "Loading the scene",
+            "rendering": "Rendering",
+            "saving": "Saving",
+            "done": "Done",
+            "error": "Error",
+            "cancelled": "Cancelled"
+        }
     }
 }

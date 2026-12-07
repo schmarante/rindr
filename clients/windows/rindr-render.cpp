@@ -11,12 +11,14 @@
 // Windows of this program (WebView2, native/webview.h – the accelerator over shared memory); without WebView2 or with
 // --browser, Chrome or Edge as app windows (own profile per kind: app, engine, client – the accelerator over a WebSocket on
 // 127.0.0.1:39821 or the next free of service::PORTS, which also serves browser tabs). Both with the high-performance GPU
-// and no throttling when covered or in the background (else it stops drawing: no video, no buckets); closing the console
-// or the last window ends everything.
-//   RINDR-Render.exe [<pairing link>] [--viewer] [--node] [--farm <password>] [--base <address>] [--service] [--browser]
+// and no throttling when covered or in the background (else it stops drawing: no video, no buckets); closing the last
+// window ends everything.
+//   RINDR-Render.exe [<pairing link>] [--viewer] [--node] [--manager] [--farm <password>] [--base <address>] [--service] [--browser]
 //                    [--devtools] [--gpus] [--print] [--port <n>] [--allow-origin <origin>] [--no-accelerator] [--verbose]
 //                    [--debug-port <n>]
-// --viewer: RINDR at once (no question); --node: a render node (found by the viewers in the network – native/farm.h);
+// --viewer: RINDR (the default); --node: a render node (found by the viewers in the network – native/farm.h);
+// --manager: the render manager (viewers in the network send it render jobs – native/manager.h; it renders them with the
+// render nodes it finds);
 // --farm: the farm's password (a node takes only viewers that know it, a viewer proves it)
 // --service: the accelerator only, no window (RINDR in an ordinary browser uses it with the setting "HQ accelerator")
 // --base: RINDR from this address (with a link: the same pairing code on the page of this address – the render computer
@@ -38,6 +40,7 @@
 #include "native/webview.h"
 #include "native/farm.h"
 #include "native/tray.h"
+#include "native/manager.h"
 #include "native/json.h"
 #include <atomic>
 #include <map>
@@ -118,6 +121,7 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring debugPort;   // development: the windows' Chrome with remote debugging on this port (tests)
     bool useBrowser = false, devTools = false;   // Chrome/Edge app windows instead of own ones; F12 in own windows
     bool node = false;              // a render node: found by the viewers in the network (farm.h)
+    bool managerRole = false;       // the render manager: jobs from viewers in the network (manager.h)
     bool viewer = false;            // RINDR at once (no question at the start)
     std::string farmPassword;       // the farm's password (nodes take only pairings that know it)
     service::Options so;
@@ -133,6 +137,7 @@ int wmain(int argc, wchar_t** argv) {
         if (a == L"--browser") { useBrowser = true; continue; }
         if (a == L"--devtools") { devTools = true; continue; }
         if (a == L"--node") { node = true; continue; }
+        if (a == L"--manager") { managerRole = true; continue; }
         if (a == L"--viewer") { viewer = true; continue; }
         if (a == L"--farm" && i + 1 < argc) { farmPassword = narrow(argv[++i]); continue; }
         if (a == L"--debug-port" && i + 1 < argc) { debugPort = argv[++i]; continue; }
@@ -222,7 +227,7 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(pi.hProcess);
         return true;
     };
-    if (node && !ownWindows) return fail(L"A render node needs WebView2 (Windows 10/11).");
+    if ((node || managerRole) && !ownWindows) return fail(L"A render node or manager needs WebView2 (Windows 10/11).");
     // the first window: the pairing link given, a render node's page, else RINDR itself (more links: pasted in RINDR –
     // Settings > Distributed Rendering, the page hands them to this program: op 'open')
     std::wstring firstUrl, nodeName;
@@ -239,6 +244,9 @@ int wmain(int argc, wchar_t** argv) {
         nodeName = computer;
         firstUrl = withNative(appBase + (appBase.find(L'?') == std::wstring::npos ? L"?" : L"&") + L"render-client=" + nodeName + L"&node");
         firstKind = L"node";
+    } else if (managerRole) {
+        firstUrl = withNative(appBase + (appBase.find(L'?') == std::wstring::npos ? L"?" : L"&") + L"manager");
+        firstKind = L"manager";
     } else if (!serviceOnly) firstUrl = withNative(appBase);
     if (print) { if (!firstUrl.empty()) open(firstUrl, firstKind); return 0; }
     if (serviceOnly) {
@@ -255,7 +263,7 @@ int wmain(int argc, wchar_t** argv) {
         if (accel && !service::listen()) wprintf(L"(browser tabs: no port free - another RINDR-Render serves them)\n");
         webview::Options wo;
         // (a node in its own profile: two programs with different options cannot share one)
-        wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + (node ? L"\\RINDR-Render\\node" : L"\\RINDR-Render\\window");
+        wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + (node ? L"\\RINDR-Render\\node" : managerRole ? L"\\RINDR-Render\\manager" : L"\\RINDR-Render\\window");
         wo.browserArguments = L"--force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
             L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
         if (!debugPort.empty()) wo.browserArguments += L" --remote-debugging-port=" + debugPort;
@@ -335,6 +343,11 @@ int wmain(int argc, wchar_t** argv) {
             wprintf(L"Render node \"%s\" (%s%s) - viewers in this network find it (Settings > Distributed Rendering). %s\n",
                     nodeName.c_str(), gpuName.c_str(), rt ? L", hardware ray tracing" : L"",
                     farmPassword.empty() ? L"No farm password: every RINDR in this network may use it." : L"Farm password set.");
+        } else if (managerRole) {
+            // viewers in the network: their jobs relayed to the manager page (its channel "relay")
+            if (!manager::listen()) return fail(L"Another render manager runs on this computer already (port 39841 taken).");
+            wo.onChannel = [](int, const std::string& name, std::shared_ptr<service::Link> link) { if (name == "relay") manager::attach(link); };
+            wprintf(L"Render manager (WebView2 %s) - viewers in this network send their jobs to this computer, port %u.\n", webviewVersion.c_str(), manager::MANAGER_PORT);
         } else {
             wprintf(L"RINDR (WebView2 %s)%s.\n", webviewVersion.c_str(), accel ? L" with the HQ accelerator" : L"");
         }

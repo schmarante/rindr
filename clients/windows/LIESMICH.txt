@@ -42,6 +42,15 @@ Farm-Passwort: --farm <Passwort> auf den Knoten und den Viewern - dann koppeln n
 jeder RINDR-Viewer im Netz den Knoten nutzen. Ein Knoten arbeitet für einen Viewer zugleich. Das Knoten-Fenster darf verdeckt
 sein, aber nicht minimiert werden; Schließen des Fensters beendet den Knoten.
 
+M) Render-Manager (Aufträge aus dem Browser)
+Auf einem Rechner RINDR-Render.exe --manager starten. Er findet die Render-Knoten (R) im Netz von selbst und nimmt
+Render-Aufträge von RINDR in einem normalen Browser an: dort Einstellungen > Distributed Rendering > "Render-Manager" die
+Adresse des Manager-Rechners eintragen (z.B. 192.168.1.10), dann im Render-Fenster "Auf dem Render-Manager rendern".
+Ein eingebetteter Player bekommt die Adresse als Attribut render-manager. Beim ersten Auftrag fragt der Browser, ob die
+Seite auf das lokale Netz zugreifen darf - "Zulassen". Die Windows-Firewall des Manager-Rechners fragt beim ersten Start
+nach Port 39841 - "Private Netzwerke" erlauben. Das Manager-Fenster zeigt Render-Knoten, Aufträge und die fertigen Bilder
+(die letzten 30 lassen sich dort speichern, auch wenn der Browser inzwischen geschlossen wurde).
+
 C) HQ-Beschleuniger
 Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige
 Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell. Grafikkarte mit

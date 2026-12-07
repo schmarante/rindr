@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include "tray.h"
+#include "theme.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
@@ -14,6 +15,7 @@ static std::wstring quitText;
 
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TRAY && (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_LBUTTONUP)) {
+        theme::init();   // (light or dark like Windows now – a message-only window gets no WM_SETTINGCHANGE)
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, ID_QUIT, quitText.c_str());
         POINT pt;

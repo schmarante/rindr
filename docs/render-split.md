@@ -378,7 +378,10 @@ Exe RINDR in eigenen Fenstern (Profil `%LOCALAPPDATA%\RINDR-Render\window`, dies
 `--devtools` für F12, `window.open` ebenfalls als eigenes Fenster) – der Beschleuniger dann über einen Kanal je Seite statt des
 WebSockets: zwei Ringe zu je 256 MB im geteilten Speicher (`CreateSharedBuffer` → `PostSharedBufferToScript`, Kopf: Leseposition
 des Empfängers als double), je Nachricht nur `{o, n, w}` über `postMessage`/`PostWebMessageAsJson` (`WindowLink` in
-accelerator.js – für den übrigen Code ein WebSocket; im Dienst ein `service::Link` wie der WebSocket eines Browser-Tabs).
+`native/window-link.js` – für den übrigen Code ein WebSocket; im Dienst ein `service::Link` wie der WebSocket eines
+Browser-Tabs). Benannte Kanäle je Fenster: `{op:'connect', name}` – „accel“ (ohne Namen, 256 MB je Richtung) bedient der
+Beschleuniger, andere (64 MB) das Programm über `Options::onChannel`, Meldungen mit `c: name` (der Render-Manager: „relay“ –
+docs/distributed.md „Render-Manager“).
 Gemessen (Beispielszene, 1578 × 844): Szene hinüber 0,5–0,7 s statt 5–6 s (≈ 480 MB/s statt 60–75), Zwischenbild zurück
 54 ms statt 130–170, 46–47 Samples/s; frische Seite, 128 Samples: erstes Bild 4,1–4,3 s (nur Browser 4,4–4,5), jedes weitere
 1,7 s statt 3,1–3,4. Die Übertragungsrate misst der Beschleuniger selbst (`bytesPerMs`, Startwert je Kanal) – die Abwägung
@@ -392,6 +395,10 @@ Fenster erlaubt `service::allowOrigin`), Antwort `{op:'opened'}`. Ausgabe: aus e
 (`AttachConsole`), umgeleitet (Pipe/Datei – Tests) dorthin, sonst `%LOCALAPPDATA%\RINDR-Render\log.txt`; was der Nutzer
 sehen muss (kein WebView2/Browser, Port belegt), als Meldungsfenster (`fail`). Programm-Icon `clients/windows/rindr.ico`
 (aus `public/favicon.svg`, 16–256 px) über `rindr.rc`: Explorer, Taskleiste, Titelleiste (`hIconSm`), Infobereich.
+Hell/dunkel wie Windows („App-Modus“, `AppsUseLightTheme`; `native/theme.cpp`): Titelleiste per DWM
+(`DWMWA_USE_IMMERSIVE_DARK_MODE` 20, ältere Windows-10-Stände 19), Menüs (Systemmenü, Infobereich) über uxtheme
+`SetPreferredAppMode` (Ordinal 135, nicht dokumentiert – fehlt es, bleiben nur die Menüs hell); Wechsel bei offenem Fenster
+über `WM_SETTINGCHANGE` „ImmersiveColorSet“, das Menü im Infobereich liest die Einstellung beim Öffnen.
 Das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
 Einstellung), ohne Fenster – Symbol im Infobereich mit „Quit“ (`native/tray.cpp`). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Linux: gleiches Verhalten mit dem
 installierten Chrome/Chromium, Kernel über Tint → SPIR-V (Vulkan, Ray-Query), WebSocket bleibt. Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,

@@ -25,7 +25,9 @@ if (appPage) {
     app.rindrOptions = {
         appMode: true,     // the whole page: may reload it, change its URL, offer distributed rendering
         keyScope: 'page',  // keys and file drops anywhere on the page
-        features: 'all',   // every part of the interface
+        // every part of the interface – the render manager's page (?manager, RINDR-Render.exe --manager) only the view:
+        // its own panel lists nodes, queue and pictures (distributed/manager-page.js)
+        features: params.has('manager') ? '' : 'all',
         preloader: document.getElementById('preloader'),
         model: params.get('model'),
         sampleScene: params.has('samplescene'),

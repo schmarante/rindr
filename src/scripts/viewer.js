@@ -4907,6 +4907,22 @@ export async function createPlayer(options = {}) {
     };
     host.append(sceneFileInput);
     // export dialog: loaded with its first opening (lazy)
+    // the render manager (docs/distributed.md "Render-Manager"): the job goes there, the picture comes back (the render
+    // window – image-export.js ctx.manager)
+    const managerApi = pathTracing.supported && {
+        address: () => managerAddress(),
+        render: async ({ scale, samples, format, transparent }, onStatus, signal) => {
+            const { submitJob } = await import('./distributed/manager-client.js');
+            onStatus({ state: 'sending', sent: 0, total: 0 });
+            releaseExportScale();   // (a render held at 2× until the view changes – measured at the screen's size)
+            const state = captureState(sceneStateContext);
+            const files = await managerFiles(state, signal);
+            const view = viewSize();
+            const job = { name: exportName(), state, viewWidth: view.width, viewHeight: view.height,
+                width: Math.round(canvasEl.width * scale), height: Math.round(canvasEl.height * scale), scale, samples, format, transparent };
+            return submitJob(managerAddress(), job, files, { onStatus, signal });
+        },
+    };
     const imageExport = lazy(async () => (await import('./image-export.js')).createImageExport({
         layer: host,
         exportImage,
@@ -4923,7 +4939,22 @@ export async function createPlayer(options = {}) {
         },
         // EXR/PSD with a layer per light pass: rendered as buckets – on this computer or distributed – then saved
         renderPasses: renderMaster && pathTracing.lightPassesSupported && ((scale, samples, distributed, format) => renderLightPasses(scale, samples, distributed, format)),
+        // the render manager (docs/distributed.md "Render-Manager"): the job goes there, the picture comes back
+        manager: managerApi,
     }));
+    // the render manager's address: the player's attribute render-manager, the app's setting (Settings > Distributed)
+    function managerAddress() {
+        return (!APP_MODE && playerEl?.getAttribute('render-manager')) || (APP_MODE ? distSettings.manager : '') || '';
+    }
+    // the files of a job for the manager: those of the scene (dropped – sceneFiles: textures, HDRIs, relinked files) and
+    // all a package would hold (sceneFileBlobs: models loaded from an address with their buffers/images, the HDRI) – the
+    // manager reaches neither the page's server nor its folder
+    async function managerFiles(state, signal) {
+        const files = sceneFiles();
+        const have = new Set(files.map(f => f.path));
+        for (const [path, blob] of await sceneFileBlobs(state, signal)) if (!have.has(path)) { files.push({ path, file: blob }); have.add(path); }
+        return files;
+    }
     // render (teapot) right next to the view choice
     if (viewModeBar && has('render')) viewModeBar.addCompanion({ icon: ICON_TEAPOT, title: t('toolbar.render'), onClick: () => { if (rootGroup) imageExport.get().then(dialog => dialog.open()); else showStatus(t('status.loadModelFirst')); } });
     // save/open scene: hidden for now (config.js SCENE.saveOpen)
@@ -6743,7 +6774,17 @@ export async function createPlayer(options = {}) {
     // JSON, every model's file (with the files handed in with it; a .gltf fetched by URL: its buffers and images) and the
     // HDRI when it is a file
     async function scenePackage(state = captureState(sceneStateContext), name = null) {
-        const fetchBlob = async url => { const res = await fetch(url); if (!res.ok) throw new Error(`${url.split('/').pop()}: HTTP ${res.status}`); return res.blob(); };
+        const files = await sceneFileBlobs(state);
+        const sceneName = name || `${(state.models[0]?.file?.name || 'scene').replace(/\.[^.]+$/, '')}.scene.json`;
+        const entries = [{ name: sceneName, data: new TextEncoder().encode(JSON.stringify(state, null, 1)) }];
+        for (const [path, blob] of files) entries.push({ name: path, data: new Uint8Array(await blob.arrayBuffer()) });
+        const { zipStore } = await import('./zip.js');
+        return new Blob([zipStore(entries)], { type: 'application/zip' });
+    }
+    // every file the scene needs, by path: each model's file (with the files handed in with it; one loaded from an
+    // address fetched – a .gltf with its buffers and images) and the HDRI when it is a file (package, render manager)
+    async function sceneFileBlobs(state, signal = undefined) {
+        const fetchBlob = async url => { const res = await fetch(url, { signal }); if (!res.ok) throw new Error(`${url.split('/').pop()}: HTTP ${res.status}`); return res.blob(); };
         const files = new Map();
         const add = (path, blob) => { if (blob && !files.has(path)) files.set(path, blob); };
         for (const rm of runtimeModels()) {
@@ -6760,11 +6801,7 @@ export async function createPlayer(options = {}) {
         }
         const hdri = state.environment?.hdri;
         if (hdri && !environment.customName(hdri)) add(hdri, await fetchBlob(environment.hdriUrls[hdri] || `${ASSET_BASE}hdr/${encodeURIComponent(hdri)}`).catch(() => null));
-        const sceneName = name || `${(state.models[0]?.file?.name || 'scene').replace(/\.[^.]+$/, '')}.scene.json`;
-        const entries = [{ name: sceneName, data: new TextEncoder().encode(JSON.stringify(state, null, 1)) }];
-        for (const [path, blob] of files) entries.push({ name: path, data: new Uint8Array(await blob.arrayBuffer()) });
-        const { zipStore } = await import('./zip.js');
-        return new Blob([zipStore(entries)], { type: 'application/zip' });
+        return files;
     }
     // a package (scenePackage) → the scene and its files
     async function unpackScene(blob) {
@@ -7190,7 +7227,7 @@ export async function createPlayer(options = {}) {
     let distPass = null;   // pass of a transparent distributed image { n, total } (status: "Pass 1/2 · in front of black")
     let clientPage = false;   // this page is a render client (its status page instead of the interface)
     const distSettings = (() => {
-        const base = { renderLocal: true, samples: 128, bucket: 128 };
+        const base = { renderLocal: true, samples: 128, bucket: 128, manager: '' };   // manager: the render manager's address
         try { return { ...base, ...JSON.parse(localStorage.getItem('rindr.distributed') || '{}') }; } catch { return base; }
     })();
     // Start: empty scene or ?model=<file from public/models>
@@ -7524,7 +7561,7 @@ export async function createPlayer(options = {}) {
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
-        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (scale = 1, samples = 64, transparent = false) => renderDistributedImage(scale, samples, transparent), renderLightPasses: (scale = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(scale, samples, distributed, format), cancelDistributed: () => cancelDistributed(), getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop, getAccelerator };
+        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (scale = 1, samples = 64, transparent = false) => renderDistributedImage(scale, samples, transparent), renderLightPasses: (scale = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(scale, samples, distributed, format), cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop, getAccelerator };
 
     // --- Resize ---
     // device pixel ratio changed (window moved to a screen with another scaling, browser zoom): the canvas follows – it was
@@ -7539,7 +7576,13 @@ export async function createPlayer(options = {}) {
         }, { once: true });
     }
     watchPixelRatio();
+    let appliedViewSize = '';
     onViewSizeChange(() => {
+        // (the window resized, the view not – the render manager's view has the job's size: nothing to cancel)
+        const now = viewSize();
+        const key = `${now.width}x${now.height}@${bufferRatio()}`;
+        if (key === appliedViewSize) return;
+        appliedViewSize = key;
         releaseExportScale();
         // rendering is cancelled like with ✕ (user: "on resize everything should be cancelled, the rendering is started again"
         // – a job going on at the old size showed a stretched picture); a finished distributed picture (shown until the view
@@ -8080,11 +8123,81 @@ export async function createPlayer(options = {}) {
         });
         renderMaster.renderLocal = distSettings.renderLocal;
         distFarm = dist.createFarm({ add: transport => distHub.add(transport), onChange: () => distChanged() });
+        // the render manager (RINDR-Render.exe --manager): jobs of viewers in the network
+        if (new URLSearchParams(location.search).has('manager') && distFarm) initManager().catch(err => console.error('[Manager]', err));
         // the finished picture stays until the view changes
         controls.addEventListener('change', () => { if (distDisplay.active && !renderMaster.running) endDistributedView(); });
     }
     // render client: a tab of this browser (BroadcastChannel) or, opened from the master's pairing link
     // (…?render-client#pair=<offer>), a computer in the network – it shows its answer code until the master connects
+    // The render manager's page (docs/distributed.md "Render-Manager"; distributed/manager-page.js): a job's scene loaded
+    // like a render client's, its picture rendered like the render window's – with the render nodes found (always
+    // distributed; this computer along as set, alone when no node is there)
+    let managerRun = null;   // the job being rendered: { cancelled }
+    async function initManager() {
+        const { startManager } = await import('./distributed/manager-page.js');
+        hidePreloader();
+        const stateText = s => t(`setup.distributed.state.${s}`);
+        await startManager({
+            name: t('setup.distributed.renderComputer'), gpu: dist.gpuName(renderer), element: playerEl,
+            nodes: () => {
+                const rows = [];
+                if (renderMaster.renderLocal) rows.push({ color: dist.CLIENT_COLORS[0], name: t('setup.distributed.thisComputer'), detail: dist.gpuName(renderer), state: stateText(renderMaster.running ? 'rendering' : 'ready') });
+                for (const c of renderMaster.list()) {
+                    rows.push({ color: c.color, name: c.name || c.id, detail: c.gpu || '',
+                        state: stateText(!c.online ? 'lost' : c.busyOther ? 'other' : c.error ? 'error' : c.bucket ? 'rendering' : 'ready') });
+                }
+                for (const n of distFarm.list()) if (n.state !== 'connected') rows.push({ color: '#64748b', name: n.name, detail: [n.gpu, n.address].filter(Boolean).join(' · '), state: t(`setup.distributed.node.${n.state === 'failed' ? 'found' : n.state}`) });
+                return rows;
+            },
+            // the running job cancelled: at once while it renders, between the steps while its scene loads (renderMaster's
+            // job only exists from the render on)
+            cancel: () => { if (managerRun) managerRun.cancelled = true; cancelRendering(); },
+            runJob: async (meta, files, onPhase) => {
+                const run = managerRun = { cancelled: false };
+                const check = () => { if (run.cancelled) throw new DOMException('Render cancelled', 'AbortError'); };
+                onPhase('loading', 0);
+                releaseExportScale();   // (the job before held its size – the view at the screen's size again)
+                filePool = [];
+                // an HDRI of the same name as an earlier job's: this job's file (the name alone would keep the old one)
+                const hdri = meta.state?.environment?.hdri;
+                if (hdri && files.some(f => baseName(f.path) === hdri.toLowerCase())) delete environment.hdriUrls[hdri];
+                await openSceneFile(meta.state, files, { reload: true });
+                check();
+                await settleMaterials();
+                controls.update();
+                applyCameraRoll();
+                syncViewDependents();
+                await nextFrame(); await nextFrame();   // the view at the job's size (the page placed the element)
+                check();
+                // the picture's pixels: this view's canvas × scale (the viewer's view in CSS pixels – the same framing)
+                const scale = meta.width / Math.max(1, canvasEl.width);
+                // no node there: this computer renders (the setting "render along" only counts with nodes)
+                renderMaster.renderLocal = distSettings.renderLocal || !renderMaster.list().some(c => c.online);
+                const poll = setInterval(() => {
+                    if (run.cancelled && (distRender || renderJob)) cancelRendering();   // (cancelled before the render began)
+                    const j = renderMaster.job;
+                    if (j?.total) onPhase('rendering', j.done / j.total);
+                }, 300);
+                onPhase('rendering', 0);
+                try {
+                    const samples = meta.samples || pathTracing.maxSamples;
+                    if (meta.format === 'exr' || meta.format === 'psd' || (meta.format === 'png' && meta.transparent && pathTracing.lightPassesSupported)) {
+                        return await renderLightPasses(scale, samples, true, meta.format);
+                    }
+                    const out = await renderDistributedImage(scale, samples, meta.format === 'png' && !!meta.transparent);
+                    onPhase('saving', 1);
+                    if (out instanceof Blob) return out;
+                    return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
+                        meta.format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
+                } finally {
+                    clearInterval(poll);
+                    renderMaster.renderLocal = distSettings.renderLocal;
+                    if (managerRun === run) managerRun = null;
+                }
+            },
+        });
+    }
     function initRenderClient(param) {
         const id = dist.newId();
         const name = param || t('distributed.client.defaultName', { id });

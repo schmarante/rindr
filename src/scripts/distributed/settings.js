@@ -151,7 +151,8 @@ function localPair(addPeer) {
  *   pair: pairing made elsewhere (the engine of a remote 3D window holds the connection); otherwise here, its channel
  *   to addPeer; openClient: none – no button (a render client tab reaches a master in this browser only); remote: the
  *   master is the engine of a remote 3D window – its own buckets are the render computer's, not this computer's;
- *   farm: render nodes in the network (farm.js createFarm) – listed with their state, paired automatically or by a click
+ *   farm: render nodes in the network (farm.js createFarm) – listed with their state, paired automatically or by a click;
+ *   settings.manager: the render manager's address (not on a remote UI)
  * @returns {{ refresh: () => void }}
  */
 export function buildDistributedSection(section, api) {
@@ -174,6 +175,15 @@ export function buildDistributedSection(section, api) {
         section.heading(t('setup.distributed.found'));
         section.toggle(t('setup.distributed.foundAuto'), () => api.farm.auto, v => { api.farm.auto = v; refresh(); });
         section.append(farmList);
+    }
+    // the render manager (docs/distributed.md "Render-Manager"): its address – the render window sends its jobs there
+    if (!api.remote) {
+        section.heading(t('setup.distributed.manager'));
+        const address = el('input', TEXT);
+        Object.assign(address, { type: 'text', autocomplete: 'off', spellcheck: false, placeholder: t('setup.distributed.managerPlaceholder'), value: settings.manager || '' });
+        address.addEventListener('change', () => { settings.manager = address.value.trim(); api.save(); });
+        section.append(address);
+        section.hint(t('setup.distributed.managerHint'));
     }
     section.heading(t('setup.distributed.job'));
     section.toggle(t(api.remote ? 'setup.distributed.renderLocalRemote' : 'setup.distributed.renderLocal'), () => settings.renderLocal, v => { settings.renderLocal = v; master.setRenderLocal(v); api.save(); refresh(); });

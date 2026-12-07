@@ -20,7 +20,7 @@ if not exist "%WEBVIEW2_SDK%\include\WebView2.h" (echo WebView2 SDK missing: web
 rem the program icon (rindr.ico) as a resource
 rc /nologo /fo rindr.res rindr.rc
 if errorlevel 1 exit /b 1
-cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /I"%WEBVIEW2_SDK%\include" rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp native\webview.cpp native\farm.cpp native\tray.cpp ^
+cl /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /I"%WEBVIEW2_SDK%\include" rindr-render.cpp native\ws.cpp native\kernel.cpp native\gpu.cpp native\service.cpp native\webview.cpp native\farm.cpp native\tray.cpp native\theme.cpp native\manager.cpp ^
   /Fe:RINDR-Render.exe user32.lib dxgi.lib d3d12.lib shell32.lib ws2_32.lib bcrypt.lib crypt32.lib ole32.lib advapi32.lib "%WEBVIEW2_SDK%\x64\WebView2LoaderStatic.lib" rindr.res /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup
 if errorlevel 1 exit /b 1
 del /q *.obj rindr.res 2>nul

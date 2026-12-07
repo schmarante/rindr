@@ -20,23 +20,34 @@ const ICON_CLOSE = icon('close', 'size-3.5');
  * @param {{ exportImage(transparent: boolean, onProgress: (text: string, p: number) => void, isOpen: () => boolean): Promise<HTMLCanvasElement|Blob>,
  *           getName(): string, getSize(): { width: number, height: number }, maxSize(): number, samples(): number,
  *           distributed?: { ready(): { clients: number, local: boolean }, render(scale, samples, transparent): Promise<HTMLCanvasElement|Blob>,
- *           manage(): void } }} ctx
+ *           manage(): void },
+ *           manager?: { address(): string, render(settings, onStatus, signal): Promise<Blob> } }} ctx
+ *   manager: the render manager (docs/distributed.md "Render-Manager") – its address (empty: none set), a job sent there
+ *   ({ scale, samples, format, transparent }), the picture back
  *   exportImage(transparent, onProgress, isOpen, scale, samples)
  */
 export const SAMPLE_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048];
 
 export function createImageExport(ctx) {
-    const state = { format: 'png', transparent: true, scale: 1, samples: 0, distributed: false, busy: false };
-    const layered = () => !!ctx.renderPasses && (state.format === 'exr' || state.format === 'psd');
+    const state = { format: 'png', transparent: true, scale: 1, samples: 0, distributed: false, onManager: true, busy: false };
+    let managerJob = null;   // { abort: AbortController } while a job is with the manager
+    // on the render manager (address set, chosen): it renders every format there
+    const managerOn = () => !!ctx.manager?.address() && state.onManager;
+    const layered = () => (!!ctx.renderPasses || managerOn()) && (state.format === 'exr' || state.format === 'psd');
     const SCALES = [1, 2, 3, 4];
     const root = document.createElement('div');
     root.className = 'pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-4 text-xs text-white/90';
     root.hidden = true;
     (ctx.layer ?? layerFor()).append(root);   // the player's layer (ctx.layer – several players on a page)
 
-    const close = () => { root.hidden = true; state.busy = false; };
+    const close = () => {
+        managerJob?.abort.abort();   // (a job with the manager is cancelled there too)
+        managerJob = null;
+        root.hidden = true;
+        state.busy = false;
+    };
     document.addEventListener('pointerdown', e => {
-        if (root.hidden || dialogOpen(root)) return;
+        if (root.hidden || dialogOpen(root) || managerJob) return;   // (a job with the manager: only Cancel/Esc end it)
         if (!root.firstElementChild?.contains(eventTarget(e))) close();
     }, true);
     window.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden && !dialogOpen(root)) { e.stopPropagation(); close(); } }, true);
@@ -63,7 +74,8 @@ export function createImageExport(ctx) {
         // format
         const formats = document.createElement('div');
         formats.className = 'flex gap-1';
-        for (const f of ctx.renderPasses ? ['png', 'jpg', 'exr', 'psd'] : ['png', 'jpg']) {
+        if (!ctx.renderPasses && !managerOn() && (state.format === 'exr' || state.format === 'psd')) state.format = 'png';
+        for (const f of ctx.renderPasses || managerOn() ? ['png', 'jpg', 'exr', 'psd'] : ['png', 'jpg']) {
             const b = document.createElement('button');
             b.className = `${BTN} ${state.format === f ? 'bg-sky-500/40 text-white' : 'bg-white/10 text-white/80 hover:bg-white/20'}`;
             b.textContent = f.toUpperCase();
@@ -93,7 +105,7 @@ export function createImageExport(ctx) {
             text.append(t('imageExport.transparent'));
             const hint = document.createElement('div');
             hint.className = 'text-white/40';
-            hint.textContent = t(ctx.renderPasses ? 'imageExport.transparentHintPasses' : 'imageExport.transparentHint');
+            hint.textContent = t(ctx.renderPasses || managerOn() ? 'imageExport.transparentHintPasses' : 'imageExport.transparentHint');
             text.append(hint);
             label.append(box, text);
             body.append(label);
@@ -131,8 +143,29 @@ export function createImageExport(ctx) {
         samples.disabled = state.busy;
         samples.onchange = () => { state.samples = Number(samples.value); };
         body.append(row(t('imageExport.samples'), samples));
+        // the render manager: the job goes there (its nodes render it), the picture comes back
+        const managerAddress = ctx.manager?.address() || '';
+        const onManager = managerOn();
+        if (managerAddress) {
+            const label = document.createElement('label');
+            label.className = 'flex cursor-pointer items-start gap-2';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.className = 'mt-0.5 accent-sky-400';
+            box.checked = state.onManager;
+            box.disabled = state.busy;
+            box.onchange = () => { state.onManager = box.checked; render(); };
+            const text = document.createElement('span');
+            text.append(t('imageExport.manager'));
+            const hint = document.createElement('div');
+            hint.className = 'text-white/40';
+            hint.textContent = t('imageExport.managerHint', { address: managerAddress });
+            text.append(hint);
+            label.append(box, text);
+            body.append(label);
+        }
         // distributed rendering: on the render clients (and this computer, if it renders along)
-        if (ctx.distributed) {
+        if (ctx.distributed && !onManager) {
             const label = document.createElement('label');
             label.className = `flex items-start gap-2 ${dist.clients ? 'cursor-pointer' : 'opacity-50'}`;
             const box = document.createElement('input');
@@ -169,7 +202,7 @@ export function createImageExport(ctx) {
         const cancel = document.createElement('button');
         cancel.className = `${BTN} bg-white/10 text-white/80 hover:bg-white/20`;
         cancel.textContent = t('dialog.cancel');
-        cancel.onclick = close;
+        cancel.onclick = close;   // (a job with the manager: cancelled there)
         const go = document.createElement('button');
         go.className = `${BTN} bg-sky-500/80 text-white hover:bg-sky-500 disabled:opacity-50`;
         go.textContent = t('imageExport.export');
@@ -195,6 +228,7 @@ export function createImageExport(ctx) {
     async function run() {
         const { format, scale, samples } = state;
         const transparent = format === 'png' && state.transparent;
+        if (ctx.manager?.address() && state.onManager) return runOnManager();
         // transparent PNG: one render with the passes it needs (else two renders in front of black and grey)
         if (layered() || (transparent && ctx.renderPasses)) return runPasses();
         if (state.distributed) return runDistributed();
@@ -210,6 +244,40 @@ export function createImageExport(ctx) {
         // transparent: already a finished PNG (premultiplied, see composeMatte), otherwise a canvas
         const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
         await saveBlob(blob, `${ctx.getName() || 'rindr'}.${format}`);
+    }
+
+    // on the render manager: the window stays with the job's progress (Cancel cancels it there), the file at the end
+    async function runOnManager() {
+        const { format, scale } = state;
+        const job = managerJob = { abort: new AbortController() };
+        state.busy = true;
+        render(t('imageExport.managerConnecting'));
+        const show = s => {
+            if (managerJob !== job) return;
+            const pct = p => `${Math.round(Math.max(0, Math.min(1, p)) * 100)} %`;
+            const text = s.state === 'sending' ? t('imageExport.managerSending', { percent: pct(s.total ? s.sent / s.total : 1) })
+                : s.state === 'queued' ? t('imageExport.managerQueued', { n: (s.position ?? 0) + 1 })
+                : s.state === 'downloading' ? t('imageExport.managerDownloading', { percent: pct(s.total ? s.received / s.total : 1) })
+                : s.state === 'rendering' ? t('imageExport.managerRendering', { percent: pct(s.progress || 0) })
+                : t(`imageExport.managerState.${s.state}`);
+            render(text);
+        };
+        try {
+            const blob = await ctx.manager.render({ scale, samples: state.samples || ctx.samples(), format, transparent: format === 'png' && state.transparent }, show, job.abort.signal);
+            if (managerJob !== job) return;
+            managerJob = null;
+            close();
+            await saveBlob(blob, `${ctx.getName() || 'rindr'}.${format}`);
+        } catch (err) {
+            // cancelled here (Cancel, Esc – the window closed already) or another job started meanwhile
+            if (managerJob !== job || job.abort.signal.aborted) return;
+            managerJob = null;
+            state.busy = false;
+            // cancelled at the manager (its panel): said so, the window ready for another try
+            if (err?.name === 'AbortError') { render(t('imageExport.managerCancelled')); return; }
+            const known = ['unreachable', 'unavailable', 'lost'].includes(err?.message);
+            render(known ? t(`imageExport.managerError.${err.message}`, { address: ctx.manager.address() }) : t('imageExport.managerFailed', { message: err?.message || err }));
+        }
     }
 
     // distributed: the window gets out of the way (buckets, status and ✕ bottom left), the file comes at the end

@@ -4,7 +4,9 @@
 // notification per message over the WebView's message channel (src/scripts/native/accelerator.js "webview").
 #pragma once
 #include <functional>
+#include <memory>
 #include <string>
+#include "service.h"
 
 namespace webview {
 
@@ -18,6 +20,9 @@ struct Options {
     bool devTools = false;           // F12 (development)
     // other messages of a page (JSON – not the accelerator's channel): from which window (an id for post)
     std::function<void(int window, const std::string& json)> onMessage;
+    // a page asked for a channel of its own besides the accelerator's ({op: 'connect', name}): the program's end of it
+    // (bytes both ways like the accelerator's; serve it on a thread of its own – receive blocks)
+    std::function<void(int window, const std::string& name, std::shared_ptr<service::Link> link)> onChannel;
 };
 
 // runs the windows on this thread (message loop) – returns when the last one was closed

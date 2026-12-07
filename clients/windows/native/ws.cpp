@@ -31,7 +31,7 @@ static std::string acceptKey(const std::string& key) {
     return out;
 }
 
-bool Server::listen(uint16_t port) {
+bool Server::listen(uint16_t port, bool network) {
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -41,7 +41,8 @@ bool Server::listen(uint16_t port) {
     sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);   // this computer only
+    if (network) a.sin_addr.s_addr = htonl(INADDR_ANY);   // the local network too (the render manager)
+    else inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);   // this computer only
     if (bind(s, (sockaddr*)&a, sizeof a) != 0 || ::listen(s, 4) != 0) {
         closesocket(s);
         return false;
@@ -58,6 +59,7 @@ bool Server::originAllowed(const std::string& origin) const {
     if (alsoAllowed && alsoAllowed(origin)) return true;
     std::string o = lower(origin);
     for (auto& allowed : allowedOrigins) {
+        if (allowed == "*") return true;
         std::string a = lower(allowed);
         if (a.size() > 2 && a.compare(a.size() - 2, 2, ":*") == 0) {
             std::string base = a.substr(0, a.size() - 2);
@@ -74,6 +76,10 @@ Connection* Server::accept() {
         if (c == INVALID_SOCKET) return nullptr;
         BOOL nodelay = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay);
+        // (a peer that connects and sends nothing must not hold up everyone after it – the render manager listens to the
+        // whole network)
+        DWORD timeout = 5000;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
         // the handshake: HTTP headers up to the empty line
         std::string req;
         char buf[1024];
@@ -105,18 +111,24 @@ Connection* Server::accept() {
         }
         std::string reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acceptKey(key) + "\r\n\r\n";
         send(c, reply.data(), (int)reply.size(), 0);
+        timeout = 0;   // the connection itself waits as long as it takes
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
         auto* conn = new Connection((uintptr_t)c);
         conn->origin = origin;
         return conn;
     }
 }
 
-Connection::~Connection() { close(); }
-
-void Connection::close() {
-    if (closed) return;
-    closed = true;
+Connection::~Connection() {
+    close();
     closesocket((SOCKET)s);
+}
+
+// ends the connection for every thread using it (a blocked send/receive returns) – the handle itself is released only
+// with the object: closed here, Windows could give the number to the next connection while another thread still uses it
+void Connection::close() {
+    if (closed.exchange(true)) return;
+    shutdown((SOCKET)s, SD_BOTH);
 }
 
 bool Connection::readExact(void* buf, size_t size) {
@@ -142,6 +154,9 @@ bool Connection::receive(Message& out) {
         uint64_t len = h[1] & 0x7f;
         if (len == 126) { uint8_t e[2]; if (!readExact(e, 2)) return false; len = ((uint64_t)e[0] << 8) | e[1]; }
         else if (len == 127) { uint8_t e[8]; if (!readExact(e, 8)) return false; len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | e[i]; }
+        // (a message larger than allowed: the connection ends – no allocation of what a peer claims; no sum that could
+        // wrap around, no length with the top bit – RFC 6455)
+        if ((len >> 63) || len > maxMessage - std::min<uint64_t>(out.data.size(), maxMessage)) { fprintf(stderr, "message of %llu bytes larger than allowed\n", (unsigned long long)(out.data.size() + len)); close(); return false; }
         uint8_t mask[4] = {};
         if (masked && !readExact(mask, 4)) return false;
         std::vector<uint8_t> payload((size_t)len);
@@ -157,6 +172,7 @@ bool Connection::receive(Message& out) {
 }
 
 bool Connection::sendFrame(uint8_t opcode, const void* data, size_t size) {
+    std::lock_guard<std::mutex> l(sendLock);   // (a pong from the reading thread, messages from another)
     if (closed) return false;
     uint8_t h[10];
     size_t hl = 2;
