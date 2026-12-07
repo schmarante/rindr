@@ -229,6 +229,12 @@ export const SPLATS = {
     reveal: { mode: 'sphere', band: 0.25, glow: 0.5, startSize: 1.5, minStartSize: 0.0, glowColor: '#ffffff' },
 };
 
+// picture export (image-export.js, the remote UI's export): JPEG quality for canvas.toBlob – 1 = highest; only there
+// Chromium also keeps the full colour resolution (4:4:4 – below 1 it halves it, colour edges smear)
+export const IMAGE_EXPORT = {
+    jpegQuality: 1,
+};
+
 // "About" in the settings menu (version comes from package.json)
 export const ABOUT = {
     author: 'Marco Schrenk',                          // author name

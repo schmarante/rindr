@@ -103,7 +103,7 @@ first call; methods that look at parts wait until the model is loaded.
 | `getViews()` / `setView(name \| { position, target, fov })` | saved views / set the camera |
 | `setMode(mode)` / `getMode()` | view mode |
 | `setBackground(background)` | as the attribute, or `{ type: 'radial' \| 'linear' \| 'solid', colors }` |
-| `render({ width, scale, transparent, samples, hq, type, quality })` | an image as Blob: path traced (default) or the raster view (`hq: false`); `type` `image/png` (default) or `image/jpeg` |
+| `render({ width, scale, transparent, samples, hq, type, quality })` | an image as Blob: path traced (default) or the raster view (`hq: false`); `type` `image/png` (default) or `image/jpeg`, `quality` 0–1 for JPEG (default 1, the highest) |
 | `getScene()` | the scene as data (the same JSON as "Save scene") |
 | `getPackage()` | the scene with its model files (and HDRI) as a zip |
 | `save()` | what the save button does (fires `rindr-save`) |

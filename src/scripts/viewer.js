@@ -10,7 +10,7 @@ import { TESS_PRESETS, normalizeQuality, ImportLimitError } from './step-shared.
 import { UvMapper } from './uv-mapping.js';
 import { Displacer } from './displacement.js';
 import { duplicateNode, removeDuplicate, linkedMembers, familyOf, isLinked, makeUnique } from './duplicate.js';
-import { IMPORT, KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON } from './config.js';
+import { IMPORT, KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON, IMAGE_EXPORT } from './config.js';
 import { MissingFilesError, MESH_EXTENSIONS } from './mesh-formats.js';
 import { MaterialManager, FADE_MASK } from './material-manager.js';
 import { BasicView } from './basic-view.js';
@@ -7295,7 +7295,7 @@ export async function createPlayer(options = {}) {
             exportInfo: () => ({ maxSize: maxExportSize(), samples: pathTracing.maxSamples, width: canvasEl.width, height: canvasEl.height, name: exportName(), hasModel: !!rootGroup }),
             exportImage: async (transparent, scale, samples, type) => {
                 const canvas = await exportImage(transparent, null, null, scale, samples);
-                const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
+                const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
                 return new Uint8Array(await blob.arrayBuffer());
             },
             // the export dialog of the UI: rendered distributed or as light passes (EXR/PSD, transparent PNG) here, the file
@@ -7303,7 +7303,7 @@ export async function createPlayer(options = {}) {
             // computer in the network – the connection is this page's)
             dist: (() => {
                 const bytes = async (out, type) => {
-                    const blob = out instanceof Blob ? out : await new Promise(resolve => out.toBlob(resolve, type, 0.92));
+                    const blob = out instanceof Blob ? out : await new Promise(resolve => out.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
                     return new Uint8Array(await blob.arrayBuffer());
                 };
                 const offers = new Map();

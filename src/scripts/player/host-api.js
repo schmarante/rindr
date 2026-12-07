@@ -5,6 +5,7 @@
 import { partPaths, pathMatcher, splitSurface } from './part-paths.js';
 import { normalizeBackdrop } from '../scene-state.js';
 import { splitBackground } from './backdrop-css.js';
+import { IMAGE_EXPORT } from '../config.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
@@ -275,7 +276,7 @@ export function createHostApi(ctx) {
          * an image of the view as a Blob: path traced (hq, default) or the raster view as it is (hq: false);
          * width (pixels) or scale (× the view's pixels), transparent background, samples, type/quality (canvas.toBlob)
          */
-        render({ width = null, scale = null, transparent = false, samples = 0, hq = true, type = 'image/png', quality } = {}) {
+        render({ width = null, scale = null, transparent = false, samples = 0, hq = true, type = 'image/png', quality = IMAGE_EXPORT.jpegQuality } = {}) {
             const run = async () => {
                 await ctx.idle();
                 ctx.touch();

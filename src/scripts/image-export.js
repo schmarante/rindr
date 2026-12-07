@@ -11,6 +11,7 @@ import { eventTarget, layerFor } from './shadow-dom.js';
 import { t } from './i18n.js';
 import { dialogOpen } from './dialog.js';
 import { icon } from './icons.js';
+import { IMAGE_EXPORT } from './config.js';
 
 const BTN = 'rounded px-3 py-1 outline-none transition-colors';
 const ICON_CLOSE = icon('close', 'size-3.5');
@@ -207,7 +208,7 @@ export function createImageExport(ctx) {
         }
         const type = format === 'png' ? 'image/png' : 'image/jpeg';
         // transparent: already a finished PNG (premultiplied, see composeMatte), otherwise a canvas
-        const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
+        const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
         await saveBlob(blob, `${ctx.getName() || 'rindr'}.${format}`);
     }
 
@@ -224,7 +225,7 @@ export function createImageExport(ctx) {
             return;
         }
         const type = format === 'png' ? 'image/png' : 'image/jpeg';
-        const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
+        const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
         await saveBlob(blob, `${ctx.getName() || 'rindr'}.${format}`);
     }
 
