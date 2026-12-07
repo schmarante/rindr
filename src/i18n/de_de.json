@@ -2996,6 +2996,8 @@
             "cancel": "Abbrechen",
             "none": "Noch keine Clients – „Rechner koppeln …“ oder „Client-Tab öffnen“.",
             "thisComputer": "Dieser Rechner",
+            "renderComputer": "Render-Rechner",
+            "renderLocalRemote": "Der Render-Rechner rendert mit",
             "buckets": {
                 "one": "{count} Bucket",
                 "other": "{count} Buckets"

@@ -2996,6 +2996,8 @@
             "cancel": "Cancel",
             "none": "No clients yet – “Pair computer …” or “Open client tab”.",
             "thisComputer": "This computer",
+            "renderComputer": "Render computer",
+            "renderLocalRemote": "The render computer renders along",
             "buckets": {
                 "one": "{count} bucket",
                 "other": "{count} buckets"

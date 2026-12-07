@@ -112,7 +112,8 @@ function localPair(addPeer) {
  *   openClient?: () => void, addPeer: (channel: RTCDataChannel) => void,
  *   pair?: { create(): Promise<{ code, accept(answer): Promise<void>, close() }> } }} api
  *   pair: pairing made elsewhere (the engine of a remote 3D window holds the connection); otherwise here, its channel
- *   to addPeer; openClient: none – no button (a render client tab reaches a master in this browser only)
+ *   to addPeer; openClient: none – no button (a render client tab reaches a master in this browser only); remote: the
+ *   master is the engine of a remote 3D window – its own buckets are the render computer's, not this computer's
  * @returns {{ refresh: () => void }}
  */
 export function buildDistributedSection(section, api) {
@@ -129,7 +130,7 @@ export function buildDistributedSection(section, api) {
     }
     if (api.openClient) section.button(t('setup.distributed.openClient'), api.openClient);
     section.heading(t('setup.distributed.job'));
-    section.toggle(t('setup.distributed.renderLocal'), () => settings.renderLocal, v => { settings.renderLocal = v; master.setRenderLocal(v); api.save(); refresh(); });
+    section.toggle(t(api.remote ? 'setup.distributed.renderLocalRemote' : 'setup.distributed.renderLocal'), () => settings.renderLocal, v => { settings.renderLocal = v; master.setRenderLocal(v); api.save(); refresh(); });
     section.select(t('setup.distributed.bucketSize'), BUCKET_OPTIONS.map(n => ({ label: `${n} × ${n} px`, value: String(n) })),
         () => String(settings.bucket), v => { settings.bucket = Number(v); api.save(); });
     section.hint(t('setup.distributed.startHint'));
@@ -152,7 +153,7 @@ export function buildDistributedSection(section, api) {
         if (settings.renderLocal) {
             const busy = job && !job.finished && [...job.pending.values()].some(p => p.client === LOCAL_ID);
             const done = job?.perClient.get(LOCAL_ID) || 0;
-            rows.push(row(CLIENT_COLORS[0], t('setup.distributed.thisComputer'), t('setup.distributed.buckets', { count: done }),
+            rows.push(row(CLIENT_COLORS[0], t(api.remote ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer'), t('setup.distributed.buckets', { count: done }),
                 busy ? t('setup.distributed.state.rendering') : t('setup.distributed.state.ready')));
         }
         for (const c of master.list()) {

@@ -560,6 +560,7 @@ async function remoteClients(link) {
         build: s => {
             section = buildDistributedSection(s, {
                 master, settings,
+                remote: true,   // the master is the render computer (its own buckets: "Render computer", not "This computer")
                 save: () => call('dist.setBucket', settings.bucket),
                 cancel: () => call('dist.cancel'),
                 // no render client tab: next to an engine page in the same browser a tab got no GPU work done (its

@@ -8051,7 +8051,8 @@ export async function createPlayer(options = {}) {
         renderMaster = new dist.RenderMaster(distHub, {
             captureScene: async () => ({ state: captureState(sceneStateContext), files: sceneFiles() }),
             local: {
-                name: t('setup.distributed.thisComputer'),
+                // (as the engine of a remote 3D window: the render computer, seen from the interface)
+                name: t(ENGINE_PAGE ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer'),
                 renderRegion: async (region, samples, options) => {
                     await ensurePathTracer();
                     setMatte(options.matte ?? null);   // set for the whole pass already (renderDistributedImage)
@@ -8068,7 +8069,7 @@ export async function createPlayer(options = {}) {
                 controls.enabled = true;
                 distJob?.resolve({ data: distDisplay.data, width: distDisplay.width, height: distDisplay.height });
                 distJob = null;
-                const names = [...stats.perClient].map(([id, n]) => `${id === dist.LOCAL_ID ? t('setup.distributed.thisComputer') : renderMaster.clients.get(id)?.name || id}: ${n}`);
+                const names = [...stats.perClient].map(([id, n]) => `${id === dist.LOCAL_ID ? t(ENGINE_PAGE ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer') : renderMaster.clients.get(id)?.name || id}: ${n}`);
                 distLastResult = renderMaster.job?.localOnly ? t('setup.distributed.doneLocal', { time: (stats.ms / 1000).toFixed(1), buckets: stats.buckets })
                     : t('setup.distributed.done', { time: (stats.ms / 1000).toFixed(1), buckets: stats.buckets, who: names.join(' · ') });
                 distChanged();
