@@ -41,6 +41,7 @@ import { LensEffects } from './lens-effects.js';
 import { t, getLocale, getLanguage, setLanguage } from './i18n.js';
 import { imageStage, passRank } from './render-progress.js';
 import { createHqStatus } from './ui/hq-status.js';
+import { createBucketLabels } from './ui/bucket-labels.js';
 import { createStatusLine } from './ui/status-line.js';
 import { createStatus } from './engine/status.js';
 import { createDropArea } from './ui/drop.js';
@@ -241,6 +242,7 @@ export async function createPlayer(options = {}) {
     // same messages (docs/render-split.md). More of it further down, where those panels are made.
     // the bar's tools by name (toUi.tool) – filled where each tool is made
     const toolSetters = {};
+    let bucketLabels = null;   // (made with the first distributed render)
     const toUi = {
         /** the status line changed (part: 'message' | 'progress' | 'dark') */
         status: (state, part) => statusLine.render(state, part),
@@ -290,6 +292,9 @@ export async function createPlayer(options = {}) {
         tool: (name, ...args) => toolSetters[name]?.(...args),
         confirm: o => dialogs.confirmDialog(o),
         choice: o => dialogs.choiceDialog(o),
+        /** the buckets of a distributed render being worked on (frame, name, progress over the view – ui/bucket-labels.js):
+         *  { width, height, pending: [{ x, y, w, h, color, name, progress }] } or null */
+        buckets: state => (bucketLabels ??= createBucketLabels(dom.getElementById('viewport'))).draw(state),
         /** the HQ / render status (ui/hq-status.js): path tracing, distributed rendering, values outdated, distributed over */
         hq: {
             pathTracing: data => hqStatus.showPathTracing(data),
@@ -7672,7 +7677,7 @@ export async function createPlayer(options = {}) {
         // distributed rendering: a render client draws nothing (its page is the status) – except while a model loads (the
         // import streams through the render loop); the master shows the assembled image with the labelled buckets
         if ((clientPage && !loading) || distDisplay?.active) {
-            if (distDisplay?.active) { distDisplay.draw(); distDisplay.label(distPending()); updateDistStatus(); }
+            if (distDisplay?.active) { distDisplay.draw(); toUi.buckets(distBuckets()); updateDistStatus(); }
             if (!preloaderGone) { preloaderGone = true; hidePreloader(); }
             return;
         }
@@ -8040,7 +8045,7 @@ export async function createPlayer(options = {}) {
             initRenderClient(param);
             return;
         }
-        distDisplay = new dist.BucketDisplay(renderer, dom.getElementById('viewport'));
+        distDisplay = new dist.BucketDisplay(renderer);
         distHub = dist.hubTransport();
         if ('BroadcastChannel' in window) distHub.add(dist.localTransport());
         renderMaster = new dist.RenderMaster(distHub, {
@@ -8145,6 +8150,11 @@ export async function createPlayer(options = {}) {
     }
     // buckets in progress for the labels
     const distPending = () => (renderMaster?.job && !renderMaster.job.finished ? [...renderMaster.job.pending.values()] : []);
+    // the buckets being rendered as plain data for the interface (ui/bucket-labels.js – here or on a remote UI)
+    const distBuckets = () => ({
+        width: distDisplay.width, height: distDisplay.height,
+        pending: distPending().map(({ bucket: { x, y, w, h }, color, name, progress }) => ({ x, y, w, h, color, name, progress: Math.round((progress || 0) * 100) / 100 })),
+    });
     let distChangeQueued = false;
     function distChanged() {
         if (distChangeQueued) return;
@@ -8463,6 +8473,7 @@ export async function createPlayer(options = {}) {
     }
     function endDistributedView() {
         distDisplay?.end();
+        toUi.buckets(null);
         controls.enabled = true;
         loadRender.force = true;
         toUi.hq.endDistributed();   // the path tracing status takes the panel back

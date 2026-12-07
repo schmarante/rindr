@@ -56,7 +56,7 @@ export async function startEngineHost(api) {
     // state the engine reports every frame (the HQ status): to the UI only when it changed – a new phase at once, progress
     // within one at most every THROTTLED ms (the last state always follows). Every frame flooded the channel: ~3000
     // messages a second without a frame limit, the files from the UI hardly got through the other way
-    const THROTTLED = { 'hq.pathTracing': 100 };
+    const THROTTLED = { 'hq.pathTracing': 100, buckets: 100 };
     const forgetSent = [];   // a new UI gets the state even if it did not change
     const throttled = path => {
         const every = THROTTLED[path.join('.')];
@@ -75,7 +75,7 @@ export async function startEngineHost(api) {
             if (json === last) return;
             last = json;
             pending = args;
-            const phase = args[0]?.status?.phase ?? null;
+            const phase = args[0]?.status?.phase ?? (args[0] === null ? 'none' : 'some');   // (buckets: a job's end at once)
             if (phase !== lastPhase || performance.now() - sentAt >= every) { lastPhase = phase; flush(); } else if (!timer) timer = setTimeout(flush, every - (performance.now() - sentAt));
         };
     };

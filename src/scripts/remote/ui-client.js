@@ -8,6 +8,7 @@ import { broadcastTransport, createLink } from './link.js';
 import { createVideoReceiver, MAX_VIDEO_PIXELS } from './video.js';
 import { createStatusLine } from '../ui/status-line.js';
 import { createHqStatus } from '../ui/hq-status.js';
+import { createBucketLabels } from '../ui/bucket-labels.js';
 import { SceneGraphView } from '../ui/scene-graph-view.js';
 import { installKeys } from '../ui/keys.js';
 import { createDropArea } from '../ui/drop.js';
@@ -178,6 +179,7 @@ export async function createRemoteUi(options) {
     });
     link.on('thumbs', m => mirror?.thumbsMessage(m));
     // what the engine reports (viewer.js toUi) – the parts this page has
+    let bucketLabels = null;
     const toUi = {
         panel: item => { selected = item; panelCtx?.clear(); showPanel(() => properties?.show(item)); },
         selectionMaterials: (ids, { select = true } = {}) => (select ? materialPanel?.setSelection(ids) : materialPanel?.refresh(ids)),
@@ -193,6 +195,8 @@ export async function createRemoteUi(options) {
             invalidate: () => hqStatus.invalidate(),
             endDistributed: () => hqStatus.endDistributed(),
         },
+        // the buckets being rendered over the engine's picture: drawn here (the engine sends only the data)
+        buckets: state => (bucketLabels ??= createBucketLabels(dom.getElementById('viewport'))).draw(state),
         tree: () => sceneView.render(),
         mode: (mode, modeOptions) => viewModeBar.set(mode, modeOptions),
         tool: (name, ...args) => tools[name]?.(...args),
