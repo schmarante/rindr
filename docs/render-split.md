@@ -434,7 +434,13 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Bild: nach jeder Runde (Frame) `endRound`, höchstens 2 Runden unterwegs; das Zwischenbild kommt als Float16 in die
   Ausgabetextur zurück (alle 250 ms, seltener wenn es lange dauert – höchstens ~20 % der Zeit), nach dem letzten Sample
   exakt samt allem, was dort neuer ist (danach Entrauscher wie gewohnt). Solange Runden/Rückholen laufen, zeigt `render()`
-  nur das Bild (`pt.pause`). Buckets (`renderRegion`, nicht mit Licht-Passes): Ergebnis direkt aus der Exe. Verlust der
+  nur das Bild (`pt.pause`) – nicht beim Drehen (dort rechnet der Browser selbst; Warten zeigte einen Takt lang sein noch leeres
+  Bewegungsbild: schwarzes Aufblitzen). Nach einem Neustart deckt die Raster-Ansicht das Bild ab, bis das erste Bild der Exe
+  zurück ist (`accelCover`; das erste Zurückholen sofort nach der ersten Runde – `soon`); ein Zwischenbild, das erst nach Beginn
+  des Drehens oder nach einem weiteren Neustart ankommt, wird verworfen (`wanted`). Vorher ~150 ms Schwarz nach jedem
+  Neustart (die Überblendung zählt die Samples schon beim Abschicken). Prüfweg: `tests/render-split/flash-watch.cjs`
+  (das Fenster der Exe mit `--debug-port`: Helligkeit jedes gezeichneten Bilds samt Zustand – nur Takte mit Zeichnen zählen,
+  sonst liefert das Auslesen der WebGPU-Leinwand Schwarz). Buckets (`renderRegion`, nicht mit Licht-Passes): Ergebnis direkt aus der Exe. Verlust der
   Verbindung oder ein Fehler dort → `lostListeners` → Neustart des Bildes im Browser.
 - Verworfen: Weiterleiten des ganzen Bildes per Video/Tiles statt WebGPU-Ebene (dann wäre die Bildkette doppelt);
   „Kernel, die exe-Daten lesen, laufen dort“ ohne Eingrenzung auf den Sample-Schritt – erfasste die Bildkette

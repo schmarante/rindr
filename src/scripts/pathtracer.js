@@ -1192,10 +1192,14 @@ export class PathTracingView {
         // HQ accelerator (native/accelerator.js): its round still running or the picture coming back – the picture shown,
         // nothing traced (the denoiser waits too: it needs the program's last picture)
         const accel = this._accelerator();
-        if (accel?.busy) {
+        // the samples of this picture went to the accelerator, its first picture not back yet: the browser's output is still
+        // empty – the raster view covers it (else black for a moment after every restart)
+        const accelCover = !!accel && this._accelRestart === this._restarts && this._accelPulled !== this._restarts && !this._motion;
+        // (not while orbiting: the browser traces those frames itself – waiting showed its empty picture for a frame)
+        if (accel?.busy && !this._motion) {
             pt.pause = true;
             try { pt.renderSample(); } finally { pt.pause = false; }
-            if (pt.fadeState < 1 || (this._holdShown && this._holdCover)) rasterize();
+            if (pt.fadeState < 1 || (this._holdShown && this._holdCover) || accelCover) rasterize();
             return true;
         }
         this._prepareDenoiser();
@@ -1215,7 +1219,8 @@ export class PathTracingView {
         // denoiser: that slowed it down)
         if (accel?._deferred && this.getStatus().phase === 'done') accel.prefetch();
         if (this._compiling && !injected) { rasterize(); return true; }
-        if (pt.fadeState < 1 || (this._holdShown && this._holdCover)) rasterize();
+        const accelCovers = !!accel && this._accelRestart === this._restarts && this._accelPulled !== this._restarts && !this._motion;
+        if (pt.fadeState < 1 || (this._holdShown && this._holdCover) || accelCovers) rasterize();
 
         // update the sample count for the display occasionally (it is a GPU readback)
         const now = performance.now();
@@ -1583,9 +1588,17 @@ export class PathTracingView {
         this._skips = (this._skips || 0) + 1;   // drop the browser's timestamp read of this frame
         const backend = pt._pathTracer;
         const output = this.renderer.backend.get(backend.outputTarget)?.texture;
-        accel.endRound({ pull: output && accel.holds(output) ? [output] : [], final: this._isDone() }).then(r => {
+        // this picture's first one from there at once (soon) – shown only if this picture is still the one (not orbiting,
+        // not restarted meanwhile); until then the raster view covers the empty output (render: accelCover)
+        const restart = this._restarts;
+        this._accelRestart = restart;
+        const pull = output && accel.holds(output) ? [output] : [];
+        if (!pull.length) this._accelPulled = restart;   // (nothing there to bring back – nothing to cover)
+        accel.endRound({ pull, final: this._isDone(), soon: this._accelPulled !== restart,
+            wanted: () => !this._motion && this._restarts === restart }).then(r => {
             if (r?.ms > 0) this._adapt(r.ms, false);
-        }, () => { /* lost: lostListeners restart */ });
+            if (r?.pulled) this._accelPulled = restart;
+        }, () => { this._accelPulled = restart; /* lost: lostListeners restart */ });
     }
 
     /** the accelerator holds the up-to-date output (buckets: read there) */

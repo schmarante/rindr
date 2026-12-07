@@ -923,13 +923,14 @@ class Accelerator {
      * End of a round of dispatches (one frame of the path tracer). Resolves when the program finished them (its GPU time
      * per dispatch: ms); pull = textures to bring back into the browser (the picture) – every PULL_MS, or now (final).
      */
-    async endRound({ pull = [], final = false } = {}) {
+    async endRound({ pull = [], final = false, soon = false, wanted = null } = {}) {
         if (!this._roundForwarded) return null;
         const n = this._roundForwarded;
         this._roundForwarded = 0;
         // a picture to bring back: no further round meanwhile (the next one would swap the targets – the read must see
         // this round's); else one more round may be on its way (the program does not idle for the browser's frame)
-        const pulling = pull.length > 0 && (final || performance.now() - this._lastPull > this._pullEvery);
+        // (soon: the first picture after a restart – the browser shows its output empty until then)
+        const pulling = pull.length > 0 && (final || soon || performance.now() - this._lastPull > this._pullEvery);
         if (pulling) this._pulling = true;
         this._inFlight++;
         try {
@@ -938,9 +939,10 @@ class Accelerator {
             this.stats.syncMs += performance.now() - t0;
             this.stats.rounds++;
             this.stats.gpuMs += h.gpuMs;
-            if (pulling) {
+            let pulled = false;
+            if (pulling && (!wanted || wanted())) {
                 const t1 = performance.now();
-                for (const t of pull) await this.pull(t, { approx: !final });
+                for (const t of pull) pulled = (await this.pull(t, { approx: !final, wanted })) || pulled;
                 const ms = performance.now() - t1;
                 this.stats.pulls++;
                 this.stats.pullMs += ms;
@@ -949,7 +951,7 @@ class Accelerator {
                 if (final) for (const m of [...this._mirrors.values()]) if (m.exe && !this._meta.get(m.obj)?.destroyed) await this.pull(m.obj);
                 this._lastPull = performance.now();
             }
-            return { ms: h.dispatches ? h.gpuMs / h.dispatches : 0, dispatches: n };
+            return { ms: h.dispatches ? h.gpuMs / h.dispatches : 0, dispatches: n, pulled };
         } finally {
             this._inFlight--;
             if (pulling) this._pulling = false;
@@ -965,25 +967,28 @@ class Accelerator {
 
     /**
      * a mirrored texture or buffer as the program has it → into the browser's (not sent back); the same in both then.
-     * approx: an intermediate picture to look at – a float texture comes as float16 (half the bytes), it stays newer there
+     * approx: an intermediate picture to look at – a float texture comes as float16 (half the bytes), it stays newer there;
+     * wanted(): still to be shown when it arrives (not after the browser started orbiting or the picture restarted) –
+     * true: written into the browser's texture
      */
-    async pull(obj, { approx = false } = {}) {
+    async pull(obj, { approx = false, wanted = null } = {}) {
         const m = this._mirrors.get(this._key(obj));
         const gone = () => !!this._meta.get(obj)?.destroyed;
-        if (!m || gone()) return;
+        if (!m || gone()) return false;
         const isBuffer = obj instanceof GPUBuffer;
-        if (!isBuffer && (obj.mipLevelCount > 1 || obj.depthOrArrayLayers > 1)) return;   // (the program keeps those – nothing here reads such)
+        if (!isBuffer && (obj.mipLevelCount > 1 || obj.depthOrArrayLayers > 1)) return false;   // (the program keeps those – nothing here reads such)
         const half = approx && !isBuffer && /32float$/.test(obj.format) && typeof Float16Array !== 'undefined';
         let bytes;
         try {
             bytes = isBuffer ? (await this._call({ op: 'readBuffer', key: this._key(obj), offset: 0, size: obj.size })).payload
                 : await this.readTexture(obj, obj.width, obj.height, half);
         } catch (err) {
-            if (gone()) return;   // released there meanwhile
+            if (gone()) return false;   // released there meanwhile
             throw err;
         }
-        // destroyed while the picture came (the path tracer resized its targets: window, orbiting) – nothing to show it in
-        if (gone()) return;
+        // destroyed while the picture came (the path tracer resized its targets: window, orbiting) – nothing to show it in;
+        // or no longer wanted (orbiting here meanwhile: an old picture would flash up between its frames)
+        if (gone() || (wanted && !wanted())) return false;
         if (half) bytes = new Float32Array(new Float16Array(bytes.slice().buffer));
         const queue = this._meta.get(obj).device.queue;
         this._own = true;
@@ -994,5 +999,6 @@ class Accelerator {
             this._own = false;
         }
         if (!half) m.exe = false;
+        return true;
     }
 }
