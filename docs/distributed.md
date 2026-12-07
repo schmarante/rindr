@@ -75,67 +75,73 @@ Prüfwege (echte GPU, Scratchpad): `region-test.js` (Vollbild vs. Buckets), `dis
   richtiges gekoppelt). Nur auf der App-Seite im Fenster des Programms (die Seite eines normalen Browsers kann nicht suchen);
   die Oberfläche eines entfernten 3D-Fensters zeigt die Liste noch nicht (die Engine koppelt die Knoten trotzdem).
 
-## Render-Manager (Aufträge aus dem Web-Viewer)
+## Render-Manager (vermittelt Render-Knoten an Web-Viewer)
 
-Ein Rechner im Netz mit `RINDR-Render.exe --manager` nimmt Render-Aufträge von Web-Viewern an (App in einem normalen
-Browser, eingebetteter Player) und rendert sie mit den Render-Knoten, die er findet; das Bild geht zurück.
+Ein Rechner im Netz mit `RINDR-Render.exe --manager` kennt die Render-Knoten (`--node`) und vermittelt sie an Viewer, die
+rendern wollen – die App in einem normalen Browser oder ein eingebetteter Player. Der Viewer bleibt der Master wie beim
+verteilten Rendern sonst: Buckets, Bild, Entrauschen und der Zustand jedes Knotens (Rahmen, Namen, Statuszeile) sind
+seine; der Manager rendert nicht.
 - **Adresse im Viewer:** App: Einstellungen > Distributed Rendering > „Render-Manager“ (`distSettings.manager`, je Browser);
-  Player: Attribut `render-manager="192.168.1.10"` (beim Rendern gelesen, `managerAddress()` in viewer.js). Eine Adresse
-  ohne Port bekommt 39841 (`managerUrl` in `manager-protocol.js`).
-- **Render-Fenster** (`image-export.js`): mit Adresse „Auf dem Render-Manager rendern“ (an); dann alle Formate (auch
-  EXR/PSD im Player, der selbst keine Licht-Passes rendert). Das Fenster bleibt mit dem Fortschritt offen (senden, Platz in
-  der Warteschlange, rendern in %, Bild holen); Abbrechen/Esc bricht den Auftrag auch beim Manager ab, ein Klick daneben
-  nicht. Fehler mit Hinweis (nicht erreichbar: Programm, Freigabe des Browsers, Firewall; Manager startet; Verbindung weg).
-- **Auftrag** (`managerApi` in viewer.js → `manager-client.js`): Szenen-Zustand (`captureState`), Ansichtsgröße in
-  CSS-Pixeln (`viewWidth/viewHeight` – gleicher Bildausschnitt), Bildgröße (Leinwand × Maßstab), Samples (0 = wie
-  eingestellt, aufgelöst im Viewer), Format, transparent; dazu alle Dateien der Szene – auch Modelle, die per Adresse
-  geladen wurden (Player-`src`, `?model`: `managerFiles` holt sie, meist aus dem Browser-Cache), denn der Manager erreicht
-  weder den Server der Seite (CORS) noch ihren Ordner. Ein WebSocket je Auftrag; Dateien in Stücken zu 4 MB mit
-  Gegendruck (`bufferedAmount`).
+  Player: Attribut `render-manager="192.168.1.10"` (beim Rendern gelesen, `managerAddress()` in viewer.js). Ohne Port 39841
+  (`managerUrl` in `manager-protocol.js`).
+- **Ablauf** (Render-Fenster `image-export.js` „Über den Render-Manager rendern“, darunter „Dieser Rechner rendert mit“):
+  `attach` (`managerApi` in viewer.js) verbindet per WebSocket mit dem Manager (`manager-client.js`), bekommt die Liste der
+  Knoten, erzeugt für jeden freien ein WebRTC-Angebot (`createOffer`), der Manager reicht es zum Knoten und dessen Antwort
+  zurück (`pair` → `farm.pair` seines Programms, wie die Kopplung ohne Link in `farm.js`), der Datenkanal geht direkt
+  Viewer ↔ Knoten in den Hub des Masters; kurz warten, bis die Knoten sich melden. Das Fenster zeigt so lange „Kopple n
+  freie Render-Knoten …“, Abbrechen/Esc bricht ab. Dann schließt es sich und gerendert wird wie „Verteilt rendern“
+  (`renderDistributedImage`, EXR/PSD/transparentes PNG über `renderLightPasses`) – dieser Rechner rendert mit, wenn
+  gewählt, ohne Knoten allein. Danach `detach`: Kanäle zu, die Clients aus dem Master, Sitzung zu – die Knoten sind wieder
+  frei (ein Knoten arbeitet für einen Viewer zugleich: der Manager reserviert ihn ab der Anfrage, der Knoten selbst ist
+  schon während seiner Antwort belegt und meldet es sofort – zwei Viewer zugleich bekommen ihn nicht beide; eine Antwort,
+  die keiner annimmt, gibt ihn nach 30 s frei). Jede Kopplung ist eine eigene Sitzung (`attach` → Handle für
+  `render`/`detach`); Abbrechen wirkt sofort, Kopplungen, die danach noch ankommen, schließen sich selbst; der Knoten
+  schließt seine WebRTC-Verbindung beim Trennen (er koppelt je Auftrag neu). Die Dateien eines Auftrags (`jobFiles`):
+  die der Szene und alles, was ein Paket enthielte – per Adresse geladene Modelle samt glTF-Puffern/-Bildern, das HDRI
+  (die Knoten erreichen den Server der Seite nicht). Während des Auftrags meldet der Viewer dem Manager seinen
+  Fortschritt (`progress`, für dessen Übersicht).
+- **Eingebetteter Player:** hat sonst kein verteiltes Rendern – der Master entsteht mit dem ersten Rendern über den
+  Manager (`ensureRenderMaster`: Module nachladen, `createRenderMaster` – derselbe Code wie in der App, ohne Tabs und
+  Knotensuche); das Render-Fenster bietet dann auch EXR/PSD an.
 - **Browser-Grenzen** (gemessen mit Chrome 158): eine https-Seite darf `ws://` nur zu privaten IP-Adressen und
   `.local`-Namen öffnen – Chrome fragt den Nutzer einmal („Zugriff auf das lokale Netz“), sonst blockiert
-  (`ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`); mit Freigabe geht es auch von einer öffentlichen Seite (GitHub Pages),
-  Chrome warnt aber, unverschlüsselter Zugriff sei „deprecated“ (später: Zertifikat als Option, `wss://`). Unsere CSP
-  erlaubt dafür `ws:` (`index.astro`; `https:` erlaubt `wss:` schon); eine einbindende Seite braucht dasselbe in ihrer CSP,
-  im iframe-Rückfall zusätzlich `allow="local-network-access"`.
+  (`ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`); mit Freigabe geht es auch von einer öffentlichen Seite (GitHub Pages).
+  Chrome warnt bei jeder Verbindung „Mixed Content … Insecure access is deprecated“ – nur eine Warnung (später: Zertifikat
+  als Option, `wss://`). Unsere CSP erlaubt `ws:` (`index.astro`; `https:` erlaubt `wss:` schon); eine einbindende Seite
+  braucht dasselbe, im iframe-Rückfall zusätzlich `allow="local-network-access"`. WebRTC selbst braucht keine Freigabe.
 - **Programm** (`clients/windows/native/manager.cpp`): WebSocket auf 39841 (alle Adressen, Pfad `/rindr-manager`, jede
   Seite – der Browser fragt vorher; Nachrichten ≤ 16 MB), öffnet die Manager-Seite (`?manager&native`, Profil
   `RINDR-Render\manager`) und reicht jede Nachricht eines Viewers mit Kopf (Viewer-Nr. u32, Art: geöffnet/Text/Binär/
   geschlossen) über den Kanal „relay“ der Seite weiter und zurück – benannte Kanäle je Fenster (`webview.cpp`, „accel“ ist
-  der des Beschleunigers; `native/window-link.js`). Lädt die Seite neu, werden die Viewer getrennt (sie verbinden neu). Ohne Seite antwortet das Programm
+  der des Beschleunigers; `native/window-link.js`). Die Knoten sucht das Programm wie ein Viewer (`farm::watch`), es koppelt
+  mit seinem Farm-Passwort (`--farm`). Lädt die Seite neu, werden die Viewer getrennt. Ohne Seite antwortet es
   `unavailable` – nach 30 s ohne je eine Seite mit `reason: 'no-page'` (die RINDR-Version an `--base` kennt den Manager
-  nicht, z.B. die öffentliche Adresse vor der Veröffentlichung; der Viewer sagt es so, `managerError.noPage`).
-- **Manager-Seite** (`distributed/manager-page.js`, in viewer.js `initManager`; App ohne Oberfläche – `features: ''`):
-  links ein Panel (Render-Knoten – dieser Rechner, gekoppelte, gefundene; Aufträge mit Zustand und ✕; fertige Bilder mit
-  „Speichern“, die letzten 30), rechts die 3D-Ansicht des laufenden Auftrags: das Player-Element in der Ansichtsgröße des
-  Viewers, per CSS-Transform eingepasst (die Messung `clientWidth` bleibt), danach `resize` – so stimmen Seitenverhältnis
-  und Ausschnitt, die Pixel über den Export-Maßstab (`width / canvas.width`, ±1 Pixel). Ein Auftrag nach dem anderen:
-  Szene laden wie ein Render-Client (`openSceneFile`), rendern wie das Render-Fenster (`renderDistributedImage` bzw.
-  `renderLightPasses` für EXR/PSD/transparentes PNG) – immer verteilt; dieser Rechner rendert mit, wie eingestellt, ohne
-  Knoten allein. Ein Viewer, der während des Sendens geht: Auftrag verworfen; später: er läuft, das Bild bleibt beim
-  Manager. Ändert sich nur das Fenster, nicht die Ansicht, bricht kein Rendern ab (Schutz am Anfang des
-  Größen-Handlers in viewer.js – Ansichtsgröße + `devicePixelRatio`).
+  nicht, z.B. die öffentliche Adresse vor der Veröffentlichung; der Viewer sagt es so). Absicherung: Handshake mit
+  Zeitlimit, Nachrichtenlänge ohne Überlauf geprüft, `close()` nur `shutdown` (Socket erst mit dem Objekt freigegeben).
+- **Manager-Seite** (`distributed/manager-page.js`, in viewer.js `initManager`; App ohne Oberfläche – `features: ''`, kein
+  Master): Übersicht über die ganze Seite – Render-Knoten (frei / „rendert für <Viewer>“ / belegt) und Viewer (Adresse,
+  Herkunft, Zahl seiner Knoten, Fortschritt).
 - Protokoll: `manager-protocol.js` (Kopfkommentar). Prüfweg: `tests/render-split/manager-test.cjs [nonode]
-  [formats=png,jpg]` (Manager 9571 + Knoten 9572 als Programm, Viewer = normaler Headless-Chrome 9573 mit der
-  Beispielszene, Auftrag über die LAN-Adresse; `OUT=<Ordner>` legt Bild und Ansicht nebeneinander ab): PNG und JPG in
-  Ansichtsgröße 1258 × 622, Buckets auf Manager und Knoten verteilt, erster Auftrag ~36 s (Szene + Kernel), weitere ~5–9 s.
-- Absicherung im Programm: Handshake mit Zeitlimit (eine stumme Verbindung hält niemanden auf), Nachrichtenlänge geprüft
-  ohne Überlauf, `close()` nur `shutdown` (der Socket wird erst mit dem Objekt freigegeben – kein anderer Thread schreibt in
-  eine neu vergebene Nummer); ein Viewer bricht nur eigene Aufträge ab, das Panel jeden.
-- Offen: Zertifikat/`wss://` als Option; Schlüssel statt offener Tür (jede Seite, deren Nutzer den Zugriff erlaubt, kann
-  Aufträge schicken); ein Viewer ohne Netz (Laptop zugeklappt, kein Verbindungsende) hält das Zurücksenden an andere auf,
-  bis TCP aufgibt (ein Lese-Thread für alle); HDRIs, die der Player über die Host-Seite bekommt (`resolveAsset`), gehen nicht mit; die Oberfläche eines entfernten 3D-Fensters bietet den
-  Manager nicht an.
+  [formats=png,jpg,png:2] [nolocal] [embed]` (Manager 9571 + Knoten 9572 als Programm, Viewer = normaler Headless-Chrome
+  9573 – App mit der Beispielszene oder `embed`: eine Seite mit `<rindr-player render-manager>` in `dist/`; Kopplung über
+  die LAN-Adresse; `race`: zwei Viewer fragen zugleich – nur einer bekommt den Knoten): Koppeln 0,3–3 s, PNG/JPG in Ansichtsgröße, 2× doppelt, Buckets auf Viewer und Knoten (mit `nolocal`
+  nur Knoten), der Manager zeigt den Knoten „rendert für …“ und danach „frei“; der Player legt seinen Master erst beim
+  Rendern an.
+- Verworfen: der Manager rendert Aufträge selbst (Szene und Dateien zum Manager, Bild zurück) – er soll nur vermitteln,
+  der Viewer den Zustand aller Knoten sehen; außerdem wartete das Entrauschen auf der Manager-Seite auf gezeichnete Bilder
+  (ein minimiertes Manager-Fenster blieb bei 100 % stehen).
+- Offen: ganze Bilder je Knoten (Animation) statt Buckets; Warteschlange, wenn alle Knoten belegt sind (heute: der Viewer
+  nimmt die freien, sonst rendert er allein); Knoten, die den Manager über Subnetze hinweg finden (`--manager <Adresse>`
+  am Knoten – heute sucht der Manager per Broadcast); Zertifikat/`wss://`; Schlüssel statt offener Tür (jede Seite, deren
+  Nutzer den Zugriff erlaubt, bekommt Knoten); die Oberfläche eines entfernten 3D-Fensters bietet den Manager nicht an.
 
 ## Grenzen / nächste Stufen
 
 1. ~~Ergebnis weiterverarbeiten~~ – erledigt (Render-Knopf, `injectImage`, siehe oben), auch transparent (ein Auftrag mit `passes: 'matte'` – docs/pathtracer.md „Transparentes PNG“; ohne Megakernel zwei verteilte Durchgänge). Clients behalten ihre Dateien: der Master merkt sich je Client, welche Dateien er schon hat (`fileKey` – Pfad, Größe, Änderungszeit), und schickt zu einer neuen Szene nur den Zustand und die fehlenden Dateien, dazu `keep` (alle Dateien der Szene); der Client behält diese aus seinem Pool (`loadScene(state, files, keep)`), gleiche Modelle bekommen nur den Zustand (`openSceneFile` ohne Neuladen). Ein Client, der verloren ging oder einen Fehler beim Laden meldet, bekommt die nächste Szene ganz. Geprüft mit `tests/render-split/dist-keep-test.cjs` (zwei Aufträge, dazwischen die Kamera gedreht: erst 2,4 MB Modelldatei, dann 0 Dateien – beide Bilder vollständig vom Client).
 2. **Szenen-Übertragung aufbereitet:** bisher gehen die Originaldateien über den Kanal und jeder Client importiert selbst; besser statt Originaldatei die fertig aufbereitete Geometrie (+ BVH), Materialien, gebackene Texturen, HDRI (auch eigene HDRIs aus dem Editor) – in Stücken über den Datenkanal, beim Client zwischengespeichert. Nur räumliche Teile der BVH zu schicken geht nicht: jeder Pixel kann über Spiegelungen/Schatten/indirektes Licht die ganze Szene sehen.
 3. ~~Netzwerk ohne Vermittlungsskript~~ – erledigt (Stufe 2 oben). Offen: QR-Code für den Link (z.B. Laptop/Tablet als Client), Kopplung über verschiedene Netze (bräuchte STUN/TURN = fremder Dienst).
-4. **Eingebetteter Player – live** (zurückgestellt; Aufträge an den Render-Manager gehen, siehe oben): HQ live über eine
-   Farm im Player (`render-engine`: ein Rechner für das ganze 3D-Fenster; Buckets live über den Manager) – die Exe tauscht
-   Angebot/Antwort über ihren WebSocket von selbst, danach WebRTC wie bisher. Hürden wie beim Manager (Freigabe des
-   Browsers für das lokale Netz, später Zertifikat; ein Farm-Passwort am Element stünde im Quelltext – besser ein
-   kurzlebiger Schlüssel vom Backend der einbindenden Seite). Alternative: Kopplung über die Host-Schnittstelle
-   (`signal(angebot) → antwort` übers Backend der einbindenden Seite).
+4. **Eingebetteter Player – entferntes 3D-Fenster** (zurückgestellt; Buckets über den Render-Manager gehen, siehe oben):
+   `render-engine` – ein Rechner rechnet das ganze 3D-Fenster des Players, die Exe tauscht Angebot/Antwort über ihren
+   WebSocket von selbst. Hürden wie beim Manager (Freigabe des Browsers für das lokale Netz, später Zertifikat; ein
+   Passwort am Element stünde im Quelltext – besser ein kurzlebiger Schlüssel vom Backend der einbindenden Seite).
 5. Ungetestet: Szenen mit Splats/Wolken/Gras auf dem Client. Fisheye geprüft (Scratchpad `fish.js`, `fish2.js`): der Client übernimmt den Bildwinkel selbst (`setFisheye(camera)` im `renderRegion`-Hook – das macht sonst die Render-Schleife, die ein Client überspringt; ohne das rendert er normale Perspektive und das Bild „springt“ nach dem Ende zurück).

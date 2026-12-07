@@ -81,7 +81,7 @@ script per page, as many players as you like:
 | `activate` | `auto` (at once, default), `visible` (when the player comes near the visible part of the page), `click` (a start button) |
 | `poster` | picture shown until the player shows its model |
 | `frame` | run the player in an iframe (see below) |
-| `render-manager` | address of a render manager in the local network (`192.168.1.10`, `render-pc.local`, optionally `:port`) – the render window (feature `render`) then sends its jobs there (see "Render manager" below) |
+| `render-manager` | address of a render manager in the local network (`192.168.1.10`, `render-pc.local`, optionally `:port`) – the render window (feature `render`) then renders with its render nodes (see "Render manager" below) |
 
 `src`, `scene`, `hdr`, `mode` and `background` may change after the start (the player loads or switches), `render-manager` is
 read whenever a picture is rendered, the others count from the start. All names are plain HTML attributes (valid, no `data-` prefix).
@@ -299,11 +299,12 @@ folder); `RINDR.version` – the exact version.
 (WebAssembly), `worker-src blob:` (workers of another origin start through a blob), `connect-src` for the player's and
 the models' origins, `img-src blob: data:`.
 
-**Render manager** (`render-manager`): a computer in the local network running `RINDR-Render.exe --manager` renders the
-render window's jobs with the render nodes it finds (`RINDR-Render.exe --node`) and sends the picture back. The player
-sends the scene with all its files (also the model from `src`) over `ws://<address>:39841`. Browsers ask their user once
-whether the page may access the local network – private IP addresses and `.local` names only. The page's CSP needs
-`connect-src ws:`; in an iframe the frame needs `allow="local-network-access"`.
+**Render manager** (`render-manager`): a computer in the local network running `RINDR-Render.exe --manager` knows the
+render nodes there (`RINDR-Render.exe --node`) and lends the free ones to the player for a render: the player connects
+over `ws://<address>:39841`, pairs with the nodes (WebRTC, directly), distributes the picture's buckets itself – the
+view shows each node's buckets – and releases the nodes afterwards. Browsers ask their user once whether the page may
+access the local network – private IP addresses and `.local` names only. The page's CSP needs `connect-src ws:`; in an
+iframe the frame needs `allow="local-network-access"`.
 
 **Isolated pages** (`Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp`): large STEP
 files load faster (shared memory, all CPU cores). Without isolation everything works too, large files just take longer.

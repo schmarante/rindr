@@ -3062,7 +3062,7 @@
             "serveInvalid": "This is not a pairing link (it contains \"?engine\" or \"?render-client\" and \"#pair=\").",
             "manager": "Render manager",
             "managerPlaceholder": "Address, e.g. 192.168.1.10",
-            "managerHint": "A computer with RINDR-Render.exe --manager in the local network: the render window can send its jobs there, the manager's render nodes render them."
+            "managerHint": "A computer with RINDR-Render.exe --manager in the local network: when rendering, it brokers its free render nodes to this viewer."
         },
         "ki": {
             "title": "AI rendering",
@@ -3348,30 +3348,18 @@
             "black": "in front of black",
             "grey": "in front of grey"
         },
-        "manager": "Render on the render manager",
-        "managerHint": "The job goes to {address}, its render nodes render the picture. The first time, the browser asks whether the page may access the local network.",
+        "manager": "Render over the render manager",
+        "managerHint": "The free render nodes of {address} render the buckets, this window shows them. The first time, the browser asks whether the page may access the local network.",
         "managerConnecting": "Connecting to the render manager …",
-        "managerSending": "Sending the scene … {percent}",
-        "managerQueued": "Waiting at the render manager (place {n}) …",
-        "managerRendering": "Rendering at the render manager … {percent}",
-        "managerDownloading": "Fetching the picture … {percent}",
-        "managerState": {
-            "sending": "Sending the scene …",
-            "receiving": "Sending the scene …",
-            "queued": "Waiting at the render manager …",
-            "loading": "The render manager loads the scene …",
-            "rendering": "Rendering at the render manager …",
-            "saving": "The render manager saves the picture …",
-            "done": "Done – fetching the picture …"
-        },
+        "managerFailed": "Render manager: {message}",
+        "managerLocal": "This computer renders along",
+        "managerPairing": "Pairing {count} free render nodes …",
         "managerError": {
             "unreachable": "Render manager at {address} not reachable. Does RINDR-Render.exe --manager run there? Did the browser allow access to the local network (lock icon next to the address)? Does the firewall there allow port 39841?",
             "unavailable": "The render manager is starting – try again in a moment.",
-            "lost": "Connection to the render manager lost. A job it received goes on there; the picture can be saved there.",
             "noPage": "The render manager runs, but its manager page does not report. Does it load a RINDR version with the render manager? Start it on the manager computer with --base <address of this RINDR version>."
         },
-        "managerFailed": "Render manager: {message}",
-        "managerCancelled": "The job was cancelled at the render manager."
+        "passesUnsupported": "EXR/PSD needs light passes – this browser cannot render them."
     },
     "lightMix": {
         "light": "Light {n}",
@@ -3776,25 +3764,17 @@
     },
     "manager": {
         "title": "Render manager",
-        "address": "Viewers in the local network send their render jobs to this computer (port {port}).",
+        "address": "Brokers the render nodes of this network to viewers that render (port {port}).",
         "nodes": "Render nodes",
-        "noNodes": "No render nodes found – this computer renders alone.",
-        "queue": "Jobs",
-        "empty": "No jobs.",
-        "done": "Finished pictures",
-        "none": "No pictures yet.",
-        "download": "Save",
-        "cancel": "Cancel job",
-        "hint": "The manager finds the render nodes (RINDR-Render.exe --node) in the network by itself. Finished pictures go back to the viewer and stay here to be saved, even if the viewer was closed meanwhile.",
-        "state": {
-            "receiving": "Receiving",
-            "queued": "Waiting (place {n})",
-            "loading": "Loading the scene",
-            "rendering": "Rendering",
-            "saving": "Saving",
-            "done": "Done",
-            "error": "Error",
-            "cancelled": "Cancelled"
-        }
+        "noNodes": "No render nodes found (start RINDR-Render.exe --node on the render computers).",
+        "nodeFree": "free",
+        "nodeBusy": "busy",
+        "nodeUsedBy": "renders for {viewer}",
+        "viewers": "Viewers",
+        "noViewers": "No viewer connected.",
+        "viewerIdle": "connected",
+        "viewerRendering": "rendering {percent} %",
+        "viewerNodes": "{count} render nodes",
+        "hint": "A viewer (RINDR in a browser, an embedded player with render-manager) gets the free render nodes when it renders, distributes the buckets itself and releases the nodes afterwards. The manager does not render."
     }
 }

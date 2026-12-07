@@ -458,7 +458,9 @@ export async function createPlayer(options = {}) {
         showStatus(t('status.onlyFirstPlayer'));
         throw new Error('without WebGPU only the first player of a page renders');
     }
-    const dist = distributedLoading ? await distributedLoading : null;   // distributed rendering (app only)
+    // distributed rendering: the app's from the start, a player's with its first render over the render manager
+    // (ensureRenderMaster)
+    let dist = distributedLoading ? await distributedLoading : null;
     const uiModules = await uiLoading;
     // default tone curve Neutral (user, Oct. 2026): material colours come out as set up – ACES bent mid tones and hues (a
     // 25 % black floor needed the lights at 0.55 to read right); ACES, AgX & co. stay selectable in the camera panel
@@ -4907,20 +4909,79 @@ export async function createPlayer(options = {}) {
     };
     host.append(sceneFileInput);
     // export dialog: loaded with its first opening (lazy)
-    // the render manager (docs/distributed.md "Render-Manager"): the job goes there, the picture comes back (the render
-    // window – image-export.js ctx.manager)
+    // the render manager (docs/distributed.md "Render-Manager"): it brokers the render nodes in its network – this viewer
+    // is the master of the job (buckets, the picture, the denoiser, every node's status in the view); the free nodes are
+    // paired for the job (attach) and released after it (detach) for other viewers (the render window – image-export.js
+    // ctx.manager)
     const managerApi = pathTracing.supported && {
         address: () => managerAddress(),
-        render: async ({ scale, samples, format, transparent }, onStatus, signal) => {
-            const { submitJob } = await import('./distributed/manager-client.js');
-            onStatus({ state: 'sending', sent: 0, total: 0 });
-            releaseExportScale();   // (a render held at 2× until the view changes – measured at the screen's size)
-            const state = captureState(sceneStateContext);
-            const files = await managerFiles(state, signal);
-            const view = viewSize();
-            const job = { name: exportName(), state, viewWidth: view.width, viewHeight: view.height,
-                width: Math.round(canvasEl.width * scale), height: Math.round(canvasEl.height * scale), scale, samples, format, transparent };
-            return submitJob(managerAddress(), job, files, { onStatus, signal });
+        // the manager's free nodes paired with this viewer for one render – the handle for render/detach;
+        // onStatus({ state: 'pairing', count }); a cancel (signal) ends it at once (pairings still on their way close
+        // themselves when they come)
+        attach: async (onStatus, signal) => {
+            const master = await ensureRenderMaster();
+            const { connectManager } = await import('./distributed/manager-client.js');
+            const session = await connectManager(managerAddress(), { signal });
+            const handle = { session, links: [], peers: new Set(), detached: false, poll: null };
+            const aborted = new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
+            const free = session.nodes.filter(n => !n.busy);
+            onStatus?.({ state: 'pairing', count: free.length });
+            const pairings = free.map(async node => {
+                let offer = null;
+                try {
+                    offer = await dist.createOffer();
+                    const answer = await session.pair(node.id, offer.code);
+                    const channel = await offer.accept(answer);
+                    if (handle.detached) { offer.close(); return; }   // (cancelled meanwhile)
+                    const transport = dist.channelTransport(channel);
+                    distHub.add(transport);
+                    // which client this link brings (its hello) – the job waits for them
+                    const hubMessage = transport.onmessage;
+                    transport.onmessage = msg => { if (msg?.from) handle.peers.add(msg.from); hubMessage?.(msg); };
+                    handle.links.push({ transport, offer });
+                } catch (err) {
+                    offer?.close();
+                    if (!handle.detached) console.warn(`[Manager] ${node.name}: ${err?.message || err}`);
+                }
+            });
+            await Promise.race([Promise.all(pairings), aborted]);
+            // the paired nodes greet the master (their heartbeat) – the job waits for them a moment
+            for (let i = 0; i < 40 && handle.peers.size < handle.links.length && !signal?.aborted; i++) await new Promise(r => setTimeout(r, 200));
+            if (signal?.aborted) { managerApi.detach(handle); throw new DOMException('Cancelled', 'AbortError'); }
+            handle.nodes = handle.peers.size;
+            return handle;
+        },
+        // the picture rendered distributed (this computer along as asked, alone without a node to work for it) – as the
+        // render window's "distributed"
+        render: async (handle, { scale, samples, format, transparent, local }) => {
+            const master = renderMaster;
+            const usable = master.list().some(c => c.online && !c.busyOther && !c.error);
+            master.renderLocal = local || !usable;
+            // the job's progress for the manager's overview
+            handle.poll = setInterval(() => { const j = master.job; if (j?.total) handle.session.send({ type: 'progress', done: j.done, total: j.total }); }, 1000);
+            try {
+                if (format === 'exr' || format === 'psd' || (format === 'png' && transparent && pathTracing.lightPassesSupported)) {
+                    if (!pathTracing.lightPassesSupported) throw new Error(t('imageExport.passesUnsupported'));
+                    return await renderLightPasses(scale, samples, true, format);
+                }
+                const out = await renderDistributedImage(scale, samples, format === 'png' && transparent);
+                if (out instanceof Blob) return out;
+                return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
+                    format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
+            } finally {
+                master.renderLocal = distSettings.renderLocal;   // (the setting – also when it was changed meanwhile)
+                clearInterval(handle.poll);
+                handle.session.send({ type: 'progress', done: -1 });
+            }
+        },
+        // this render's nodes released (free for other viewers – the hub drops their clients), connections and session
+        // closed; once per handle
+        detach: handle => {
+            if (!handle || handle.detached) return;
+            handle.detached = true;
+            clearInterval(handle.poll);
+            for (const { transport, offer } of handle.links) { transport.close(); offer.close(); }
+            handle.session.close();
         },
     };
     const imageExport = lazy(async () => (await import('./image-export.js')).createImageExport({
@@ -4945,15 +5006,6 @@ export async function createPlayer(options = {}) {
     // the render manager's address: the player's attribute render-manager, the app's setting (Settings > Distributed)
     function managerAddress() {
         return (!APP_MODE && playerEl?.getAttribute('render-manager')) || (APP_MODE ? distSettings.manager : '') || '';
-    }
-    // the files of a job for the manager: those of the scene (dropped – sceneFiles: textures, HDRIs, relinked files) and
-    // all a package would hold (sceneFileBlobs: models loaded from an address with their buffers/images, the HDRI) – the
-    // manager reaches neither the page's server nor its folder
-    async function managerFiles(state, signal) {
-        const files = sceneFiles();
-        const have = new Set(files.map(f => f.path));
-        for (const [path, blob] of await sceneFileBlobs(state, signal)) if (!have.has(path)) { files.push({ path, file: blob }); have.add(path); }
-        return files;
     }
     // render (teapot) right next to the view choice
     if (viewModeBar && has('render')) viewModeBar.addCompanion({ icon: ICON_TEAPOT, title: t('toolbar.render'), onClick: () => { if (rootGroup) imageExport.get().then(dialog => dialog.open()); else showStatus(t('status.loadModelFirst')); } });
@@ -6782,7 +6834,7 @@ export async function createPlayer(options = {}) {
         return new Blob([zipStore(entries)], { type: 'application/zip' });
     }
     // every file the scene needs, by path: each model's file (with the files handed in with it; one loaded from an
-    // address fetched – a .gltf with its buffers and images) and the HDRI when it is a file (package, render manager)
+    // address fetched – a .gltf with its buffers and images) and the HDRI when it is a file
     async function sceneFileBlobs(state, signal = undefined) {
         const fetchBlob = async url => { const res = await fetch(url, { signal }); if (!res.ok) throw new Error(`${url.split('/').pop()}: HTTP ${res.status}`); return res.blob(); };
         const files = new Map();
@@ -8086,16 +8138,40 @@ export async function createPlayer(options = {}) {
     function initDistributed() {
         if (!APP_MODE) return;   // distributed rendering: the app only (client tabs, pairing links, the page's URL)
         const param = new URLSearchParams(location.search).get('render-client');
+        // the render manager's page (RINDR-Render.exe --manager): it brokers render nodes, renders nothing itself (also
+        // without path tracing)
+        if (new URLSearchParams(location.search).has('manager') && globalThis.chrome?.webview) {
+            initManager().catch(err => console.error('[Manager]', err));
+            return;
+        }
         if (!pathTracing.supported) return;
         if (param !== null) {
             initRenderClient(param);
             return;
         }
+        createRenderMaster();
+        if ('BroadcastChannel' in window) distHub.add(dist.localTransport());
+        distFarm = dist.createFarm({ add: transport => distHub.add(transport), onChange: () => distChanged() });
+    }
+    // a player's master on demand: its first render over the render manager (the app has one from the start)
+    let masterLoading = null;
+    function ensureRenderMaster() {
+        if (renderMaster) return Promise.resolve(renderMaster);
+        return (masterLoading ??= (async () => {
+            dist ??= await loadDistributed();
+            if (!renderMaster) createRenderMaster();
+            return renderMaster;
+        })());
+    }
+    // the master of distributed rendering: bucket display, the hub of the clients' transports, the job's flow
+    function createRenderMaster() {
         distDisplay = new dist.BucketDisplay(renderer);
         distHub = dist.hubTransport();
-        if ('BroadcastChannel' in window) distHub.add(dist.localTransport());
         renderMaster = new dist.RenderMaster(distHub, {
-            captureScene: async () => ({ state: captureState(sceneStateContext), files: sceneFiles() }),
+            captureScene: async () => {
+                const state = captureState(sceneStateContext);
+                return { state, files: await jobFiles(state) };
+            },
             local: {
                 // (as the engine of a remote 3D window: the render computer, seen from the interface)
                 name: t(ENGINE_PAGE ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer'),
@@ -8122,82 +8198,18 @@ export async function createPlayer(options = {}) {
             },
         });
         renderMaster.renderLocal = distSettings.renderLocal;
-        distFarm = dist.createFarm({ add: transport => distHub.add(transport), onChange: () => distChanged() });
-        // the render manager (RINDR-Render.exe --manager): jobs of viewers in the network
-        if (new URLSearchParams(location.search).has('manager') && distFarm) initManager().catch(err => console.error('[Manager]', err));
         // the finished picture stays until the view changes
         controls.addEventListener('change', () => { if (distDisplay.active && !renderMaster.running) endDistributedView(); });
     }
-    // render client: a tab of this browser (BroadcastChannel) or, opened from the master's pairing link
-    // (…?render-client#pair=<offer>), a computer in the network – it shows its answer code until the master connects
-    // The render manager's page (docs/distributed.md "Render-Manager"; distributed/manager-page.js): a job's scene loaded
-    // like a render client's, its picture rendered like the render window's – with the render nodes found (always
-    // distributed; this computer along as set, alone when no node is there)
-    let managerRun = null;   // the job being rendered: { cancelled }
+    // The render manager's page (docs/distributed.md "Render-Manager"; distributed/manager-page.js): it brokers the render
+    // nodes its program finds to the viewers that connect – the view itself is not needed
     async function initManager() {
         const { startManager } = await import('./distributed/manager-page.js');
         hidePreloader();
-        const stateText = s => t(`setup.distributed.state.${s}`);
-        await startManager({
-            name: t('setup.distributed.renderComputer'), gpu: dist.gpuName(renderer), element: playerEl,
-            nodes: () => {
-                const rows = [];
-                if (renderMaster.renderLocal) rows.push({ color: dist.CLIENT_COLORS[0], name: t('setup.distributed.thisComputer'), detail: dist.gpuName(renderer), state: stateText(renderMaster.running ? 'rendering' : 'ready') });
-                for (const c of renderMaster.list()) {
-                    rows.push({ color: c.color, name: c.name || c.id, detail: c.gpu || '',
-                        state: stateText(!c.online ? 'lost' : c.busyOther ? 'other' : c.error ? 'error' : c.bucket ? 'rendering' : 'ready') });
-                }
-                for (const n of distFarm.list()) if (n.state !== 'connected') rows.push({ color: '#64748b', name: n.name, detail: [n.gpu, n.address].filter(Boolean).join(' · '), state: t(`setup.distributed.node.${n.state === 'failed' ? 'found' : n.state}`) });
-                return rows;
-            },
-            // the running job cancelled: at once while it renders, between the steps while its scene loads (renderMaster's
-            // job only exists from the render on)
-            cancel: () => { if (managerRun) managerRun.cancelled = true; cancelRendering(); },
-            runJob: async (meta, files, onPhase) => {
-                const run = managerRun = { cancelled: false };
-                const check = () => { if (run.cancelled) throw new DOMException('Render cancelled', 'AbortError'); };
-                onPhase('loading', 0);
-                releaseExportScale();   // (the job before held its size – the view at the screen's size again)
-                filePool = [];
-                // an HDRI of the same name as an earlier job's: this job's file (the name alone would keep the old one)
-                const hdri = meta.state?.environment?.hdri;
-                if (hdri && files.some(f => baseName(f.path) === hdri.toLowerCase())) delete environment.hdriUrls[hdri];
-                await openSceneFile(meta.state, files, { reload: true });
-                check();
-                await settleMaterials();
-                controls.update();
-                applyCameraRoll();
-                syncViewDependents();
-                await nextFrame(); await nextFrame();   // the view at the job's size (the page placed the element)
-                check();
-                // the picture's pixels: this view's canvas × scale (the viewer's view in CSS pixels – the same framing)
-                const scale = meta.width / Math.max(1, canvasEl.width);
-                // no node there: this computer renders (the setting "render along" only counts with nodes)
-                renderMaster.renderLocal = distSettings.renderLocal || !renderMaster.list().some(c => c.online);
-                const poll = setInterval(() => {
-                    if (run.cancelled && (distRender || renderJob)) cancelRendering();   // (cancelled before the render began)
-                    const j = renderMaster.job;
-                    if (j?.total) onPhase('rendering', j.done / j.total);
-                }, 300);
-                onPhase('rendering', 0);
-                try {
-                    const samples = meta.samples || pathTracing.maxSamples;
-                    if (meta.format === 'exr' || meta.format === 'psd' || (meta.format === 'png' && meta.transparent && pathTracing.lightPassesSupported)) {
-                        return await renderLightPasses(scale, samples, true, meta.format);
-                    }
-                    const out = await renderDistributedImage(scale, samples, meta.format === 'png' && !!meta.transparent);
-                    onPhase('saving', 1);
-                    if (out instanceof Blob) return out;
-                    return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
-                        meta.format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
-                } finally {
-                    clearInterval(poll);
-                    renderMaster.renderLocal = distSettings.renderLocal;
-                    if (managerRun === run) managerRun = null;
-                }
-            },
-        });
+        await startManager({ name: t('setup.distributed.renderComputer') });   // (its panel covers the empty view)
     }
+    // render client: a tab of this browser (BroadcastChannel) or, opened from the master's pairing link
+    // (…?render-client#pair=<offer>), a computer in the network – it shows its answer code until the master connects
     function initRenderClient(param) {
         const id = dist.newId();
         const name = param || t('distributed.client.defaultName', { id });
@@ -8238,24 +8250,31 @@ export async function createPlayer(options = {}) {
         if (new URLSearchParams(location.search).has('node') && globalThis.chrome?.webview) {
             const wv = globalThis.chrome.webview;
             let live = null;
+            let pairing = false;   // an offer being answered: the node is taken already (a second viewer gets "busy")
             view.update({ state: 'node' });
             wv.addEventListener('message', async e => {
                 const m = e.data;
                 if (m?.op !== 'farm.pair') return;
-                if (live) { wv.postMessage({ op: 'farm.answer', id: m.id, error: 'busy' }); return; }
+                if (live || pairing) { wv.postMessage({ op: 'farm.answer', id: m.id, error: 'busy' }); return; }
+                pairing = true;
+                wv.postMessage({ op: 'farm.busy', busy: true });   // (the searches say so at once)
+                const free = () => { pairing = false; if (!live) wv.postMessage({ op: 'farm.busy', busy: false }); };
                 let answer;
                 try {
                     answer = await dist.answerOffer(m.offer);
                 } catch (err) {
+                    free();
                     wv.postMessage({ op: 'farm.answer', id: m.id, error: err?.message || String(err) });
                     return;
                 }
                 wv.postMessage({ op: 'farm.answer', id: m.id, answer: answer.code });
                 try {
-                    const transport = dist.channelTransport(await answer.channel);
+                    // (a viewer that never takes the answer: the node is free again after a while)
+                    const channel = await Promise.race([answer.channel, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 30000))]);
+                    const transport = dist.channelTransport(channel);
                     live = transport;
+                    pairing = false;
                     disconnected = false;
-                    wv.postMessage({ op: 'farm.busy', busy: true });
                     transport.onprogress = (got, total) => {
                         if (disconnected) return;
                         const size = `${dist.formatSize(got, getLocale())} / ${dist.formatSize(total, getLocale())}`;
@@ -8266,11 +8285,12 @@ export async function createPlayer(options = {}) {
                         live = null;
                         renderClient?.dispose();
                         renderClient = null;
+                        answer.close();   // (the connection itself – a node pairs once per job: none may stay behind)
                         wv.postMessage({ op: 'farm.busy', busy: false });
                         view.update({ state: 'node' });
                     };
                     renderClient = new dist.RenderClient(transport, hooks);
-                } catch { answer.close(); }   // (the viewer did not take the answer)
+                } catch { answer.close(); free(); }   // (the viewer did not take the answer)
             });
             return;
         }
@@ -8319,6 +8339,15 @@ export async function createPlayer(options = {}) {
         if (distChangeQueued) return;
         distChangeQueued = true;
         requestAnimationFrame(() => { distChangeQueued = false; toUi.dist(); });
+    }
+    // the files of a job for the clients: the scene's (sceneFiles) and what a package would hold besides (sceneFileBlobs:
+    // models loaded from an address with their buffers/images, the HDRI) – a computer in the network reaches neither
+    // the page's server nor its folder (the render manager's nodes, a computer paired by link)
+    async function jobFiles(state) {
+        const files = sceneFiles();
+        const have = new Set(files.map(f => f.path));
+        for (const [path, blob] of await sceneFileBlobs(state).catch(() => new Map())) if (!have.has(path)) { files.push({ path, file: blob }); have.add(path); }
+        return files;
     }
     // model files of the scene for the clients (dropped files; models from the server's folder they fetch themselves)
     function sceneFiles() {

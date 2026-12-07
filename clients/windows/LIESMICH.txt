@@ -42,14 +42,15 @@ Farm-Passwort: --farm <Passwort> auf den Knoten und den Viewern - dann koppeln n
 jeder RINDR-Viewer im Netz den Knoten nutzen. Ein Knoten arbeitet für einen Viewer zugleich. Das Knoten-Fenster darf verdeckt
 sein, aber nicht minimiert werden; Schließen des Fensters beendet den Knoten.
 
-M) Render-Manager (Aufträge aus dem Browser)
-Auf einem Rechner RINDR-Render.exe --manager starten. Er findet die Render-Knoten (R) im Netz von selbst und nimmt
-Render-Aufträge von RINDR in einem normalen Browser an: dort Einstellungen > Distributed Rendering > "Render-Manager" die
-Adresse des Manager-Rechners eintragen (z.B. 192.168.1.10), dann im Render-Fenster "Auf dem Render-Manager rendern".
-Ein eingebetteter Player bekommt die Adresse als Attribut render-manager. Beim ersten Auftrag fragt der Browser, ob die
-Seite auf das lokale Netz zugreifen darf - "Zulassen". Die Windows-Firewall des Manager-Rechners fragt beim ersten Start
-nach Port 39841 - "Private Netzwerke" erlauben. Das Manager-Fenster zeigt Render-Knoten, Aufträge und die fertigen Bilder
-(die letzten 30 lassen sich dort speichern, auch wenn der Browser inzwischen geschlossen wurde).
+M) Render-Manager (vermittelt die Render-Knoten an RINDR im Browser)
+Auf einem Rechner RINDR-Render.exe --manager starten. Er findet die Render-Knoten (R) im Netz von selbst und vermittelt
+sie an RINDR in einem normalen Browser: dort Einstellungen > Distributed Rendering > "Render-Manager" die Adresse des
+Manager-Rechners eintragen (z.B. 192.168.1.10), dann im Render-Fenster "Über den Render-Manager rendern". Der Browser
+koppelt die freien Knoten, verteilt die Buckets selbst (Rahmen und Namen je Knoten im Bild; "Dieser Rechner rendert mit"
+wahlweise) und gibt die Knoten danach wieder frei. Ein eingebetteter Player bekommt die Adresse als Attribut
+render-manager. Beim ersten Mal fragt der Browser, ob die Seite auf das lokale Netz zugreifen darf - "Zulassen". Die
+Windows-Firewall des Manager-Rechners fragt beim ersten Start nach Port 39841 - "Private Netzwerke" erlauben. Das
+Manager-Fenster zeigt die Render-Knoten (frei / rendert für ...) und die verbundenen Browser; es rendert selbst nicht.
 Der Manager braucht eine RINDR-Version mit Render-Manager: ohne --base lädt er die öffentliche Adresse; eine andere Version
 mit --base <Adresse> (z.B. der eigene Server, von dem auch die Viewer RINDR laden). Meldet der Viewer "Manager-Seite meldet
 sich nicht", fehlt genau das.

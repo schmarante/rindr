@@ -54,7 +54,7 @@ Fertiges HDRI laden oder eigene Varianten der prozeduralen HDRIs anlegen (Vorlag
 [X] Ergebnis entrauschen/exportieren, Zwischenstände je Bucket, transparentes PNG (Durchlässigkeits-Pass)
 [X] Rechner im lokalen Netz per WebRTC (Kopplung per Link + Antwort-Code), Szene samt Modelldateien über den Kanal, Übertragungsanzeige je Client
 [X] Render-Knoten im Netz finden sich selbst (RINDR-Render.exe `--node`, Kopplung ohne Link, Farm-Passwort)
-[X] Render-Manager (RINDR-Render.exe `--manager`): Web-Viewer (App, Player-Attribut `render-manager`) schicken Aufträge übers lokale Netz, Warteschlange, Übersicht der Render-Knoten, Bild zurück
+[X] Render-Manager (RINDR-Render.exe `--manager`): vermittelt die Render-Knoten an Web-Viewer (App, Player-Attribut `render-manager`) – der Viewer verteilt die Buckets selbst und sieht alle Knoten, Übersicht im Manager
 [X] Szene auf den Clients behalten (nur fehlende Dateien, sonst der Zustand)
 [ ] Aufbereitete Szenendaten übertragen
 

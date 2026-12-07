@@ -1,84 +1,64 @@
-// The viewer's side of the render manager (manager-protocol.js): one job over one WebSocket – the scene's state, its
-// files, the picture's settings; the picture comes back when the manager is done (it keeps it as well, should the
-// viewer be closed meanwhile).
-import { managerUrl, packBinary, unpackBinary, CHUNK } from './manager-protocol.js';
-import { newId } from './protocol.js';
+// The viewer's side of the render manager (manager-protocol.js): a session over one WebSocket – the nodes it knows,
+// pairing with one of them (this viewer's WebRTC offer there, the node's answer back), the job's progress for the
+// manager's overview.
+import { managerUrl } from './manager-protocol.js';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PAIR_MS = 95000;   // (longer than the manager's own 90 s – its answer is the one that counts)
 
 /**
  * @param {string} address  the manager ("192.168.1.10", "render-pc.local", with ":port")
- * @param {{ name, state, width, height, scale, samples, format, transparent }} job
- * @param {{ path: string, file: Blob }[]} files  the scene's files (models, textures, HDRIs)
- * @param {{ onStatus?: (s: { state, sent?, total?, position?, progress?, received? }) => void, signal?: AbortSignal }} options
- * @returns {Promise<Blob>} the picture; errors: Error('unreachable' | 'unavailable' | 'noPage' | 'lost' | message), AbortError
+ * @param {{ signal?: AbortSignal, onNodes?: (nodes) => void }} options
+ * @returns {Promise<{ name: string, nodes: object[], pair(node: string, offer: string): Promise<string>, send(msg): void, close(): void }>}
+ *   errors: Error('unreachable' | 'unavailable' | 'noPage'), AbortError; pair: the node's answer code (Error: its reason)
  */
-export function submitJob(address, job, files, { onStatus, signal } = {}) {
+export function connectManager(address, { signal, onNodes } = {}) {
     return new Promise((resolve, reject) => {
         let ws;
         try { ws = new WebSocket(managerUrl(address)); } catch (err) { reject(err); return; }
-        ws.binaryType = 'arraybuffer';
-        const id = newId();
-        let opened = false, finished = false, result = null, received = 0;
-        const parts = [];
-        const end = () => { finished = true; try { ws.close(); } catch { /* closed */ } };
-        const fail = err => { if (finished) return; end(); reject(err); };
-        if (signal) {
-            if (signal.aborted) { fail(new DOMException('Render cancelled', 'AbortError')); return; }
-            signal.addEventListener('abort', () => {
-                if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel', id }));
-                fail(new DOMException('Render cancelled', 'AbortError'));
-            }, { once: true });
-        }
-        ws.onerror = () => fail(new Error(opened ? 'lost' : 'unreachable'));
-        ws.onclose = () => fail(new Error(opened ? 'lost' : 'unreachable'));
-        ws.onopen = async () => {
-            opened = true;
-            ws.send(JSON.stringify({ type: 'job', id, ...job,
-                files: files.map(f => ({ path: f.path, size: f.file.size, type: f.file.type, lastModified: f.file.lastModified })) }));
-            const total = files.reduce((n, f) => n + f.file.size, 0);
-            let sent = 0;
-            onStatus?.({ state: 'sending', sent, total });
-            try {
-                for (let index = 0; index < files.length; index++) {
-                    const file = files[index].file;
-                    for (let offset = 0; offset < file.size; offset += CHUNK) {
-                        const bytes = new Uint8Array(await file.slice(offset, offset + CHUNK).arrayBuffer());
-                        // (the socket's queue stays short: the progress shows what really left)
-                        while (!finished && ws.bufferedAmount > 2 * CHUNK) await sleep(15);
-                        if (finished) return;
-                        ws.send(packBinary({ type: 'file', id, index, offset }, bytes));
-                        sent += bytes.byteLength;
-                        onStatus?.({ state: 'sending', sent, total });
-                    }
-                }
-            } catch (err) { fail(err); }
+        let session = null, req = 0;
+        const waiting = new Map();   // req → { resolve, reject }
+        const fail = err => {
+            for (const w of waiting.values()) w.reject(new Error('lost'));
+            waiting.clear();
+            if (!session) reject(err);
         };
+        if (signal) {
+            if (signal.aborted) { ws.close(); reject(new DOMException('Cancelled', 'AbortError')); return; }
+            signal.addEventListener('abort', () => { if (!session) { ws.close(); reject(new DOMException('Cancelled', 'AbortError')); } }, { once: true });
+        }
+        ws.onerror = () => fail(new Error('unreachable'));
+        ws.onclose = () => { fail(new Error('unreachable')); if (session) session.closed = true; };
         ws.onmessage = e => {
-            if (typeof e.data !== 'string') {
-                const { header, bytes } = unpackBinary(e.data);
-                if (header.id !== id || !result) return;
-                parts.push(bytes.slice());
-                received += bytes.byteLength;
-                onStatus?.({ state: 'downloading', received, total: result.size });
-                return;
-            }
             let m;
             try { m = JSON.parse(e.data); } catch { return; }
-            // (no-page: the manager's program runs, its page never came – a RINDR without the render manager at its --base)
-            if (m.type === 'unavailable') fail(new Error(m.reason === 'no-page' ? 'noPage' : 'unavailable'));
-            else if (m.id !== id) return;
-            else if (m.type === 'status') {
-                if (m.state === 'error') fail(new Error(m.message || 'error'));
-                else if (m.state === 'cancelled') fail(new DOMException('Render cancelled', 'AbortError'));
-                else onStatus?.(m);
-            } else if (m.type === 'result') {
-                result = m;
-                parts.length = received = 0;
-            } else if (m.type === 'result-end' && result) {
-                const blob = new Blob(parts, { type: result.mime });
-                end();
-                resolve(blob);
+            if (m.type === 'unavailable') {
+                // (no-page: the manager's program runs, its page never came – a RINDR without the render manager at --base)
+                fail(new Error(m.reason === 'no-page' ? 'noPage' : 'unavailable'));
+                ws.close();
+            } else if (m.type === 'welcome') {
+                session = {
+                    name: m.name || '', nodes: m.nodes || [], closed: false,
+                    pair(node, offer) {
+                        return new Promise((ok, no) => {
+                            if (ws.readyState !== WebSocket.OPEN) { no(new Error('lost')); return; }
+                            const id = ++req;
+                            waiting.set(id, { resolve: ok, reject: no });
+                            ws.send(JSON.stringify({ type: 'pair', req: id, node, offer }));
+                            setTimeout(() => { if (waiting.delete(id)) no(new Error('timeout')); }, PAIR_MS);
+                        });
+                    },
+                    send(msg) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); },
+                    close() { ws.close(); },
+                };
+                resolve(session);
+            } else if (m.type === 'nodes' && session) {
+                session.nodes = m.nodes || [];
+                onNodes?.(session.nodes);
+            } else if (m.type === 'paired') {
+                const w = waiting.get(m.req);
+                if (!w) return;
+                waiting.delete(m.req);
+                if (m.error) w.reject(new Error(m.error)); else w.resolve(m.answer);
             }
         };
     });
