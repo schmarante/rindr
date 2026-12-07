@@ -11,7 +11,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
  * @param {{ name, state, width, height, scale, samples, format, transparent }} job
  * @param {{ path: string, file: Blob }[]} files  the scene's files (models, textures, HDRIs)
  * @param {{ onStatus?: (s: { state, sent?, total?, position?, progress?, received? }) => void, signal?: AbortSignal }} options
- * @returns {Promise<Blob>} the picture; errors: Error('unreachable' | 'unavailable' | 'lost' | message), AbortError
+ * @returns {Promise<Blob>} the picture; errors: Error('unreachable' | 'unavailable' | 'noPage' | 'lost' | message), AbortError
  */
 export function submitJob(address, job, files, { onStatus, signal } = {}) {
     return new Promise((resolve, reject) => {
@@ -65,7 +65,8 @@ export function submitJob(address, job, files, { onStatus, signal } = {}) {
             }
             let m;
             try { m = JSON.parse(e.data); } catch { return; }
-            if (m.type === 'unavailable') fail(new Error('unavailable'));
+            // (no-page: the manager's program runs, its page never came – a RINDR without the render manager at its --base)
+            if (m.type === 'unavailable') fail(new Error(m.reason === 'no-page' ? 'noPage' : 'unavailable'));
             else if (m.id !== id) return;
             else if (m.type === 'status') {
                 if (m.state === 'error') fail(new Error(m.message || 'error'));

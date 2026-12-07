@@ -102,7 +102,9 @@ Browser, eingebetteter Player) und rendert sie mit den Render-Knoten, die er fin
   Seite – der Browser fragt vorher; Nachrichten ≤ 16 MB), öffnet die Manager-Seite (`?manager&native`, Profil
   `RINDR-Render\manager`) und reicht jede Nachricht eines Viewers mit Kopf (Viewer-Nr. u32, Art: geöffnet/Text/Binär/
   geschlossen) über den Kanal „relay“ der Seite weiter und zurück – benannte Kanäle je Fenster (`webview.cpp`, „accel“ ist
-  der des Beschleunigers; `native/window-link.js`). Lädt die Seite neu, werden die Viewer getrennt (sie verbinden neu).
+  der des Beschleunigers; `native/window-link.js`). Lädt die Seite neu, werden die Viewer getrennt (sie verbinden neu). Ohne Seite antwortet das Programm
+  `unavailable` – nach 30 s ohne je eine Seite mit `reason: 'no-page'` (die RINDR-Version an `--base` kennt den Manager
+  nicht, z.B. die öffentliche Adresse vor der Veröffentlichung; der Viewer sagt es so, `managerError.noPage`).
 - **Manager-Seite** (`distributed/manager-page.js`, in viewer.js `initManager`; App ohne Oberfläche – `features: ''`):
   links ein Panel (Render-Knoten – dieser Rechner, gekoppelte, gefundene; Aufträge mit Zustand und ✕; fertige Bilder mit
   „Speichern“, die letzten 30), rechts die 3D-Ansicht des laufenden Auftrags: das Player-Element in der Ansichtsgröße des

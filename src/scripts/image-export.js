@@ -275,7 +275,7 @@ export function createImageExport(ctx) {
             state.busy = false;
             // cancelled at the manager (its panel): said so, the window ready for another try
             if (err?.name === 'AbortError') { render(t('imageExport.managerCancelled')); return; }
-            const known = ['unreachable', 'unavailable', 'lost'].includes(err?.message);
+            const known = ['unreachable', 'unavailable', 'noPage', 'lost'].includes(err?.message);
             render(known ? t(`imageExport.managerError.${err.message}`, { address: ctx.manager.address() }) : t('imageExport.managerFailed', { message: err?.message || err }));
         }
     }

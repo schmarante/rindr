@@ -3367,7 +3367,8 @@
         "managerError": {
             "unreachable": "Render-Manager unter {address} nicht erreichbar. Läuft dort RINDR-Render.exe --manager? Hat der Browser den Zugriff auf das lokale Netz erlaubt (Schloss-Symbol neben der Adresse)? Lässt die Firewall dort Port 39841 zu?",
             "unavailable": "Der Render-Manager startet gerade – gleich noch einmal versuchen.",
-            "lost": "Verbindung zum Render-Manager unterbrochen. Ein schon empfangener Auftrag läuft dort weiter, das Bild lässt sich dort speichern."
+            "lost": "Verbindung zum Render-Manager unterbrochen. Ein schon empfangener Auftrag läuft dort weiter, das Bild lässt sich dort speichern.",
+            "noPage": "Der Render-Manager läuft, aber seine Manager-Seite meldet sich nicht. Lädt er eine RINDR-Version mit Render-Manager? Auf dem Manager-Rechner mit --base <Adresse dieser RINDR-Version> starten."
         },
         "managerFailed": "Render-Manager: {message}",
         "managerCancelled": "Der Auftrag wurde beim Render-Manager abgebrochen."

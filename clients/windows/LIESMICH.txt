@@ -50,6 +50,9 @@ Ein eingebetteter Player bekommt die Adresse als Attribut render-manager. Beim e
 Seite auf das lokale Netz zugreifen darf - "Zulassen". Die Windows-Firewall des Manager-Rechners fragt beim ersten Start
 nach Port 39841 - "Private Netzwerke" erlauben. Das Manager-Fenster zeigt Render-Knoten, Aufträge und die fertigen Bilder
 (die letzten 30 lassen sich dort speichern, auch wenn der Browser inzwischen geschlossen wurde).
+Der Manager braucht eine RINDR-Version mit Render-Manager: ohne --base lädt er die öffentliche Adresse; eine andere Version
+mit --base <Adresse> (z.B. der eigene Server, von dem auch die Viewer RINDR laden). Meldet der Viewer "Manager-Seite meldet
+sich nicht", fehlt genau das.
 
 C) HQ-Beschleuniger
 Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige

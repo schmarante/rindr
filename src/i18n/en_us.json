@@ -3367,7 +3367,8 @@
         "managerError": {
             "unreachable": "Render manager at {address} not reachable. Does RINDR-Render.exe --manager run there? Did the browser allow access to the local network (lock icon next to the address)? Does the firewall there allow port 39841?",
             "unavailable": "The render manager is starting – try again in a moment.",
-            "lost": "Connection to the render manager lost. A job it received goes on there; the picture can be saved there."
+            "lost": "Connection to the render manager lost. A job it received goes on there; the picture can be saved there.",
+            "noPage": "The render manager runs, but its manager page does not report. Does it load a RINDR version with the render manager? Start it on the manager computer with --base <address of this RINDR version>."
         },
         "managerFailed": "Render manager: {message}",
         "managerCancelled": "The job was cancelled at the render manager."

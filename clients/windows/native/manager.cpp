@@ -22,6 +22,9 @@ static std::mutex viewersLock, pageLock;   // the list / sending to the page (on
 static std::map<uint32_t, std::shared_ptr<ws::Connection>> viewers;
 static std::shared_ptr<service::Link> page;   // (under viewersLock)
 static std::atomic<uint32_t> nextId{ 1 };
+static ULONGLONG startedAt = 0;                 // (listen)
+static std::atomic<bool> everAttached{ false };
+static const ULONGLONG PAGE_WAIT_MS = 30000;    // longer without its page: it does not come (a RINDR without the manager)
 
 static bool toPage(uint32_t id, Kind kind, const void* data, size_t size) {
     std::shared_ptr<service::Link> p;
@@ -39,8 +42,9 @@ static void serveViewer(std::shared_ptr<ws::Connection> c, uint32_t id, std::str
     c->maxMessage = MAX_MESSAGE;
     {
         std::lock_guard<std::mutex> l(viewersLock);
-        if (!page) {   // (no manager page yet – starting, reloading)
-            c->sendText("{\"type\":\"unavailable\"}");
+        if (!page) {   // no manager page: starting, reloading – or its RINDR knows no manager page (--base)
+            const bool never = !everAttached && GetTickCount64() - startedAt > PAGE_WAIT_MS;
+            c->sendText(never ? "{\"type\":\"unavailable\",\"reason\":\"no-page\"}" : "{\"type\":\"unavailable\"}");
             c->close();
             return;
         }
@@ -65,6 +69,12 @@ bool listen() {
     server->path = "/rindr-manager";
     server->allowedOrigins = { "*" };
     if (!server->listen(MANAGER_PORT, true)) { delete server; return false; }
+    startedAt = GetTickCount64();
+    // (its page never asked for the channel: a RINDR from an address without the render manager)
+    std::thread([]() {
+        Sleep((DWORD)PAGE_WAIT_MS);
+        if (!everAttached) fprintf(stderr, "render manager: the manager page did not connect - does the RINDR at --base have the render manager?\n");
+    }).detach();
     std::thread([server]() {
         for (;;) {
             std::shared_ptr<ws::Connection> c(server->accept());
@@ -84,6 +94,7 @@ void attach(std::shared_ptr<service::Link> link) {
     {
         std::lock_guard<std::mutex> l(viewersLock);
         page = link;
+        everAttached = true;
         for (auto& [id, c] : viewers) old.push_back(c);
     }
     for (auto& c : old) c->close();   // (their threads end and clean up)
