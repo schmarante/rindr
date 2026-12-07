@@ -453,7 +453,16 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   die Hälfte käme ohne Rücklesen aus; mit dem Fensterkanal (≈ 480 MB/s) dauert die ganze Übergabe ~0,6 s (große Szene
   ~3 s, einmal je Szene) – der Gewinn (0,3 bzw. ~1,5 s) rechtfertigt Abgreifen, Prüfsummen und einen Speicher mit Grenzen
   im Programm derzeit nicht.
-- Offen: Licht-Passes über die Exe, das Zwischenbild ohne Blockieren der
+- Licht-Passes (EXR/PSD, transparentes PNG): über den Fensterkanal laufen auch die Buckets mit Passes über die Exe – der
+  Kernel schreibt sie dort in den Bucket-Puffer, `readPasses` liest ihn über `getArrayBufferAsync`, das Zurücklesen füllt
+  `mapAsync` aus der Exe. Über den WebSocket nicht (`fastChannel`): die Pass-Summen jedes Buckets (bis 44 MB) kamen
+  langsamer zurück, als der Browser sie selbst rechnet (EXR, 16 Samples: 17,2 s statt 11,4 s). Gemessen im Fenster
+  (Beispielszene, 16 Samples): Passes gegen den Browser 0,05 % (der Eigenleuchten-Pass 4 % – kleine Werte, einzelne
+  Ausreißer), EXR-Job 10,9 s statt 12,7 s (Entrauschen und Kodieren der 14 Passes laufen im Browser).
+- Fallstrick bei Tests im eigenen Fenster: minimiert bekommt die Seite keine Animations-Takte (Chromium) – HQ steht;
+  verdeckt ist es kein Problem. `tests/render-split/restore.ps1 <pid>` holt die Fenster der Exe ohne Fokus zurück
+  (`windows.ps1 <pid>`: Fenster, Zustand).
+- Offen: das Zwischenbild ohne Blockieren der
   Runden, Mehr-GPU, Stufen (2)–(4).
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
@@ -480,7 +489,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   `native-app-gpu-test.cjs` (das echte App-Fenster der Exe über `--debug-port`, GPU-Last je Prozess und Engine aus den
   Windows-Zählern mit `gpu-watch.ps1` – wie der Task-Manager: Fenster 2501 × 940 bei 150 %, HQ über den Beschleuniger:
   Chrome 35–88 % (Rückholen, Anzeige, am Ende der Entrauscher), Exe 10–30 %; fertig: Chrome ~21 % (Bildschleife), Exe 0;
-  Fenster zu: 0), `native-window-test.cjs` (startet die Exe mit `--debug-port 9555` – das eigene Fenster per CDP: Kanal,
+  Fenster zu: 0), `native-passes-test.cjs [query] [samples] [tab|window|attach]` (ein Bucket mit Passes Browser gegen Exe,
+  je Pass verglichen; EXR-Job beide Wege), `native-window-test.cjs` (startet die Exe mit `--debug-port 9555` – das eigene Fenster per CDP: Kanal,
   Beschleunigung, Samples/s, Rückholen), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
   inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
