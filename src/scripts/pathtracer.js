@@ -940,8 +940,10 @@ export class PathTracingView {
             pt.updateCamera();   // projection with the offset, reset (seed from the start like a full-frame render)
             const progress = () => backend._completedSamples + backend._tileProgress;
             let nextPartial = 1;
-            // HQ accelerator: the dispatches go there (not with light passes: their buffer is read here)
-            const accel = passes ? null : this._accelerator();
+            // HQ accelerator: the dispatches go there – light passes too, over a window's channel (the kernel writes them into
+            // the bucket buffer there; readPasses' read-back of it is filled from there – accelerator.js mapAsync). Over a
+            // socket the passes' sums of every bucket (up to 44 MB) came back slower than the browser traced them itself
+            const accel = passes && !getAccelerator()?.fastChannel ? null : this._accelerator();
             // a compile started by this loop (kernel variant) skips the dispatches but counts them: go on until it is done
             while (progress() < samples || this._compiling || this._compiled) {
                 if (signal?.aborted) throw new DOMException('Bucket aborted', 'AbortError');

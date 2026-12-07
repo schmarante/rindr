@@ -178,6 +178,8 @@ class Accelerator {
         this._install();
     }
 
+    /** a window's channel (shared memory, ≈ 8× a socket): large read-backs pay (light passes) */
+    get fastChannel() { return this.info?.port === 'window'; }
     /** the program can take the megakernel (hardware ray tracing – without it the browser is as fast) */
     get usable() { return this.state === 'ready' && !!this.info?.rayTracing && !this.paused; }
     /**
