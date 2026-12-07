@@ -447,8 +447,13 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   vor `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
   2,8–2,9 s statt 3,2–3,4 s – bei dieser kleinen Szene wenig, der Gewinn wächst mit schweren Materialien, Auflösung und
   Samplezahl.
-- Offen: Licht-Passes über die Exe, schnellere Übergabe (Szenendaten aus dem Arbeitsspeicher statt Rücklesen von der GPU,
-  über Ladevorgänge hinweg behalten), das Zwischenbild ohne Blockieren der
+- Zurückgestellt: Szenendaten aus dem Arbeitsspeicher statt Rücklesen von der GPU (und über Ladevorgänge behalten).
+  Gemessen (Beispielszene, 542 MB übertragen): 334 MB entstehen auf der GPU (Material-Texturatlanten 117 + 101 MB,
+  Ausgaben), 138 MB per `writeBuffer`/`writeTexture` (HDRI 2 × 67 MB), 70 MB `mappedAtCreation` (BVH-Puffer) – nur gut
+  die Hälfte käme ohne Rücklesen aus; mit dem Fensterkanal (≈ 480 MB/s) dauert die ganze Übergabe ~0,6 s (große Szene
+  ~3 s, einmal je Szene) – der Gewinn (0,3 bzw. ~1,5 s) rechtfertigt Abgreifen, Prüfsummen und einen Speicher mit Grenzen
+  im Programm derzeit nicht.
+- Offen: Licht-Passes über die Exe, das Zwischenbild ohne Blockieren der
   Runden, Mehr-GPU, Stufen (2)–(4).
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
