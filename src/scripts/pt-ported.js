@@ -4,5 +4,5 @@
 // (ptStandIn: the stand-ins and kernel features are RINDR's shading model now – pt-shading.js; the marble glow part of
 // the old patch comes with the special materials)
 export const PT_PORTED = new Set(['progress', 'nanGuard', 'glassBounces', 'bucket', 'motionJitter', 'edges', 'soap', 'shadowCatcher',
-    'gaussians', 'glassShadow', 'caustics']);
+    'gaussians', 'glassShadow', 'caustics', 'openPbr']);
 export const ported = name => PT_PORTED.has(name);

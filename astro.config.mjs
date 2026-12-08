@@ -294,27 +294,14 @@ function ptStandInPatch() {
   };
 }
 
-// OpenPBR in the path tracer (docs/material-format.md, Oct. 2026): what three-gpu-pathtracer's material does not cover
-// yet – coat IOR (fixed 1.5 there) and coat colour (OpenPBR coat_color: tints everything below the coat), the metal
-// edge tint after OpenPBR's F82-tint model with specular_color (Schlick before; white = exactly Schlick, so every
-// existing material looks as before). The new material fields sit in padding slots of the packed struct (coat IOR
-// after clearcoatNormalMap, coat colour before the map transforms) – size and layout stay. Diffuse roughness (EON),
-// dispersion, specular colour, anisotropy, thin film IOR/thickness the library reads already (material-manager.js
-// sets them). Fails loudly if the library changed.
-const F82_CONDUCTOR = `
-	fn conductorFresnel( VdotH: f32, f0: vec3f, specular: vec3f ) -> vec3f {
-
-		// OpenPBR F82-tint: Schlick, pulled towards specular × Schlick at mu = 1/7 (the "82°" point)
-		let mu = abs( VdotH );
-		let schlick = schlickFresnelVec( mu, f0, vec3f( 1 ) );
-		let muBar = 1.0 / 7.0;
-		let schlickBar = schlickFresnelVec( muBar, f0, vec3f( 1 ) );
-		let b = schlickBar * ( vec3f( 1.0 ) - specular );
-		let w = mu * pow( 1.0 - mu, 6.0 ) / ( muBar * pow( 1.0 - muBar, 6.0 ) );
-		return clamp( schlick - w * b, vec3f( 0.0 ), vec3f( 1.0 ) );
-
-	}
-`;
+// OpenPBR in the path tracer (docs/material-format.md): what three-gpu-pathtracer's glTF model does not cover – coat
+// IOR (fixed 1.5 there), coat colour (tints everything below the coat), coat darkening, coat anisotropy, the metal edge
+// after OpenPBR's F82-tint with specular_color, fuzz (LTC, src/scripts/fuzz.patch.js) on top of the coat instead of the
+// Charlie sheen below it, the coat over a relief, maps of the OpenPBR inputs without a slot there. The material fields,
+// the values per pixel and the F82 function are RINDR's shading model (pt-shading.js – no source patch); here only what
+// is the library's source: the surface record's extra fields and the BSDF (GLTFShadingModel – the light passes copy its
+// bsdfEval later, so the changes stay there). Also the glass lobe's tint (transmissionTint: the base colour, white for
+// accurate subsurface – the medium brings the colour) in its three √-lines. Fails loudly if the library changed.
 // OpenPBR coat_darkening: light the coat reflects back down darkens the base, Δ = ( 1 − K ) / ( 1 − E_b K ) with K the
 // coat's internal reflectance – rough base K_r = 1 − ( 1 − E_F ) / η² (E_F: hemispherical Fresnel, analytic fit of the
 // spec), smooth base K_s = Fresnel at the view; K = mix( K_s, K_r, r_b ), r_b = mix( mix( 1, r, ξF ), r, metalness);
@@ -334,13 +321,8 @@ ${tab}}
 `;
 // OpenPBR fuzz (Zeltner et al. 2022) in place of the Charlie sheen – src/scripts/fuzz.patch.js
 const FUZZ_PATCH = fileURLToPath(new URL('./src/scripts/fuzz.patch.js', import.meta.url));
-// OpenPBR inputs as maps where the library has no slot (node graph → RindrMaterial, raster: toon.js): base diffuse
-// roughness, coat colour / IOR / darkening, transmission colour / depth – struct fields (rindr-medium), packing and
-// sampling below
-const OPENPBR_MAPS = ['diffuseRoughnessMap', 'coatColorMap', 'coatIorMap', 'coatDarkeningMap', 'attenuationColorMap', 'attenuationDistanceMap'];
-const openPbrMapSample = (tab, key, apply) => `${tab}if ( material.${key} != -1 ) {\n\n`
-  + `${tab}\tlet texel = sampleTexel( ( material.${key}Transform * vec3f( getUvFromChannel( vertexData, material.${key} ), 1.0 ) ).xy, material.${key}, 0 );\n`
-  + `${tab}\t${apply}\n\n${tab}}\n`;
+const GLASS_TINT = 'let transmissionTint = select( sqrt( surf.color ), surf.color, surf.thinWall );';
+const RINDR_GLASS_TINT = 'let transmissionTint = select( sqrt( surf.transmissionTint ), surf.transmissionTint, surf.thinWall );';
 function openPbrPatch() {
   return {
     name: 'rindr-openpbr',
@@ -359,195 +341,64 @@ function openPbrPatch() {
         code = code.split(from).join(to);
       };
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js')) {
-        // material struct: into the padding (float after the int at offset 22; three floats before the mat3 at 72)
-        replaceOnce(/\n(\t)clearcoatNormalMap: 'int',\n/, (m, tab) => `${m}${tab}coatIor: 'float',\n`);
-        replaceOnce(/\n(\t)anisotropyMap: 'int',\n/, (m, tab) => `${m}${tab}coatColorR: 'float',\n${tab}coatColorG: 'float',\n${tab}coatColorB: 'float',\n`);
-        // surface record
-        replaceOnce(/\n(\t)clearcoatRoughness: 'f32',\n/, (m, tab) => `${m}${tab}coatIor: 'f32',\n${tab}coatColor: 'vec3f',\n${tab}coatDarkening: 'f32',\n${tab}coatAlpha: 'vec2f',\n${tab}fuzzWeight: 'f32',\n`);
-        return { code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        replaceOnce(/(intArray\[ index \+\+ \] = getTexture\( m, 'clearcoatNormalMap' \);\n\t+)index \+\+; \/\/ because of vec2 alignment/,
-          (_, head) => `${head}floatArray[ index ++ ] = getField( m, 'coatIor', 1.5 ); // rindr-openpbr (was padding)`);
-        replaceOnce(/(intArray\[ index \+\+ \] = getTexture\( m, 'anisotropyMap' \);\n(\t+))index \+\+; \/\/ padding for mat3 alignment\n\t+index \+\+;\n\t+index \+\+;/,
-          (_, head, tab) => `${head}// rindr-openpbr: coat colour (was padding)\n${tab}floatArray[ index ++ ] = m.coatColor ? m.coatColor.r : 1.0;\n`
-            + `${tab}floatArray[ index ++ ] = m.coatColor ? m.coatColor.g : 1.0;\n${tab}floatArray[ index ++ ] = m.coatColor ? m.coatColor.b : 1.0;`);
-        return { code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) {
-        // the absorption on leaving a volume from the surface record (per pixel transmission colour / depth maps)
-        // instead of the material's constants
-        replaceOnce('${ transmissionAttenuationFunc }( hitResult.dist, materialInfo.attenuationColor, materialInfo.attenuationDistance )',
-          () => '${ transmissionAttenuationFunc }( hitResult.dist, surface.attenuationColor, surface.attenuationDistance )');
-        return { code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js')) {
-        // base_diffuse_roughness per pixel: × the map's red channel (three.js r187 raster: the same)
-        replaceOnce(/\n(\t+)surf\.diffuseRoughness = material\.diffuseRoughness;\n/, (m, tab) => m
-          + openPbrMapSample(tab, 'diffuseRoughnessMap', 'surf.diffuseRoughness *= texel.r;'));
-        replaceOnce(/\n(\t+)surf\.clearcoat = clearcoat;\n/, (m, tab) => `${m}${tab}surf.coatIor = max( material.coatIor, 1.0 );\n`
-          + `${tab}surf.coatColor = vec3f( material.coatColorR, material.coatColorG, material.coatColorB );\n`
-          + `${tab}surf.coatDarkening = material.coatDarkening;\n`
-          // per pixel (node graph maps, RindrMaterial): colour and darkening multiply, the IOR map carries 0..1 = 1.0..3.0
-          + openPbrMapSample(tab, 'coatColorMap', 'surf.coatColor *= texel.rgb;')
-          + openPbrMapSample(tab, 'coatIorMap', 'surf.coatIor = 1.0 + 2.0 * texel.r;')
-          + openPbrMapSample(tab, 'coatDarkeningMap', 'surf.coatDarkening *= texel.r;'));
-        // OpenPBR transmission_color / transmission_depth per pixel: × the attenuation colour / distance
-        replaceOnce(/\n(\t+)surf\.attenuationDistance = material\.attenuationDistance;\n/, (m, tab) => m
-          + openPbrMapSample(tab, 'attenuationColorMap', 'surf.attenuationColor *= texel.rgb;')
-          + openPbrMapSample(tab, 'attenuationDistanceMap', 'surf.attenuationDistance *= max( texel.r, 1e-3 );'));
-
-        // OpenPBR coat_roughness_anisotropy: alpha_t = r² sqrt( 2 / ( 1 + ( 1 - a )² ) ), alpha_b = ( 1 - a ) alpha_t
-        replaceOnce(/\n(\t+)surf\.clearcoatRoughness = clamp\( clearcoatRoughness, minRoughness, 1\.0 \);\n/, (m, tab) => `${m}`
-          + `${tab}// strength and direction: the material's, per pixel × its map (RG direction turns the rotation, B strength)\n`
-          + `${tab}var coatA = clamp( material.coatAnisotropy, 0.0, 1.0 );\n`
-          + `${tab}var coatDir = vec2f( cos( material.coatAnisotropyRotation ), sin( material.coatAnisotropyRotation ) );\n`
-          + `${tab}if ( material.coatAnisotropyMap != -1 ) {\n\n`
-          + `${tab}\tlet coatUv = material.coatAnisotropyMapTransform * vec3f( getUvFromChannel( vertexData, material.coatAnisotropyMap ), 1.0 );\n`
-          + `${tab}\tlet coatTex = sampleTexel( coatUv.xy, material.coatAnisotropyMap, 0 );\n`
-          + `${tab}\tlet coatMd = coatTex.rg * 2.0 - vec2f( 1.0 );\n`
-          + `${tab}\tcoatA *= coatTex.b;\n`
-          + `${tab}\tif ( length( coatMd ) > EPSILON ) {\n\n`
-          + `${tab}\t\tlet d = normalize( coatMd );\n`
-          + `${tab}\t\tcoatDir = vec2f( coatDir.x * d.x - coatDir.y * d.y, coatDir.y * d.x + coatDir.x * d.y );\n\n`
-          + `${tab}\t}\n\n`
-          + `${tab}}\n`
-          + `${tab}let coatAlphaT = min( surf.clearcoatRoughness * surf.clearcoatRoughness * sqrt( 2.0 / ( 1.0 + ( 1.0 - coatA ) * ( 1.0 - coatA ) ) ), 1.0 );\n`
-          + `${tab}surf.coatAlpha = vec2f( coatAlphaT, max( ( 1.0 - coatA ) * coatAlphaT, 1e-4 ) );\n`);
-        // the coat's frame along its own tangent (OpenPBR geometry_coat_tangent: the surface tangent turned by the
-        // coat's rotation) – before, an arbitrary frame around the coat normal (isotropic, so it did not matter)
-        replaceOnce('surf.clearcoatBasis = getBasisFromNormal( surf.clearcoatNormal );', () => `surf.clearcoatBasis = getBasisFromNormal( surf.clearcoatNormal );
-		if ( coatA > 0.0 && length( vertexData.tangent.xyz ) > 0.0 && vertexData.tangent.w != 0.0 ) {
-
-			let cn = surf.clearcoatNormal;
-			let ct = normalize( vertexData.tangent.xyz - cn * dot( cn, vertexData.tangent.xyz ) );
-			let cb = cross( cn, ct ) * vertexData.tangent.w;
-			let cd = coatDir;
-			surf.clearcoatBasis = mat3x3f( ct * cd.x + cb * cd.y, cb * cd.x - ct * cd.y, cn );
-
-		}`);
-        replaceOnce(/\n\tfn conductorFresnel\( VdotH: f32, f0: vec3f, specular: vec3f \) -> vec3f \{\n[\s\S]*?\n\t\}\n/, () => F82_CONDUCTOR);
-        // the fuzz weight alone: a node graph drives it through sheenColorMap (weight × the map's strongest channel)
-        replaceOnce(/\n(\t+)surf\.sheenColor = sheenColor;\n/, (m, tab) => `${m}${tab}let fuzzBase = max( max( material.sheenColor.r, material.sheenColor.g ), material.sheenColor.b );\n`
-          + `${tab}surf.fuzzWeight = material.sheen * select( 1.0, clamp( max( max( sheenColor.r, sheenColor.g ), sheenColor.b ) / max( fuzzBase, 1e-4 ), 0.0, 1.0 ), fuzzBase > 1e-4 );\n`);
+        // surface record (set in RINDR's getSurfaceRecord wrapper, pt-shading.js)
+        replaceOnce(/\n(\t)clearcoatRoughness: 'f32',\n/, (m, tab) => `${m}${tab}// rindr-openpbr (pt-shading.js)\n${tab}coatIor: 'f32',\n${tab}coatColor: 'vec3f',\n${tab}coatDarkening: 'f32',\n${tab}coatAlpha: 'vec2f',\n${tab}fuzzWeight: 'f32',\n${tab}transmissionTint: 'vec3f',\n`);
         return { code, map: null };
       }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/sheen.wgsl.js')) {
         replaceOnce(/\n\/\/ See Section 5, Layering[^\n]*\n(?:\/\/[^\n]*\n)*export const sheenAlbedoScalingFunc[\s\S]*$/, () => '\n' + readFileSync(FUZZ_PATCH, 'utf8'));
         return { code, map: null };
       }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/materials/GltfCompliantMaterial.js')) {
-        replaceAll('${ iorToF0Func }( 1.5 )', '${ iorToF0Func }( surf.coatIor )', 2);
-        replaceOnce('surf.clearcoatRoughness, 1.5 )', 'surf.clearcoatRoughness, surf.coatIor )');
-        replaceAll('${ CLEARCOAT_IOR }', 'surf.coatIor', 2);
-        replaceOnce(/\n(\t+)attenuation \*= 1\.0 - surf\.clearcoat \* clearcoatFresnelEnergySS;\n/, (m, tab) => `${m}${tab}// rindr-openpbr: what lies below goes through the coat's colour\n${tab}attenuation *= mix( vec3f( 1.0 ), surf.coatColor, surf.clearcoat );\n` + COAT_DARKENING(tab));
-        replaceAll('vec2( clearcoatAlpha )', 'surf.coatAlpha', 3);
-        replaceOnce('${ this.conductorFresnel }( ctx.VdotH, surf.color, vec3f( 1.0 ) )', '${ this.conductorFresnel }( ctx.VdotH, surf.color, surf.specularColor )');
-        // OpenPBR: the fuzz on top of the coat (glTF: under it) – the sheen block moves in front of the coat's; what lies
-        // below × (1 − weight × E( view )) instead of the reciprocal albedo scaling with the fuzz colour
-        const sheenBlock = /\n(\t+)\/\/ sheen\n\t+if \( NdotL > 0\.0 && surf\.sheen > 0\.0 \) \{\n[\s\S]*?\n\1\}\n/;
-        const block = code.match(sheenBlock);
-        if (!block) this.error('rindr-openpbr: sheen block not found in GltfCompliantMaterial.js (three-gpu-pathtracer changed?)');
-        replaceOnce(sheenBlock, '\n');
-        replaceOnce(/\n(\t+)\/\/ clearcoat\n(\t+)if \( NdotL > 0\.0 && surf\.clearcoat > 0\.0 \) \{\n/, m => block[0].replace('// sheen', '// sheen (rindr-openpbr: OpenPBR fuzz, on top)') + m.slice(1));
-        replaceOnce('attenuation *= mix( 1.0, ${ sheenAlbedoScalingFunc }( ctx.V, ctx.L, surf ), surf.sheen );', 'attenuation *= 1.0 - surf.fuzzWeight * ${ sheenAlbedoScalingFunc }( ctx.V, ctx.L, surf );');
-        // the coat lies over the base's relief (normal map: flakes, grain): whether it reflects is decided by its own
-        // normal, not the base's – before, a light below the tilted base normal switched the coat off and its samples
-        // there were dropped; its half vector from its own view and light (the shared one is the refraction half vector
-        // for directions below the base)
-        replaceOnce('if ( NdotL > 0.0 && surf.clearcoat > 0.0 ) {', 'if ( surf.clearcoat > 0.0 ) {');
-        replaceOnce('let Hc = normalize( toClearcoatMat * ctx.H );', 'let Hc = normalize( Vc + Lc );');
-        replaceOnce(/\n(\t+)result \+= surf\.clearcoat \* clearcoatFresnel \* clearcoatSpecular;\n/, (m, tab) => `\n${tab}if ( Lc.z > 0.0 && NdotVc > 0.0 ) {\n\n${tab}\tresult += surf.clearcoat * clearcoatFresnel * clearcoatSpecular;\n\n${tab}}\n`);
-        replaceOnce('let whClearcoat = normalize( toClearcoatMat * wh );', 'let whClearcoat = normalize( woClearcoat + wiClearcoat );');
-        replaceOnce(/\n(\t+)var isDead = false;\n/, (m, tab) => `${m}${tab}var rindrCoatLobe = false;   // rindr-openpbr: a coat sample above the coat\n`);
-        replaceOnce(/\n(\t+)wi = normalize\( surf\.normalInvBasis \* surf\.clearcoatBasis \* wiCoat \);\n/, (m, tab) => `${m}${tab}rindrCoatLobe = wiCoat.z > 0.0;\n`);
-        replaceOnce('let invalid = isDead || ( ! isTransmissionLobe && wi.z <= 0.0 );', 'let invalid = isDead || ( ! isTransmissionLobe && ! rindrCoatLobe && wi.z <= 0.0 );');
-        // bsdfEvalPdf multiplies the whole BSDF by the cosine to the base's normal – the coat's share needs its own
-        // (the base's relief otherwise dimmed the coat at every tilted flake edge): pre-scaled by cos_coat / cos_base
-        replaceOnce('let clearcoatSpecular = ${ this.specularBrdf }( Vc, Lc, Hc, surf.coatAlpha ) * clearcoatBoost;',
-          'let clearcoatSpecular = ${ this.specularBrdf }( Vc, Lc, Hc, surf.coatAlpha ) * clearcoatBoost * ( max( Lc.z, 0.0 ) / max( abs( NdotL ), 1e-4 ) );');
-        return { code, map: null };
-      }
-      return null;
-    },
-  };
-}
-
-// Scattering media (src/scripts/materials/medium.js, docs/material-format.md – fails loudly if the library changed,
-// check on every update): OpenPBR transmission_scatter and subsurface in the accurate mode as a real homogeneous medium
-// inside the mesh – a random walk in the megakernel (medium-walk.patch.wgsl, kernel feature 'medium').
-// - material struct: scattering coefficient (per world unit), anisotropy, tint flag appended after the last map
-//   transform (the struct grows by 8 floats; the absorption stays in attenuationColor / attenuationDistance)
-// - surface record: transmissionTint – the colour the glass lobe tints with: the base colour as before, white for
-//   subsurface (its colour comes from the medium; the base colour belongs to the diffuse share)
-// - megakernel: the walk on back-face hits; no absorption of the library on stretches it handled; no light sample on
-//   the exit face after scattering (the events' light samples carry that light already)
-const MEDIUM_WALK_PATCH = fileURLToPath(new URL('./src/scripts/medium-walk.patch.wgsl', import.meta.url));
-function mediumPatch() {
-  return {
-    name: 'rindr-medium',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      const name = file.split('/').pop();
-      const replaceOnce = (from, to) => {
-        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-medium: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
-        code = code.replace(from, to);
-      };
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js')) {
-        replaceOnce(/\n(\t)anisotropyMapTransform: 'mat3',\n/, (m, tab) => `${m}${tab}// rindr-medium\n${tab}mediumScatter: 'vec3',\n${tab}mediumAnisotropy: 'float',\n${tab}mediumTint: 'float',\n`
-          + `${tab}// rindr-openpbr (in the medium's padding): coat darkening, anisotropy, rotation (radians)\n${tab}coatDarkening: 'float',\n${tab}coatAnisotropy: 'float',\n${tab}coatAnisotropyRotation: 'float',\n`
-          + `${tab}// rindr-openpbr: the coat's anisotropy map (RG direction, B strength – swirl marks) + its transform\n${tab}coatAnisotropyMap: 'int',\n${tab}coatPad0: 'float',\n${tab}coatPad1: 'float',\n${tab}coatPad2: 'float',\n${tab}coatAnisotropyMapTransform: 'mat3',\n`
-          + `${tab}// rindr-openpbr: OpenPBR maps without a slot in the library (OPENPBR_MAPS) – index + padding + transform each\n`
-          + OPENPBR_MAPS.map(k => `${tab}${k}: 'int',\n${tab}${k}Pad0: 'float',\n${tab}${k}Pad1: 'float',\n${tab}${k}Pad2: 'float',\n${tab}${k}Transform: 'mat3',\n`).join(''));
-        replaceOnce(/\n(\t)clearcoatRoughness: 'f32',\n/, (m, tab) => `${m}${tab}transmissionTint: 'vec3f',\n`);
-        return { code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        replaceOnce(/\n(\t+)index \+= writeTextureMatrixToArray\( m, 'anisotropyMap', floatArray, index \);\n/, (m, tab) => `${m}
-${tab}// rindr-medium: scattering coefficient, anisotropy, tint flag (+ padding to the struct's alignment)
-${tab}const rindrScatter = getField( m, 'mediumScatter', null );
-${tab}floatArray[ index ++ ] = rindrScatter ? rindrScatter.r : 0.0;
-${tab}floatArray[ index ++ ] = rindrScatter ? rindrScatter.g : 0.0;
-${tab}floatArray[ index ++ ] = rindrScatter ? rindrScatter.b : 0.0;
-${tab}floatArray[ index ++ ] = getField( m, 'mediumAnisotropy', 0.0 );
-${tab}floatArray[ index ++ ] = getField( m, 'mediumTint', 0.0 );
-${tab}// rindr-openpbr: coat darkening, anisotropy, rotation (in the struct's former padding)
-${tab}floatArray[ index ++ ] = getField( m, 'coatDarkening', 0.0 );
-${tab}floatArray[ index ++ ] = getField( m, 'coatAnisotropy', 0.0 );
-${tab}floatArray[ index ++ ] = getField( m, 'coatAnisotropyRotation', 0.0 );
-${tab}// rindr-openpbr: the coat's anisotropy map + its transform
-${tab}intArray[ index ++ ] = getTexture( m, 'coatAnisotropyMap' );
-${tab}index += 3;
-${tab}index += writeTextureMatrixToArray( m, 'coatAnisotropyMap', floatArray, index );
-${tab}// rindr-openpbr: OpenPBR maps without a slot in the library (OPENPBR_MAPS) + their transforms
-${OPENPBR_MAPS.map(k => `${tab}intArray[ index ++ ] = getTexture( m, '${k}' );\n${tab}index += 3;\n${tab}index += writeTextureMatrixToArray( m, '${k}', floatArray, index );\n`).join('')}`);
-        return { code, map: null };
-      }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js')) {
-        replaceOnce(/\n(\t+)surf\.clearcoat = clearcoat;\n/, (m, tab) => `${m}${tab}surf.transmissionTint = mix( surf.color, vec3f( 1.0 ), material.mediumTint );\n`);
-        // the glass lobe's share (0.0.28: the tint per crossing of a volume is √colour, as in common path tracers)
-        replaceOnce('let transmissionTint = select( sqrt( surf.color ), surf.color, surf.thinWall );', () => 'let transmissionTint = select( sqrt( surf.transmissionTint ), surf.transmissionTint, surf.thinWall );');
+        // the glass lobe's reflect / refract choice (transmissionFresnel) weighs the transmission by the same tint
+        replaceOnce(GLASS_TINT, () => RINDR_GLASS_TINT);
         return { code, map: null };
       }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/materials/GltfCompliantMaterial.js')) {
-        // evaluation and sampling of the glass lobe: our tint instead of the base colour (white for subsurface)
-        const from = 'let transmissionTint = select( sqrt( surf.color ), surf.color, surf.thinWall );';
-        if (code.split(from).length !== 3) this.error(`rindr-medium: ${from} not found twice in ${name} (three-gpu-pathtracer changed?)`);
-        code = code.split(from).join('let transmissionTint = select( sqrt( surf.transmissionTint ), surf.transmissionTint, surf.thinWall );');
-        return { code, map: null };
-      }
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      replaceOnce(/\n(\t+)var transparentBounce = 0u;/, (m, tab) => `${m}\n${tab}var mdScattered = false;\n${tab}var mdPassed = false;\n${tab}var mdNoLight = false;\n${tab}var mdEvents = 0u;`);
-      replaceOnce(/\n\t+materialInfo\.opacity \*= objectInfo\.color\.a;\n/, m => m + gate('medium', readFileSync(MEDIUM_WALK_PATCH, 'utf8')));
-      replaceOnce('if ( hitResult.side < 0.0 && materialInfo.transmission > 0.0 && ! segmentInMedium ) {', () => 'if ( hitResult.side < 0.0 && materialInfo.transmission > 0.0 && ! segmentInMedium && ! mdPassed ) {');
-      replaceOnce(/(\/\/ next event estimation: choose one light or the environment by its estimated\n\t+\/\/ contribution\n\t+)if \( misEnabled != 0u \) \{/,
-        (_, head) => `${head}if ( misEnabled != 0u && ! mdNoLight ) {`);
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js')) return null;
+      // OpenPBR: the fuzz on top of the coat (glTF: under it) – the whole sheen feature block moves in front of the coat's
+      // (inside the coat's block it would only compile with a coat); what lies below × (1 − weight × E( view )) instead of
+      // the reciprocal albedo scaling with the fuzz colour
+      const sheenBlock = /\n(\t+)\$\{ ifFeature\( 'SHEEN' \)\/\* wgsl \*\/`\n\t+\/\/ sheen\n[\s\S]*?\n\1` \}\n/;
+      const block = code.match(sheenBlock);
+      if (!block) this.error('rindr-openpbr: sheen block not found in GLTFShadingModel.js (three-gpu-pathtracer changed?)');
+      replaceOnce(sheenBlock, '\n');
+      replaceOnce(/\n(\t+)\$\{ ifFeature\( 'CLEARCOAT' \)\/\* wgsl \*\/`\n\t+\/\/ clearcoat\n\t+if \( NdotL > 0\.0 && surf\.clearcoat > 0\.0 \) \{\n/,
+        m => block[0].replace('// sheen', '// sheen (rindr-openpbr: OpenPBR fuzz, on top of the coat)') + m.slice(1));
+      replaceOnce('attenuation *= mix( 1.0, ${ sheenAlbedoScalingFunc }( ctx.V, ctx.L, surf ), surf.sheen );', 'attenuation *= 1.0 - surf.fuzzWeight * ${ sheenAlbedoScalingFunc }( ctx.V, ctx.L, surf );');
+      // coat IOR: its F0, the energy it reflects, the lobe weights
+      replaceAll('${ iorToF0Func }( 1.5 )', '${ iorToF0Func }( surf.coatIor )', 2);
+      replaceOnce('surf.clearcoatRoughness, 1.5 )', 'surf.clearcoatRoughness, surf.coatIor )');
+      replaceAll('${ CLEARCOAT_IOR }', 'surf.coatIor', 2);
+      // coat colour and darkening: what lies below goes through the coat's colour
+      replaceOnce(/\n(\t+)attenuation \*= 1\.0 - surf\.clearcoat \* clearcoatFresnelEnergySS;\n/, (m, tab) => `${m}${tab}// rindr-openpbr: what lies below goes through the coat's colour\n${tab}attenuation *= mix( vec3f( 1.0 ), surf.coatColor, surf.clearcoat );\n` + COAT_DARKENING(tab));
+      // coat anisotropy (alpha along / across its tangent – pt-shading.js)
+      replaceAll('vec2( clearcoatAlpha )', 'surf.coatAlpha', 3);
+      // F82-tint: the model's conductorFresnel (pt-shading.js) gets the specular colour
+      replaceOnce('${ this.conductorFresnel }( ctx.VdotH, surf.color, vec3f( 1.0 ) )', '${ this.conductorFresnel }( ctx.VdotH, surf.color, surf.specularColor )');
+      // the coat lies over the base's relief (normal map: flakes, grain): whether it reflects is decided by its own
+      // normal, not the base's – else a light below the tilted base normal switched the coat off and its samples there
+      // were dropped; its half vector from its own view and light (the shared one is the refraction half vector for
+      // directions below the base)
+      replaceOnce('if ( NdotL > 0.0 && surf.clearcoat > 0.0 ) {', 'if ( surf.clearcoat > 0.0 ) {');
+      replaceOnce('let Hc = normalize( toClearcoatMat * ctx.H );', 'let Hc = normalize( Vc + Lc );');
+      replaceOnce(/\n(\t+)result \+= surf\.clearcoat \* clearcoatFresnel \* clearcoatSpecular;\n/, (m, tab) => `\n${tab}if ( Lc.z > 0.0 && NdotVc > 0.0 ) {\n\n${tab}\tresult += surf.clearcoat * clearcoatFresnel * clearcoatSpecular;\n\n${tab}}\n`);
+      replaceOnce('let whClearcoat = normalize( toClearcoatMat * wh );', 'let whClearcoat = normalize( woClearcoat + wiClearcoat );');
+      replaceOnce(/\n(\t+)var isDead = false;\n/, (m, tab) => `${m}${tab}var rindrCoatLobe = false;   // rindr-openpbr: a coat sample above the coat\n`);
+      replaceOnce(/\n(\t+)wi = normalize\( surf\.normalInvBasis \* surf\.clearcoatBasis \* wiCoat \);\n/, (m, tab) => `${m}${tab}rindrCoatLobe = wiCoat.z > 0.0;\n`);
+      replaceOnce('let invalid = isDead || ( ! isTransmissionLobe && wi.z <= 0.0 );', 'let invalid = isDead || ( ! isTransmissionLobe && ! rindrCoatLobe && wi.z <= 0.0 );');
+      // bsdfEvalPdf multiplies the whole BSDF by the cosine to the base's normal – the coat's share needs its own (the
+      // base's relief otherwise dimmed the coat at every tilted flake edge): pre-scaled by cos_coat / cos_base
+      replaceOnce('let clearcoatSpecular = ${ this.specularBrdf }( Vc, Lc, Hc, surf.coatAlpha ) * clearcoatBoost;',
+        'let clearcoatSpecular = ${ this.specularBrdf }( Vc, Lc, Hc, surf.coatAlpha ) * clearcoatBoost * ( max( Lc.z, 0.0 ) / max( abs( NdotL ), 1e-4 ) );');
+      // the glass lobe's tint (evaluation and delta transmission)
+      replaceAll(GLASS_TINT, RINDR_GLASS_TINT, 2);
       return { code, map: null };
     },
   };
 }
+
+// Scattering media (OpenPBR transmission_scatter, accurate subsurface – materials/medium.js): the library's own random
+// walk (KHR_materials_scatter fields, medium.wgsl.js) – no patch (docs/material-format.md "Streuende Medien").
 
 // Refraction bounces (src/scripts/pt-motion.js): refractions up to PT_MOTION.glassBounces do not use up the bounce
 // budget of the megakernel – glass gets its own limit (setting "Bounces refraction"); with the 3 bounces of the motion
@@ -607,13 +458,15 @@ function motionJitterPatch() {
 // - the light samples' shadow test GLASS_SHADOW_TEST: next event estimation (the library's getLightContribution call
 //   inlined – light through glass with the full MIS weight, skipped occlusion 1), and the //@glass-shadow markers of
 //   other patches (origin | direction | light distance | normal | primary: shadow catcher, traced Gaussians; the volume
-//   and medium walks once they are ported) – all inserted before this plugin; the traced Gaussians' transmittance on top
+//   walk once it is ported) – all inserted before this plugin; the traced Gaussians' transmittance on top
 // - caustic paths (a refraction after a rough bounce – gsRough / gsCaustic): their environment, the lights they cross
 //   and the emission they hit count nothing while glass shadows are on (the light samples through glass bring it)
 // - caustics (caustics.js, mode 2): light samples of what the photons bring (lamps, the HDRI, glowing meshes while they
 //   send photons) through glass – on surfaces – and off a mirror reached after a rough bounce → 0
 // Kernel features: the inlined light sample with glass, traced Gaussians or caustics, else the library's call.
 const GLASS_SHADOW_MODULE = fileURLToPath(new URL('./src/scripts/glass-shadow.js', import.meta.url));
+// light samples in a scattering medium: every one of the first events of a path, then by chance (see below)
+const MEDIUM_LIGHT_EVENTS = '8.0';
 const CAUSTICS_MODULE = fileURLToPath(new URL('./src/scripts/caustics.js', import.meta.url));
 function glassShadowPatch() {
   return {
@@ -645,15 +498,16 @@ ${tab}}
 `) + '\n';
       // markers of other patches
       const markers = /\n(\t*)\/\/@glass-shadow ([^\n]+)/g;
-      const expected = ['shadowCatcher', 'gaussians', 'cloud', 'medium'].filter(ported).length;
-      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians, volume walk, medium walk – the ported ones)`);
+      const expected = ['shadowCatcher', 'gaussians', 'cloud'].filter(ported).length;
+      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians, volume walk – the ported ones)`);
       code = code.replace(markers, (_, tab, args) => {
         const [origin, dir, dist, normal, primary] = args.split('|').map(a => a.trim());
         return `\n${tab}` + test(tab, { origin, dir, dist, normal, primary, stack: '${ getEmptyMediumStackFn }()' });
       });
       // next event estimation: the library's call inlined with our test
+      let maxBouncesExpr = 'maxBounces';
       once(/\n(\t+)let directLight = \$\{ getLightContributionFn \}\( lightRec, lightEvalColor, lightEvalPdf, shadowHitPoint, shadowHitNormal, shadowStack, throughputColor, bounce, ([^\n]+) \);/,
-        (m, tab, maxBounces) => `\n${tab}` + gate('glass,gaussians,caustics', `var directLight = vec3f( 0.0 );
+        (m, tab, maxBounces) => (maxBouncesExpr = maxBounces, `\n${tab}`) + gate('glass,gaussians,caustics', `var directLight = vec3f( 0.0 );
 ${tab}if ( lightEvalPdf > 0.0 ) {
 
 ${tab}	// RINDR glass shadows (glass-shadow.js): the light through glass, with the full MIS weight (its bsdf-sampled
@@ -693,6 +547,57 @@ ${tab}gsNeeMirror = gsRough && \${ __CA_MIR }( materialInfo.metalness, materialI
       once('let environmentLight = ${ clampPathContributionFunc }( environment, bounce );',
         () => `let environmentLight = select( \${ clampPathContributionFunc }( environment, bounce ), vec3f( 0.0 ), ${drop} );`);
       once('lightHitColor += segmentLightHits.rgb;', () => `lightHitColor += select( segmentLightHits.rgb, vec3f( 0.0 ), ${drop} );`);
+      // scattering media (the library's subsurface walk – milk glass, accurate subsurface; materials/medium.js): the
+      // library takes no light sample in the walk – light reached the scatter points only through escaping paths, which
+      // never find a directional light through a smooth face (jelly, milk: the glow under the lights was missing). Here
+      // one per scatter event as before the update: a light or the environment (sampleLight), the phase function, the
+      // shadow test straight through the face (Fresnel, the medium's extinction up to it – the stack with the medium in
+      // it, glass-shadow.js: × η² cos θ out / cos θ in at the exit face), full weight. Its bsdf-sampled counterpart (a
+      // scattered path leaving the medium and hitting a light) is a caustic path then – the scatter counts as a rough
+      // bounce (gsRough) – and the exit face takes no light sample after a scatter (it would count the same light again).
+      // Glass shadows opaque: the library's test stops at the face – no light sample, the paths find the light (unbiased).
+      // Cost: a shadow test per event made dense media (milk: hundreds of events per walk, the library caps at 256, no
+      // roulette) ~10× slower – the first MEDIUM_LIGHT_EVENTS events of a path always, later ones by chance K / n,
+      // weighted 1 / chance (unbiased; most of the direct light enters near the entry point).
+      once(/\n(\t+)var cameraStack = /, (m, tab) => `\n${tab}var mdMaterial = 0u;   // the material of the subsurface walk (its light samples)` + m);
+      once(/\n(\t+)medium = \$\{ getSubsurfaceMediumFn \}\( objectInfo\.materialIndex \);\n/, (m, tab) => `${m}${tab}mdMaterial = objectInfo.materialIndex;\n`);
+      once(/\n(\t+)var stepWeight = vec3f\( 0\.0 \);\n/, (m, tab) => `${m}${tab}let mdDir = traceRay.direction;\n`);
+      once(/\n(\t+)mediumScattered = true;\n(\t+)isFullyTransmissive = false;\n/, (m, tab) => m + `${tab}gsRough = true;
+${tab}gsCaustic = false;
+${tab}` + gate('glass', `let mdChance = min( 1.0, ${MEDIUM_LIGHT_EVENTS} / f32( max( subsurfaceBounces, 1u ) ) );
+${tab}if ( misEnabled != 0u && \${ rand1 }( \${ RNG_INDEX_RUSSIAN_ROULETTE } ) < mdChance ) {
+
+${tab}	let mdLight = \${ sampleLightFn }( traceRay.origin, \${ rand4 }( \${ RNG_INDEX_DIRECT_LIGHT_SAMPLE } ) );
+${tab}	if ( mdLight.pdf > 0.0 ) {
+
+${tab}		var mdStack = medium.stack;
+${tab}		for ( var mdI = 0u; mdI < 4u; mdI ++ ) {
+
+${tab}			if ( mdStack.ids[ mdI ] == 0xffffffffu ) {
+
+${tab}				mdStack.ids[ mdI ] = mdMaterial;
+${tab}				break;
+
+${tab}			}
+
+${tab}		}
+${tab}		` + test(`${tab}\t\t`, { origin: 'traceRay.origin', dir: 'mdLight.direction', dist: 'mdLight.dist', normal: 'mdLight.direction', primary: 'false', stack: 'mdStack' })
+        + `${tab}		if ( any( gsShadow > vec3f( 0.0 ) ) ) {
+
+${tab}			let mdPhase = \${ henyeyGreensteinPdfFn }( dot( mdDir, mdLight.direction ), medium.anisotropy );
+${tab}			resultColor += vec4f( \${ getDirectLightFn }(
+${tab}				mdLight.pdf, mdLight.emission, mdLight.lightType, vec3f( mdPhase ), mdPhase,
+${tab}				gsShadow, 1.0, throughputColor, bounce + 1u, ${maxBouncesExpr},
+${tab}			) / mdChance, 0.0 );
+
+${tab}		}
+
+${tab}	}
+
+${tab}}
+`));
+      // after a scatter: no light sample on the exit face (glass shadows on – the events' samples brought that light)
+      once(/\n(\t+)if \( isShadowHidden && dot\( lightRec\.direction, hit\.normal \) < 0\.0 \) \{\n/, (m, tab) => `\n${tab}if ( mediumScattered && \${ __GS.mode } != 0u && hit.side < 0.0 && objectInfo.materialIndex == mdMaterial ) {\n\n${tab}\tlightRec.pdf = 0.0;\n\n${tab}}\n` + m.slice(1));
       // __GX (traced Gaussians) is imported by rindr-gaussians, which runs before
       return {
         code: withRindrFeature(`import { GLASS_SHADOW as __GS, GLASS_SHADOW_TEST as __GS_TEST } from ${JSON.stringify(GLASS_SHADOW_MODULE)};\n`
@@ -979,7 +884,7 @@ function lightPassesPatch() {
         const lobe = (statement, k) => swap(statement, `{ let lpE = ${statement.slice('result += '.length, -1)}; result += lpE; lobes[ ${k} ] += lpE; }`);
         lobe('result += surf.clearcoat * clearcoatFresnel * clearcoatSpecular;', 1);
         lobe('result += attenuation * surf.sheen * ${ sheenColorFunc }( ctx.V, ctx.L, ctx.H, surf );', 0);
-        lobe('result += ( 1.0 - surf.metalness ) * surf.transmission * refraction * transmissionTint;', 2);   // tint: rindr-medium + √colour per crossing (0.0.28)
+        lobe('result += ( 1.0 - surf.metalness ) * surf.transmission * refraction * transmissionTint;', 2);   // tint: rindr-openpbr (transmissionTint) + √colour per crossing
         lobe('result += attenuation * ( 1.0 - surf.metalness ) * surf.transmission * reflection;', 1);
         lobe('result += attenuation * mix( ( 1.0 - surf.transmission ) * dielectric, metallic, surf.metalness );', 1);
         lobe('result += attenuation * diffuse;', 0);
@@ -1122,8 +1027,6 @@ ${tab}}${lpT(tab, 'scShadow * scSurf.z * ( 1.0 - scSurf.x ) * throughputColor')}
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * vmSc, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( vmDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );', lpLightSlot('vmLightIndex'), { direct: LP.DIFFUSE });
-      // scattering media (rindr-medium): the path's kind comes from the surface it entered through (glass lobe)
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( mdDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );', lpLightSlot('mdLightIndex'), { direct: LP.DIFFUSE });
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxSeg.rgb, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxCaught, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
@@ -2186,7 +2089,7 @@ function progressPatch() {
 // the env-CDF and frame-budget parts of pathTracerPerfPatch.
 const PT_PATCHES = [
   ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['pathTracerPerf', pathTracerPerfPatch], ['bucket', bucketPatch], ['ptStandIn', ptStandInPatch],
-  ['openPbr', openPbrPatch], ['medium', mediumPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
+  ['openPbr', openPbrPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
   ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['glassSplit', glassSplitPatch], ['nanGuard', nanGuardPatch],
   ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['lightPasses', lightPassesPatch], ['curves', curvesPatch],

@@ -35,6 +35,9 @@
 // Absorption inside glass: the library's way for media on a shadow ray – the stack's media count from the start up to
 // the fog shadow distance, every volume face passed adds (entering) or takes away (leaving) its extinction × (that
 // distance − where it lies) – so a vertex inside glass is not absorbed twice (stack + exit face).
+// Scattering media (milk glass, accurate subsurface – the library's walk; rindr-glass-shadow adds a light sample per
+// scatter event through this test, the medium put on the stack): no bend term, the glass lobe's tint (white for accurate
+// subsurface), at the exit face of such a sample × cos θ out / (η² cos θ in).
 import { uniform } from 'three/tsl';
 import { contextProxy, contextProxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
 import { mediumStackStruct, getShadowMediumDepthFn, getShadowTransmittanceFn, getFogShadowDistanceFn } from 'three-gpu-pathtracer/src/webgpu/nodes/medium.wgsl.js';
@@ -169,6 +172,7 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
 
                     }
 
+                    let gsFirst = ! gsGlassHere;
                     gsGlassHere = true;
                     if ( gsPass == 0u && gsDist < 0.0 ) {
 
@@ -192,7 +196,8 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
                     let gsRp = ( gsCos - gsEta * gsCosT ) / ( gsCos + gsEta * gsCosT );
                     let gsFresnel = clamp( 0.5 * ( gsRs * gsRs + gsRp * gsRp ), 0.0, 1.0 );
                     var gsPassed = gsMaterial.transmission * ( 1.0 - gsFresnel );
-                    let gsTint = gsMaterial.color * gsObject.color.rgb;
+                    // the glass lobe's tint (RINDR's shading model: white for accurate subsurface – the medium brings the colour)
+                    let gsTint = mix( gsMaterial.color * gsObject.color.rgb, vec3f( 1.0 ), gsMaterial.mediumTint );
                     if ( gsThin ) {
 
                         // both faces of a thin wall at once, its colour once
@@ -203,10 +208,24 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
 
                         // light bent away: the more an oblique face would turn the ray, the less of the light on this line
                         // arrives here (it lands elsewhere) – structure and dark rims in the shadow instead of a plain grey
-                        // filter; cos of the bend angle ^ 6. Colour: √ per face, like the library's refraction
-                        let gsTurn = clamp( dot( refract( gsDir, gsN, gsEta ), gsDir ), 0.0, 1.0 );
-                        let gsTurn2 = gsTurn * gsTurn;
-                        gsPassed *= gsTurn2 * gsTurn2 * gsTurn2;
+                        // filter; cos of the bend angle ^ 6 – not in a scattering medium (milk glass, accurate subsurface: the
+                        // light spreads inside anyway; what it scatters away counts in the extinction). Colour: √ per face,
+                        // like the library's refraction
+                        if ( gsMedium.scatterStrength <= 0.0 ) {
+
+                            let gsTurn = clamp( dot( refract( gsDir, gsN, gsEta ), gsDir ), 0.0, 1.0 );
+                            let gsTurn2 = gsTurn * gsTurn;
+                            gsPassed *= gsTurn2 * gsTurn2 * gsTurn2;
+
+                        } else if ( gsFirst && gsHit.side < 0.0 ) {
+
+                            // a light sample from inside the medium (a scatter event of the walk): outside light arrives
+                            // refracted, within the critical cone – per solid angle outside along the straight line
+                            // × cos θ out / ( η² cos θ in ); the library's refraction leaves out the radiance factor η²
+                            // (it cancels between entry and exit), so the medium's radiance is in outside units
+                            gsPassed *= gsEta * gsEta * gsCos / sqrt( max( 1.0 - ( 1.0 - gsCos * gsCos ) * gsEta * gsEta, 1e-8 ) );
+
+                        }
                         gsT *= gsPassed * sqrt( gsTint );
 
                     }

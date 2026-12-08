@@ -17,8 +17,8 @@
 //     the gloss as clearcoat and the scatter colour absorbed over the distance travelled inside: the exact
 //     thickness of the method, thin parts glow, thick ones stay dense. A real random walk (Oct. 2026) took 2–5× the
 //     render time of plastic and came out too dark – dropped as the default; since Oct. 2026 the accurate mode
-//     (`subsurfaceMode`, user's choice: a switch per material) is that walk after OpenPBR (medium.js,
-//     medium-walk.patch.wgsl) – the raster keeps the approximation.
+//     (`subsurfaceMode`, user's choice: a switch per material) is that walk after OpenPBR (medium.js – the path
+//     tracer's own random walk through the volume) – the raster keeps the approximation.
 // Scattering inside glass (OpenPBR transmission_scatter, setTransmissionScatter): milk glass, juice, jade – the same
 // walk in the path tracer; the raster only lets less through and shows the scattered share as a diffuse colour.
 import * as THREE from 'three/webgpu';
@@ -34,7 +34,7 @@ import { OpenPbrLightingModel, coatFrame } from './openpbr-lighting.js';
 import { GRASS_SHADE } from './grass-field.js';
 import { SOAP_IOR, soapThicknessNode, soapSceneCell } from './soap.js';
 import { edgeNormalView } from './edges.js';
-import { transmissionMedium, subsurfaceMedium, colorFromAlbedo } from './medium.js';
+import { transmissionMedium, subsurfaceMedium, colorFromAlbedo, ptFields } from './medium.js';
 
 // A value of the material that its shader reads from the material being drawn (materialReference; `.value` reads and
 // writes the material's own). three builds the nodes once per cache key and shares them between materials – the values
@@ -453,8 +453,7 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
                 thickness: Math.max(this.thickness, 1),   // volume, not a thin wall
                 color: base,
                 mediumTint: 1,
-                mediumAnisotropy: anisotropy,
-                ...subsurfaceMedium(sss, radius, anisotropy),
+                ...ptFields(subsurfaceMedium(sss, radius, anisotropy), anisotropy),
             });
         }
         const gloss = this.roughness < PT_ROUGHNESS;
@@ -486,20 +485,19 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         this._standIn('_scatterKeys', {
             transmission: this.transmission,   // the raster lets less through (below)
             mediumTint: 0,
-            mediumAnisotropy: anisotropy,
-            ...medium,
+            ...ptFields(medium, anisotropy),
         });
         // raster: the scattered share over twice the depth (objects are usually thicker than the depth the colour is
         // given at) is not let through; the colour × the medium's colour (_mediumColor, below – jade green, milk white;
         // blending the material colour instead of multiplying left a white glass pale grey)
-        const s = medium.mediumScatter, a = medium.attenuationColor, depth = medium.attenuationDistance;
-        const albedo = c => s[c] / Math.max(s[c] - Math.log(Math.max(a[c], 1e-6)) / depth, 1e-9);
-        const cloudy = 1 - Math.exp(-2 * depth * (s.r + s.g + s.b) / 3);
+        const s = medium.scatter, ma = medium.absorption, depth = medium.depth;
+        const albedo = c => s[c] / Math.max(s[c] + ma[c], 1e-9);
+        const cloudy = 1 - Math.exp(-2 * depth * (s[0] + s[1] + s[2]) / 3);
         this.transmission *= 1 - cloudy;
         // the colour: the light let through (absorbed over twice the depth) mixed with the scattered light's colour by
         // the scattered share – only the scattered colour made a slightly hazy wheat beer dark brown
-        const tone = c => (1 - cloudy) * a[c] * a[c] + cloudy * colorFromAlbedo(albedo(c), anisotropy);
-        this._mediumColor.value.setRGB(tone('r'), tone('g'), tone('b'), THREE.LinearSRGBColorSpace);
+        const tone = c => (1 - cloudy) * Math.exp(-2 * ma[c] * depth) + cloudy * colorFromAlbedo(albedo(c), anisotropy);
+        this._mediumColor.value.setRGB(tone(0), tone(1), tone(2), THREE.LinearSRGBColorSpace);
     }
 
     // path tracer stand-in fields of one feature (key: where its field names are kept) – the previous ones removed

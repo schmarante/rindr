@@ -10,8 +10,8 @@
 //   wavefront) – fixedJitter 1 = the same offset `jitter` (0–1 per axis) for every pixel of this frame instead of a
 //   random one per pixel: while orbiting with the upscaler with history (motion-upscale.js), which needs to know where
 //   each sample was traced.
-//   mediumKeep: highest survival chance of the Russian roulette inside scattering media and grid volumes
-//   (medium-walk.patch.wgsl, volume-walk.patch.wgsl; the chance follows the throughput, this caps it). 0.98: 2 % of
+//   mediumKeep: highest survival chance of the Russian roulette inside grid volumes
+//   (volume-walk.patch.wgsl; the chance follows the throughput, this caps it). 0.98: 2 % of
 //   the paths in a bright, dense medium are cut per event, the survivors weighted up. A cap of 0.999 (as in a native
 //   renderer, Nov. 2026) was measured: same brightness, but about twice the time per sample in dense milk and more
 //   noise at equal time – kept at 0.98. Test: ?mediumRR=0.999 (any cap 0.5–0.9999).

@@ -19,8 +19,20 @@
 // - meshes of the raster view only are hidden in the path tracer: cloud meshes (their volume is traced), splats,
 //   helper meshes with userData.ptHidden (wool fibre shells, fading grass) – their object record's visible word set to 0
 //   after the library wrote it (hook on PathtracerBVHComputeData.writeMaterialData, no source patch)
+// - OpenPBR beyond the library's glTF model (rindr-openpbr, docs/material-format.md): RINDR's material struct is the
+//   library's with our fields appended (coat colour / IOR / darkening / anisotropy, the OpenPBR maps without a slot
+//   there, the medium tint) – the library's buffer re-spaced in writeMaterialsBuffer; the surface record's extra fields
+//   (structs.wgsl.js patch) set in the getSurfaceRecord wrapper; the metal edge after OpenPBR's F82-tint as the model's
+//   conductorFresnel; the BSDF changes themselves are source patches of GLTFShadingModel (astro.config.mjs)
+// - transmission colour / depth maps (OpenPBR transmission_color / _depth per pixel): the library's media take their
+//   extinction per material (getMaterialMedium) – the value at the point a path last hit such a material from the
+//   front (where it enters) stands in for the material's constants until the next such hit (one slot per invocation,
+//   private variables; shadow rays crossing the material use it too, so entry and exit of the medium bookkeeping match)
 import { GLTFShadingModel } from 'three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js';
-import { materialMediumStruct, hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { StructTypeNode } from 'three/webgpu';
+import { wgsl } from 'three/tsl';
+import { materialMediumStruct, hitRecordStruct, materialStruct as libraryMaterialStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { schlickFresnelVecFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
 import { getMaterialExtinctionFn } from 'three-gpu-pathtracer/src/webgpu/nodes/medium.wgsl.js';
 import { contextProxy, contextProxyFn, wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { getSurfaceRecordFunc, getHitOpacityFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
@@ -42,6 +54,54 @@ const FOG_VOLUME_WORD = 65;
 const RECORD_VISIBLE_WORD = 32;
 const RECORD_EDGE_WORD = 37;
 
+// RINDR's material fields, appended to the library's struct (first member 4-aligned: starts right at its padded end)
+export const OPENPBR_MAPS = ['diffuseRoughnessMap', 'coatColorMap', 'coatIorMap', 'coatDarkeningMap', 'attenuationColorMap', 'attenuationDistanceMap'];
+const RINDR_MAPS = ['coatAnisotropyMap', ...OPENPBR_MAPS];
+const RINDR_MEMBERS = {
+    coatColor: 'vec3', coatIor: 'float',
+    coatDarkening: 'float', coatAnisotropy: 'float', coatAnisotropyRotation: 'float',
+    mediumTint: 'float',   // 1: the glass lobe does not tint (accurate subsurface – the medium brings the colour)
+    ...Object.fromEntries(RINDR_MAPS.map(k => [k, 'int'])),
+    rindrPad0: 'int',
+    ...Object.fromEntries(RINDR_MAPS.map(k => [`${k}Transform`, 'mat3'])),
+};
+const LIBRARY_LENGTH = libraryMaterialStruct.getLength();
+const RINDR_OFFSET = {};
+const RINDR_LENGTH = (() => {
+    const size = { float: 1, int: 1, vec3: 3, mat3: 12 }, align = { float: 1, int: 1, vec3: 4, mat3: 4 };
+    let o = LIBRARY_LENGTH;
+    for (const [key, type] of Object.entries(RINDR_MEMBERS)) {
+        o = Math.ceil(o / align[type]) * align[type];
+        RINDR_OFFSET[key] = o;
+        o += size[type];
+    }
+    return Math.ceil(o / 4) * 4;
+})();
+const rindrMaterialStruct = new StructTypeNode({ ...Object.fromEntries(libraryMaterialStruct.membersLayout.map(m => [m.name, m.type])), ...RINDR_MEMBERS }, 'Material');
+if (rindrMaterialStruct.getLength() !== RINDR_LENGTH) console.error(`pt-shading: material struct ${rindrMaterialStruct.getLength()} words instead of ${RINDR_LENGTH} (three-gpu-pathtracer changed?)`);
+
+// OpenPBR F82-tint for metals: Schlick, pulled towards specular × Schlick at mu = 1/7 (the "82°" point) – white = exactly
+// Schlick (the library's conductor without tint)
+const f82ConductorFresnelFunc = wgslTagFn/* wgsl */`
+    fn rindrConductorFresnel( VdotH: f32, f0: vec3f, specular: vec3f ) -> vec3f {
+
+        let mu = abs( VdotH );
+        let schlick = ${ schlickFresnelVecFunc }( mu, f0, vec3f( 1.0 ) );
+        let muBar = 1.0 / 7.0;
+        let schlickBar = ${ schlickFresnelVecFunc }( muBar, f0, vec3f( 1.0 ) );
+        let b = schlickBar * ( vec3f( 1.0 ) - specular );
+        let w = mu * pow( 1.0 - mu, 6.0 ) / ( muBar * pow( 1.0 - muBar, 6.0 ) );
+        return clamp( schlick - w * b, vec3f( 0.0 ), vec3f( 1.0 ) );
+
+    }
+`;
+
+// the per-pixel transmission colour / depth of the medium a path last entered (rgb, a = distance) and its material + 1
+const MEDIUM_MAP = wgsl(/* wgsl */`
+var<private> rindrMediumMap: vec4f;
+var<private> rindrMediumMapMaterial: u32;
+`);
+
 const rasterOnly = o => !!(o?.material?.userData?.cloud || o?.userData?.ptHidden || o?.isSplat);
 const writeMaterialData = PathtracerBVHComputeData.prototype.writeMaterialData;
 PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffset, targetBuffer) {
@@ -54,20 +114,29 @@ PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffs
 
 export class RindrShadingModel extends GLTFShadingModel {
     constructor(options) {
-        super(options);
+        super({ conductorFresnel: f82ConductorFresnelFunc, ...options });
         this.materialGraphOutputs = [];   // the library's node graph tracing – off for now (see above)
     }
 
     updateFunctions() {
         super.updateFunctions();
-        // as the library's, with only fogVolume 1 its fog – 2–6 are RINDR's special materials (ptVolume)
+        this.structs.material = rindrMaterialStruct;
+        // as the library's, with only fogVolume 1 its fog – 2–6 are RINDR's special materials (ptVolume); the extinction
+        // of a material with transmission colour / depth maps from the point the path entered it (see above)
         const materials = contextProxy('shadingModel.storage.materials');
         this.fns.getMaterialMedium = wgslTagFn/* wgsl */`
+            ${ [MEDIUM_MAP] }
             fn getMaterialMedium( materialIndex: u32 ) -> ${ materialMediumStruct } {
 
                 let material = &${ materials }[ materialIndex ];
                 var medium: ${ materialMediumStruct };
-                medium.extinction = ${ getMaterialExtinctionFn }( material.attenuationColor, material.attenuationDistance );
+                var attenuation = vec4f( material.attenuationColor, material.attenuationDistance );
+                if ( rindrMediumMapMaterial == materialIndex + 1u ) {
+
+                    attenuation = rindrMediumMap;
+
+                }
+                medium.extinction = ${ getMaterialExtinctionFn }( attenuation.rgb, attenuation.a );
                 medium.fogVolume = material.fogVolume == 1;
                 medium.multiscatterColor = material.multiscatterColor;
                 medium.scatterStrength = material.scatterStrength;
@@ -94,6 +163,14 @@ export class RindrShadingModel extends GLTFShadingModel {
         `;
         // the library's surface record (built as GLTFShadingModel.updateFunctions does – its members are proxies that
         // resolve to whatever is assigned, so the assigned one cannot be wrapped), then RINDR's changes to it
+        const attributes = contextProxy('bvhData.structs.attributes');
+        const sampleMap = wgslTagFn/* wgsl */`
+            fn rindrSampleMap( map: i32, transform: mat3x3f, vertexData: ${ attributes } ) -> vec4f {
+
+                return ${ this.fns.sampleTexel }( ( transform * vec3f( ${ contextProxyFn('bvhData.fns.getUvFromChannel') }( vertexData, map ), 1.0 ) ).xy, map, 0 );
+
+            }
+        `;
         const surfaceRecord = getSurfaceRecordFunc({
             materialStruct: this.structs.material,
             surfaceRecordStruct: this.structs.surfaceRecord,
@@ -115,7 +192,95 @@ export class RindrShadingModel extends GLTFShadingModel {
                 blurRoughness: f32,
             ) -> ${ this.structs.surfaceRecord } {
 
+                ${ [MEDIUM_MAP] }
                 var surf = ${ surfaceRecord }( material, objectColor, vertexData, hit, view, blurRoughness );
+
+                // OpenPBR (rindr-openpbr): base_diffuse_roughness per pixel × the map's red channel (three.js r187 raster: the same)
+                if ( material.diffuseRoughnessMap != -1 ) {
+
+                    surf.diffuseRoughness *= ${ sampleMap }( material.diffuseRoughnessMap, material.diffuseRoughnessMapTransform, vertexData ).r;
+
+                }
+
+                // coat colour, IOR, darkening – colour and darkening multiply their maps, the IOR map carries 0..1 = 1.0..3.0
+                surf.coatIor = max( material.coatIor, 1.0 );
+                surf.coatColor = material.coatColor;
+                surf.coatDarkening = material.coatDarkening;
+                if ( material.coatColorMap != -1 ) {
+
+                    surf.coatColor *= ${ sampleMap }( material.coatColorMap, material.coatColorMapTransform, vertexData ).rgb;
+
+                }
+                if ( material.coatIorMap != -1 ) {
+
+                    surf.coatIor = 1.0 + 2.0 * ${ sampleMap }( material.coatIorMap, material.coatIorMapTransform, vertexData ).r;
+
+                }
+                if ( material.coatDarkeningMap != -1 ) {
+
+                    surf.coatDarkening *= ${ sampleMap }( material.coatDarkeningMap, material.coatDarkeningMapTransform, vertexData ).r;
+
+                }
+
+                // coat_roughness_anisotropy: alpha_t = r² sqrt( 2 / ( 1 + ( 1 - a )² ) ), alpha_b = ( 1 - a ) alpha_t; strength and
+                // direction the material's, per pixel × its map (RG direction turns the rotation, B strength – swirl marks)
+                var coatA = clamp( material.coatAnisotropy, 0.0, 1.0 );
+                var coatDir = vec2f( cos( material.coatAnisotropyRotation ), sin( material.coatAnisotropyRotation ) );
+                if ( material.coatAnisotropyMap != -1 ) {
+
+                    let coatTex = ${ sampleMap }( material.coatAnisotropyMap, material.coatAnisotropyMapTransform, vertexData );
+                    let coatMd = coatTex.rg * 2.0 - vec2f( 1.0 );
+                    coatA *= coatTex.b;
+                    if ( length( coatMd ) > 1e-5 ) {
+
+                        let d = normalize( coatMd );
+                        coatDir = vec2f( coatDir.x * d.x - coatDir.y * d.y, coatDir.y * d.x + coatDir.x * d.y );
+
+                    }
+
+                }
+                let coatAlphaT = min( surf.clearcoatRoughness * surf.clearcoatRoughness * sqrt( 2.0 / ( 1.0 + ( 1.0 - coatA ) * ( 1.0 - coatA ) ) ), 1.0 );
+                surf.coatAlpha = vec2f( coatAlphaT, max( ( 1.0 - coatA ) * coatAlphaT, 1e-4 ) );
+                // the coat's frame along its own tangent (OpenPBR geometry_coat_tangent: the surface tangent turned by the
+                // coat's rotation) – the library's is an arbitrary frame around the coat normal (isotropic)
+                if ( surf.clearcoat > 0.0 && coatA > 0.0 && length( vertexData.tangent.xyz ) > 0.0 && vertexData.tangent.w != 0.0 ) {
+
+                    let cn = surf.clearcoatNormal;
+                    let ct = normalize( vertexData.tangent.xyz - cn * dot( cn, vertexData.tangent.xyz ) );
+                    let cb = cross( cn, ct ) * vertexData.tangent.w;
+                    surf.clearcoatBasis = mat3x3f( ct * coatDir.x + cb * coatDir.y, cb * coatDir.x - ct * coatDir.y, cn );
+                    surf.clearcoatInvBasis = transpose( surf.clearcoatBasis );
+
+                }
+
+                // the fuzz weight alone (OpenPBR fuzz_weight): a node graph drives it through sheenColorMap (weight × the map's
+                // strongest channel relative to the colour's)
+                let fuzzBase = max( max( material.sheenColor.r, material.sheenColor.g ), material.sheenColor.b );
+                surf.fuzzWeight = material.sheen * select( 1.0, clamp( max( max( surf.sheenColor.r, surf.sheenColor.g ), surf.sheenColor.b ) / max( fuzzBase, 1e-4 ), 0.0, 1.0 ), fuzzBase > 1e-4 );
+
+                // the glass lobe's tint: the base colour, white for accurate subsurface (the medium brings the colour)
+                surf.transmissionTint = mix( surf.color, vec3f( 1.0 ), material.mediumTint );
+
+                // transmission colour / depth per pixel (OpenPBR transmission_color / _depth: × the attenuation colour / distance) –
+                // where the path enters, for the medium it enters (getMaterialMedium)
+                if ( hit.side > 0.0 && ( material.attenuationColorMap != -1 || material.attenuationDistanceMap != -1 ) ) {
+
+                    var mapColor = material.attenuationColor;
+                    var mapDistance = material.attenuationDistance;
+                    if ( material.attenuationColorMap != -1 ) {
+
+                        mapColor *= ${ sampleMap }( material.attenuationColorMap, material.attenuationColorMapTransform, vertexData ).rgb;
+
+                    }
+                    if ( material.attenuationDistanceMap != -1 ) {
+
+                        mapDistance *= max( ${ sampleMap }( material.attenuationDistanceMap, material.attenuationDistanceMapTransform, vertexData ).r, 1e-3 );
+
+                    }
+                    rindrMediumMap = vec4f( mapColor, mapDistance );
+                    rindrMediumMapMaterial = u32( ${ contextProxy('bvhData.storage.objects') }[ hit.objectIndex ].materialIndex ) + 1u;
+
+                }
                 ${ rindrFeature('soap')/* wgsl */`
                 // soap film: thickness (nm) from the swirl noise in world space
                 if ( material.fogVolume == 5 ) {
@@ -139,13 +304,33 @@ export class RindrShadingModel extends GLTFShadingModel {
         return super.updateMaterials(root, renderer);
     }
 
-    // the data of each material from its stand-in; our special materials' code (ptVolume) into the fogVolume word
+    // the data of each material from its stand-in; our special materials' code (ptVolume) into the fogVolume word; RINDR's
+    // fields: the library writes its struct back to back (its own length) into a buffer of ours – spread out, then ours
     writeMaterialsBuffer(materials) {
         const standIns = materials.map(m => kernelFeatures.see(ptStandIn(m), m));
         const result = super.writeMaterialsBuffer(standIns);
         const length = this.structs.material.proxyNode.getLength();
         const data = result.materialData;
-        standIns.forEach((m, i) => { if (m.ptVolume) data[i * length + FOG_VOLUME_WORD] = m.ptVolume; });
+        const floats = new Float32Array(data.buffer, data.byteOffset, data.length);
+        for (let i = standIns.length - 1; i > 0; i--) data.copyWithin(i * length, i * LIBRARY_LENGTH, (i + 1) * LIBRARY_LENGTH);
+        const field = (m, key, def) => this.getField(m, key, def);
+        standIns.forEach((m, i) => {
+            const base = i * length;
+            if (m.ptVolume) data[base + FOG_VOLUME_WORD] = m.ptVolume;
+            floats.fill(0, base + LIBRARY_LENGTH, base + length);
+            const at = key => base + RINDR_OFFSET[key];
+            const coat = m.coatColor;
+            floats.set(coat ? [coat.r, coat.g, coat.b] : [1, 1, 1], at('coatColor'));
+            floats[at('coatIor')] = field(m, 'coatIor', 1.5);
+            floats[at('coatDarkening')] = field(m, 'coatDarkening', 0);
+            floats[at('coatAnisotropy')] = field(m, 'coatAnisotropy', 0);
+            floats[at('coatAnisotropyRotation')] = field(m, 'coatAnisotropyRotation', 0);
+            floats[at('mediumTint')] = field(m, 'mediumTint', 0);
+            for (const key of RINDR_MAPS) {
+                data[at(key)] = this.getTextureDescriptor(m, key);
+                this.writeTextureMatrixToArray(m, key, floats, at(`${key}Transform`));
+            }
+        });
         return result;
     }
 
