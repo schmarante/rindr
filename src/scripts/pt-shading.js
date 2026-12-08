@@ -31,10 +31,19 @@
 // - texture filtering by ray cones (texture-lod.js, pt-texture-lod.js): RINDR's atlas with the mip tiles and its
 //   sampleTexel; the cone of the path and the footprint of the hit set before the surface is read, cleared after (every
 //   other read – shadow rays, alpha tests, emissive triangles – at full resolution)
+// - wool (wool.js, wool-pt.js; rindr-wool): the BVH bounds of wool geometries hold the fibres (getBVH wrapped – also the
+//   BVHs the library builds itself); the colour factor of a fibre hit (the megakernel's hit, rindrWoolSetTint) and the
+//   sheen like the raster's shells in the getSurfaceRecord wrapper; kernel feature 'wool'
+// - hair (curves/; rindr-curves): the object flag in the record's spare word 38 (writeMaterialData hook), the BVH bounds
+//   grown by the fibre radius (getBVH), the piece a hit leaves (CURVE_SKIP – the ray test passes it), the hair model's
+//   frame and parameters in the surface record, and bsdfSample / bsdfEvalPdf wrapped: hair hits scatter by the hair model
+//   (curves/hair-bsdf.js) – the library's own functions are kept from their assignment (reading this.fns gives proxies
+//   that resolve to whatever is assigned: wrapping those recursed endlessly); kernel feature 'curves'
 import { GLTFShadingModel } from 'three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js';
+import { rand1, rand2, RNG_INDEX_SCATTER_TYPE, RNG_INDEX_SCATTER_DIRECTION } from 'three-gpu-pathtracer/src/webgpu/nodes/random.wgsl.js';
 import { StructTypeNode } from 'three/webgpu';
 import { wgsl } from 'three/tsl';
-import { materialMediumStruct, hitRecordStruct, materialStruct as libraryMaterialStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { materialMediumStruct, hitRecordStruct, scatterRecordStruct, materialStruct as libraryMaterialStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
 import { schlickFresnelVecFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
 import { getMaterialExtinctionFn } from 'three-gpu-pathtracer/src/webgpu/nodes/medium.wgsl.js';
 import { contextProxy, contextProxyFn, wgslTagFn } from 'three-mesh-bvh/webgpu';
@@ -50,14 +59,21 @@ import { ported } from './pt-ported.js';
 import { emits } from './emitters.js';
 import { RindrAtlasTexture, TEX_LOD_CONE } from './pt-texture-lod.js';
 import { TEX_LOD, uvScaleLod } from './texture-lod.js';
+import { WOOL_PT } from './materials/wool-pt.js';
+import { woolBounds } from './materials/wool-bounds.js';
+import { growCurveBounds } from './curves/curve-mesh.js';
+import { CURVE_SKIP } from './curves/curve-pt.js';
+import { HAIR_PT } from './curves/hair-bsdf.js';
 
 // the struct's fogVolume field (an int, after "transparent"): word 65 of a material (GLTFShadingModel.writeMaterialsBuffer)
 const FOG_VOLUME_WORD = 65;
 // the object record's "visible" word (PathtracerBVHComputeData: RECORD_VISIBLE_WORD – not exported; check on every
 // update that the library still writes it there); its spare words _alignment0 … 2 (37–39) are ours: 37 the block of the
-// geometry's rounded edges (edges.js – the megakernel reads objectInfo._alignment0, rindr-edges)
+// geometry's rounded edges (edges.js – the megakernel reads objectInfo._alignment0, rindr-edges), 38 hair (1: the
+// triangles are curve pieces – objectInfo._alignment1, rindr-curves); 39 free
 const RECORD_VISIBLE_WORD = 32;
 const RECORD_EDGE_WORD = 37;
+const RECORD_CURVE_WORD = 38;
 
 // RINDR's material fields, appended to the library's struct (first member 4-aligned: starts right at its padded end)
 export const OPENPBR_MAPS = ['diffuseRoughnessMap', 'coatColorMap', 'coatIorMap', 'coatDarkeningMap', 'attenuationColorMap', 'attenuationDistanceMap'];
@@ -115,6 +131,23 @@ PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffs
     const words = new Uint32Array(targetBuffer), record = writeOffset * this.structs.objectRecord.getLength();
     if (rasterOnly(info.object)) words[record + RECORD_VISIBLE_WORD] = 0;
     if (ported('edges')) words[record + RECORD_EDGE_WORD] = edgeBase(info.object.geometry);
+    if (ported('curves')) words[record + RECORD_CURVE_WORD] = info.object.userData?.ptCurves ? 1 : 0;
+};
+
+// the BVH of an object (its geometry's, or the one the library builds when there is none – also asynchronously): bounds
+// grown over wool fibres (wool-bounds.js – tight again once a geometry carries no wool) and around hair pieces by their
+// radius (growCurveBounds) – the traversal never reaches a fibre outside them. Called at every scene build, for every
+// object and instance (several times each: both are idempotent)
+const getBVH = PathtracerBVHComputeData.prototype.getBVH;
+PathtracerBVHComputeData.prototype.getBVH = function (object, instanceId, rangeTarget) {
+    const fit = bvh => {
+        if (!bvh) return bvh;
+        if (ported('wool')) woolBounds(object, bvh);
+        if (ported('curves') && object.userData?.ptCurves && !bvh._rindrCurves) growCurveBounds(bvh);
+        return bvh;
+    };
+    const bvh = getBVH.call(this, object, instanceId, rangeTarget);
+    return bvh instanceof Promise ? bvh.then(fit) : fit(bvh);
 };
 
 export class RindrShadingModel extends GLTFShadingModel {
@@ -126,7 +159,14 @@ export class RindrShadingModel extends GLTFShadingModel {
     }
 
     updateFunctions() {
-        super.updateFunctions();
+        // the library's own functions as assigned (this.fns hands out proxies that resolve to the current assignment)
+        const fns = this.fns, own = {};
+        this.fns = new Proxy(fns, { set(target, key, value) { own[key] = value; target[key] = value; return true; } });
+        try {
+            super.updateFunctions();
+        } finally {
+            this.fns = fns;
+        }
         this.structs.material = rindrMaterialStruct;
         // as the library's, with only fogVolume 1 its fog – 2–6 are RINDR's special materials (ptVolume); the extinction
         // of a material with transmission colour / depth maps from the point the path entered it (see above)
@@ -201,6 +241,7 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 ${ [MEDIUM_MAP] }
                 ${ [TEX_LOD.decl] }
+                ${ [WOOL_PT.tint] }
                 // texture filtering: the footprint of this hit (uv channel of the first map the material has)
                 var uvMap = material.map;
                 uvMap = select( uvMap, material.normalMap, uvMap == -1 );
@@ -306,8 +347,94 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 ` }
+                ${ ported('wool') ? rindrFeature('wool')/* wgsl */`
+                // wool (wool-pt.js): a fibre hit darker towards the roots, tinted per fibre (the factor from the hit –
+                // rindrWoolSetTint), the sheen in the colour like the raster's shells
+                if ( material.fogVolume == 4 && rindrWoolTint > 0.0 ) {
+
+                    surf.color = min( surf.color * rindrWoolTint, vec3f( 1.0 ) );
+                    surf.sheenColor = min( surf.color * ${ WOOL_PT.sheen }, vec3f( 1.0 ) );
+
+                }
+                rindrWoolTint = 0.0;
+                ` : '' }
+                ${ ported('curves') ? rindrFeature('curves')/* wgsl */`
+                // hair (curves/): the piece this hit leaves (the ray test passes it and its neighbours on the hair – for the
+                // light samples and the next bounce; 0 for other surfaces), the hair model's frame (x along the fibre, z
+                // across it towards the viewer) and parameters (rindrHair: on, h = offset across the fibre, β_m from the
+                // roughness, β_n from the sheen roughness; rindrHairSigma: absorption from the colour – Chiang et al. – and
+                // η from the IOR) – every material on hair scatters as hair
+                let hairPiece = ${ contextProxy('bvhData.storage.objects') }[ hit.objectIndex ]._alignment1 != 0u;
+                ${ CURVE_SKIP } = select( vec4u( 0u ), vec4u( u32( hit.objectIndex ) + 1u, hit.indices.x, hit.indices.y, 0u ), hairPiece );
+                if ( hairPiece ) {
+
+                    let hT = normalize( vertexData.tangent.xyz );
+                    var hZ = view - hT * dot( view, hT );
+                    hZ = select( hit.normal, normalize( hZ ), dot( hZ, hZ ) > 1e-12 );
+                    let hY = cross( hZ, hT );
+                    surf.normalBasis = mat3x3f( hT, hY, hZ );
+                    surf.normalInvBasis = transpose( surf.normalBasis );
+                    let hBn = clamp( surf.sheenRoughness, 0.05, 1.0 );
+                    let hF = 5.969 - 0.215 * hBn + 2.532 * hBn * hBn - 10.73 * hBn * hBn * hBn + 5.574 * hBn * hBn * hBn * hBn + 0.245 * hBn * hBn * hBn * hBn * hBn;
+                    let hLog = log( max( surf.color, vec3f( 1e-4 ) ) ) / hF;
+                    surf.rindrHair = vec4f( 1.0, clamp( dot( hit.normal, hY ), - 1.0, 1.0 ), clamp( surf.roughness, 0.02, 1.0 ), hBn );
+                    surf.rindrHairSigma = vec4f( hLog * hLog, max( surf.ior, 1.01 ) );
+
+                }
+                ` : '' }
                 rindrTexLod = vec3f( 0.0 );   // every later read at full resolution (shadow rays, alpha tests …)
                 return surf;
+
+            }
+        `;
+        if (ported('curves')) this._hairFunctions(own);
+    }
+
+    // hair hits (rindrHair.x set in the surface record) scatter by the hair model; everything else by the library's BSDF
+    // (its own functions, kept from their assignment). Values as the library takes them: f · cos and the pdf in solid
+    // angle. Without hair in the scene: only the library's call
+    _hairFunctions(own) {
+        const surfaceRecord = this.structs.surfaceRecord;
+        this.fns.bsdfSample = wgslTagFn/* wgsl */`
+            fn rindrBsdfSample( hit: ${ hitRecordStruct }, surf: ${ surfaceRecord }, worldWo: vec3f ) -> ${ scatterRecordStruct } {
+
+                ${ rindrFeature('curves')/* wgsl */`
+                if ( surf.rindrHair.x > 0.5 ) {
+
+                    var result: ${ scatterRecordStruct };
+                    let wo = normalize( surf.normalInvBasis * worldWo );
+                    let hs = ${ HAIR_PT.sample }( wo, surf.rindrHair.y, surf.rindrHairSigma.xyz, surf.rindrHair.z, surf.rindrHair.w, ${ HAIR_PT.alpha }, surf.rindrHairSigma.w, ${ rand1 }( ${ RNG_INDEX_SCATTER_TYPE } ), ${ rand2 }( ${ RNG_INDEX_SCATTER_DIRECTION } ) );
+                    result.direction = normalize( surf.normalBasis * hs[ 0 ].xyz );
+                    result.pdf = hs[ 0 ].w;
+                    result.color = hs[ 1 ].xyz;
+                    result.isTransmissive = false;
+                    return result;
+
+                }
+                ` }
+                return ${ own.bsdfSample }( hit, surf, worldWo );
+
+            }
+        `;
+        this.fns.bsdfEvalPdf = wgslTagFn/* wgsl */`
+            fn rindrBsdfEvalPdf( hit: ${ hitRecordStruct }, surf: ${ surfaceRecord }, worldWo: vec3f, worldWi: vec3f ) -> ${ scatterRecordStruct } {
+
+                ${ rindrFeature('curves')/* wgsl */`
+                if ( surf.rindrHair.x > 0.5 ) {
+
+                    var result: ${ scatterRecordStruct };
+                    let wo = normalize( surf.normalInvBasis * worldWo );
+                    let wi = normalize( surf.normalInvBasis * worldWi );
+                    let e = ${ HAIR_PT.eval }( wo, wi, surf.rindrHair.y, surf.rindrHairSigma.xyz, surf.rindrHair.z, surf.rindrHair.w, ${ HAIR_PT.alpha }, surf.rindrHairSigma.w );
+                    result.direction = worldWi;
+                    result.color = e.xyz;
+                    result.pdf = e.w;
+                    result.isTransmissive = false;
+                    return result;
+
+                }
+                ` }
+                return ${ own.bsdfEvalPdf }( hit, surf, worldWo, worldWi );
 
             }
         `;

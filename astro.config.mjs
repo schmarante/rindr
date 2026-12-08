@@ -464,7 +464,7 @@ ${tab}}
       // next event estimation: the library's call inlined with our test
       let maxBouncesExpr = 'maxBounces';
       once(/\n(\t+)let directLight = \$\{ getLightContributionFn \}\( lightRec, lightEvalColor, lightEvalPdf, shadowHitPoint, shadowHitNormal, shadowStack, throughputColor, bounce, ([^\n]+) \);/,
-        (m, tab, maxBounces) => (maxBouncesExpr = maxBounces, `\n${tab}`) + gate('glass,gaussians,caustics', `var directLight = vec3f( 0.0 );
+        (m, tab, maxBounces) => (maxBouncesExpr = maxBounces, `\n${tab}`) + gate('glass,gaussians,caustics,volume', `var directLight = vec3f( 0.0 );
 ${tab}if ( lightEvalPdf > 0.0 ) {
 
 ${tab}	// RINDR glass shadows (glass-shadow.js): the light through glass, with the full MIS weight (its bsdf-sampled
@@ -1248,10 +1248,11 @@ ${tab}}${m}`);
 }
 
 // Cloud volumes (src/scripts/clouds.js, cloud-pt.js – fails loudly if the library changed, check on every update):
-// - megakernel: a hit on a volume box (cloud proxy ptVolume 3, splat volume ptVolume 6) runs the shared volume walk
-//   (volume-walk.patch.wgsl), right after the material is read; its light samples carry a //@glass-shadow marker
-//   (rindr-glass-shadow runs after this plugin)
-// - BVHComputeData: meshes with a cloud material are left out like invisible ones – the proxy stands in for them
+// - megakernel: a hit on a volume box (cloud proxy and grid volume ptVolume 3, splat volume ptVolume 6) runs the shared
+//   volume walk (volume-walk.patch.wgsl), right after the material is read; its light samples carry a //@glass-shadow
+//   marker (rindr-glass-shadow runs after this plugin; its shadow test takes the volumes' transmittance – glass-shadow.js)
+// - the meshes with a cloud material are hidden in the path tracer (RINDR's shading model, pt-shading.js) – the proxy
+//   stands in for them
 const CLOUD_PT_MODULE = fileURLToPath(new URL('./src/scripts/materials/cloud-pt.js', import.meta.url));
 // one walk for all participating media – cloud volumes (ptVolume 3) and the splat volume (ptVolume 6,
 // src/scripts/splat/splat-volume.js, splat-pt.js): src/scripts/volume-pt.js + volume-walk.patch.wgsl
@@ -1434,50 +1435,72 @@ function cloudPatch() {
     enforce: 'pre',
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
-      const replaceOnce = (from, to, name) => {
-        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-cloud: ${from} not found exactly once in ${name} (three-gpu-pathtracer / three-mesh-bvh changed?)`);
-        code = code.replace(from, to);
-      };
-      if (file.endsWith('three-mesh-bvh/src/webgpu/BVHComputeData.js')) {
-        // ptHidden: helper meshes of the raster only (wool fibre shells, wool.js; fading out grass)
-        replaceOnce('let visible = isObjectVisible( object );', () => 'let visible = isObjectVisible( object ) && ! object.material?.userData?.cloud && ! object.userData?.ptHidden && ! object.isSplat;', 'BVHComputeData.js');
-        return { code, map: null };
-      }
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      replaceOnce(/\n\t+materialInfo\.opacity \*= objectInfo\.color\.a;\n/, m => m + gate('volume', readFileSync(VOLUME_WALK_PATCH, 'utf8')), 'PathTracerMegaKernel.js');
-      return { code: `import { CLOUD_PT as __CLOUD } from ${JSON.stringify(CLOUD_PT_MODULE)};\nimport { SPLAT_PT as __SPLAT } from ${JSON.stringify(SPLAT_PT_MODULE)};\nimport { VOLUME_PT as __VOL } from ${JSON.stringify(VOLUME_PT_MODULE)};\n` + code, map: null };
+      const anchor = /\n\t+let materialInfo = \$\{ materialsStorage \}\[ objectInfo\.materialIndex \];\n/;
+      if ((code.match(new RegExp(anchor.source, 'g')) || []).length !== 1) this.error('rindr-cloud: materialInfo not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
+      code = code.replace(anchor, m => m + gate('volume', readFileSync(VOLUME_WALK_PATCH, 'utf8').replace(/^(\/\/[^\n]*\n)+/, '')));
+      return { code: withRindrFeature(`import { CLOUD_PT as __CLOUD } from ${JSON.stringify(CLOUD_PT_MODULE)};\nimport { SPLAT_PT as __SPLAT } from ${JSON.stringify(SPLAT_PT_MODULE)};\nimport { VOLUME_PT as __VOL } from ${JSON.stringify(VOLUME_PT_MODULE)};\n` + code), map: null };
     },
   };
 }
 
 // Wool fibres (src/scripts/materials/wool.js, wool-pt.js – fails loudly if the library changed, check on every update):
-// - PathtracerBVHComputeData (the path tracer's ray test): a triangle of a wool mesh (ptVolume 4) also tests its shells
-//   and keeps fibre hits only (wool-hit.patch.wgsl); the fibre length in local units is set when the ray enters the
-//   object
-// - BVHComputeData.getBVH: the BVH bounds of wool geometries hold the fibres (wool-bounds.js)
-// - megakernel: a fibre hit is shaded at the fibre (position, facing normal), darker towards the roots, tinted
+// - PathtracerBVHComputeData (the path tracer's ray tests): a triangle of a wool mesh (ptVolume 4) also tests its shells
+//   and keeps fibre hits only (wool-hit.patch.wgsl) – in the first-hit test (camera, bounces, the glass-shadow walk, the
+//   volume walk) and in the library's shadow test (a fibre stops the light like an opaque face); the fibre length in
+//   local units is set when the ray enters the object (from its material: fogVolume 4, iridescenceThicknessMinimum).
+//   Kernel feature 'wool' (rindrFeature – the library rebuilds its kernels when the set changes, the ray test with them)
+// - the BVH bounds of wool geometries hold the fibres: RINDR's shading model wraps PathtracerBVHComputeData.getBVH
+//   (pt-shading.js, wool-bounds.js – no source patch)
+// - megakernel: a fibre hit is shaded at the fibre (position, facing normal) – its colour factor (darker towards the
+//   roots, tinted per fibre) goes to RINDR's surface record (rindrWoolSetTint → pt-shading.js: colour, sheen)
 const WOOL_PT_MODULE = fileURLToPath(new URL('./src/scripts/materials/wool-pt.js', import.meta.url));
-const WOOL_BOUNDS_MODULE = fileURLToPath(new URL('./src/scripts/materials/wool-bounds.js', import.meta.url));
 const WOOL_HIT_PATCH = fileURLToPath(new URL('./src/scripts/materials/wool-hit.patch.wgsl', import.meta.url));
 const WOOL_SHADE = `
 						// RINDR wool (wool.js, wool-pt.js): a fibre hit lies above the base triangle – shaded there; the surface
 						// below (seen between the fibres and where shells part at hard edges) in the colour of the roots
 						if ( materialInfo.fogVolume == 4 ) {
 
-							let wlHit = traceOrigin + ray.direction * hitResult.dist;
-							let wlShade = \${ __WOOL.shade }( wlHit, vertexData.position.xyz, objectInfo.inverseMatrixWorld, ray.direction, max( materialInfo.iridescenceThicknessMinimum, 1e-9 ) );
+							let wlHit = traceOrigin + ray.direction * hit.dist;
+							let wlShade = \${ __WOOL.shade }( wlHit, vertexData.position, objectInfo.inverseMatrixWorld, ray.direction, max( materialInfo.iridescenceThicknessMinimum, 1e-9 ) );
 							if ( wlShade.x > 0.0 ) {
 
-								vertexData.position = vec4f( wlHit, 1.0 );
-								vertexData.normal = vec4f( hitResult.normal, 0.0 );
+								vertexData.position = wlHit;
+								vertexData.normal = vec4f( hit.normal, 0.0 );
 
 							}
-							materialInfo.color = min( materialInfo.color * wlShade.y, vec3f( 1.0 ) );
-							materialInfo.sheenColor = min( materialInfo.color * \${ __WOOL.sheen }, vec3f( 1.0 ) );   // like the raster's shells
+							\${ __WOOL.setTint }( wlShade.y );
 
 						}
 `;
+// the fibre test (wool-hit.patch.wgsl) in a ray test: the first hit keeps the nearest fibre; a shadow ray stops at the
+// first fibre (objects hidden from shadow rays pass)
+function woolHit(shadow) {
+  let code = readFileSync(WOOL_HIT_PATCH, 'utf8').replace(/^(\/\/[^\n]*\n)+/, '');
+  if (!shadow) return code;
+  const flag = /\n\t+didHit = true;\n/;
+  if (!flag.test(code)) throw new Error('rindr-wool: "didHit = true;" not found in wool-hit.patch.wgsl');
+  code = code.replace(flag, '\n')
+    .replace('if ( ${ woolLength } > 0.0 ) {', 'if ( ${ woolLength } > 0.0 && ${ storage.objects }[ ${ currentObjectIndex } ].visibleToShadowRays != 0u ) {');
+  return code + `
+						if ( result.didHit ) {
+
+							return \${ STOP_TRAVERSAL }u;
+
+						}
+`;
+}
+// replace in the text of one WGSL function of a module (from "fn <name>(" to the next "fn ")
+function inWgslFn(code, name, from, to, error) {
+  const start = code.indexOf(`fn ${name}(`);
+  if (start < 0) error(`fn ${name} not found`);
+  const next = code.indexOf('\n\t\t\t\tfn ', start + 1);
+  const end = next < 0 ? code.length : next;
+  const body = code.slice(start, end);
+  const n = typeof from === 'string' ? body.split(from).length - 1 : (body.match(new RegExp(from.source, 'g')) || []).length;
+  if (n !== 1) error(`${from} not found exactly once in fn ${name}`);
+  return code.slice(0, start) + body.replace(from, to) + code.slice(end);
+}
 function woolPatch() {
   return {
     name: 'rindr-wool',
@@ -1485,30 +1508,30 @@ function woolPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       const name = file.split('/').pop();
+      const error = m => this.error(`rindr-wool: ${m} in ${name} (three-gpu-pathtracer changed?)`);
       const replaceOnce = (from, to) => {
         const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-wool: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
+        if (n !== 1) error(`${from} not found exactly once`);
         code = code.replace(from, to);
       };
       const head = `import { WOOL_PT as __WOOL } from ${JSON.stringify(WOOL_PT_MODULE)};\n`;
-      if (file.endsWith('three-mesh-bvh/src/webgpu/BVHComputeData.js')) {
-        replaceOnce(/\n(\t+)return bvh;\n\n\t\}\n\n\t\/\*\*/, (m, tab) => m.replace('return bvh;', 'return __woolBounds( object, bvh );'));   // getBVH (not _getBVHSync, 0.9.17)
-        return { code: `import { woolBounds as __woolBounds } from ${JSON.stringify(WOOL_BOUNDS_MODULE)};\n` + code, map: null };
-      }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        // fibre length of the object the ray is in (local units, 0: no wool)
-        replaceOnce("const baseOpacityScalar = float( 1.0 ).toVar( 'bvh_baseOpacity' );", m => `${m}
-		const woolLength = float( 0.0 ).toVar( 'bvh_woolLength' );`);
-        replaceOnce(/\n(\t+)var triResult = \$\{ intersectRayTriangle \}\( ray, a, b, c, 0\.0 \);/, m => '\n' + gate('wool', readFileSync(WOOL_HIT_PATCH, 'utf8')) + m.slice(1));
-        // the ray test is built right after the material data (kernel features collected): without wool no fibre test
-        replaceOnce('intersectRangeFn: wgslTagFn/* wgsl */`', () => 'intersectRangeFn: __featureTag()/* wgsl */`');
-        replaceOnce(/\n(\t+)let material = \$\{ storage\.materials \}\[ object\.materialIndex \];/, (m, tab) => `${m}\n${tab}\${ woolLength } = select( 0.0, material.iridescenceThicknessMinimum / \${ scratchRayScalar }, material.fogVolume == 4 );`);
-        replaceOnce(/\n(\t+)\$\{ scratchRayScalar \} = 1\.0;\n\t+\$\{ baseOpacityScalar \} = 1\.0;/, (m, tab) => `${m}\n${tab}\${ woolLength } = 0.0;`);
-        return { code: head + `import { featureTag as __featureTag } from ${JSON.stringify(KERNEL_FEATURE_TAG_MODULE)};\n` + code, map: null };
+        // the fibre length of the object the ray is in (local units, 0: no wool) – from its material
+        replaceOnce("const scratchRayScalar = float( 1.0 ).toVar( 'bvh_rayScalar' );", m => `${m}
+		const woolLength = float( 0.0 ).toVar( 'bvh_woolLength' );
+		const __woolMaterials = __contextProxy( 'shadingModel.storage.materials' );`);
+        replaceOnce(/\n(\t+)\$\{ currentObjectIndex \} = objectIndex;\n/, (m, tab) => m + gate('wool', `
+${tab}let woolMaterial = \${ storage.objects }[ objectIndex ].materialIndex;
+${tab}\${ woolLength } = select( 0.0, \${ __woolMaterials }[ woolMaterial ].iridescenceThicknessMinimum / \${ scratchRayScalar }, \${ __woolMaterials }[ woolMaterial ].fogVolume == 4 );
+`));
+        const triangle = /\n(\t+)var triResult = \$\{ intersectRayTriangle \}\( ray, a, b, c, 0\.0 \);/;
+        code = inWgslFn(code, 'intersectRange', triangle, m => '\n' + gate('wool', woolHit(false)) + m, error);
+        code = inWgslFn(code, 'intersectShadowRange', triangle, m => '\n' + gate('wool', woolHit(true)) + m, error);
+        return { code: withRindrFeature(head + `import { contextProxy as __contextProxy } from 'three-mesh-bvh/webgpu';\n` + code), map: null };
       }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) {
-        replaceOnce(/\n\t+vertexData\.position = objectInfo\.matrixWorld \* vertexData\.position;\n/, m => m + gate('wool', WOOL_SHADE));
-        return { code: head + code, map: null };
+        replaceOnce(/\n\t+vertexData\.position = \( objectInfo\.matrixWorld \* vec4f\( vertexData\.position, 1\.0 \) \)\.xyz;\n/, m => m + gate('wool', WOOL_SHADE));
+        return { code: withRindrFeature(head + code), map: null };
       }
       return null;
     },
@@ -1575,29 +1598,29 @@ function edgesPatch() {
 }
 
 // Hair and fur (src/scripts/curves/ – fails loudly if the library changed, check on every update): a mesh of curve
-// pieces (curve-mesh.js, userData.ptCurves) carries the object flag rindrCurve (the edges patch's spare transform field
-// _rindrPad0, slot 42); its triangles (a, b, a) are straight pieces of hair – the ray test hits a cylinder from a to b
-// with the radius in uv.x (mean of both ends), its normal from the axis; the piece a ray leaves and its neighbours on the
-// same hair pass (curve-pt.js – the megakernel notes the piece at every hit), other fibres are hit, from inside too.
-// The megakernel shades the hit on the cylinder (the triangle gives the axis point). The BVH boxes are grown by the
-// radius on the main thread (growCurveBounds). Kernel feature 'curves' (kernel-features.js).
+// pieces (curve-mesh.js, userData.ptCurves) carries the object flag in the record's spare word 38 (_alignment1 –
+// written by RINDR's shading model, pt-shading.js); its triangles (a, b, a) are straight pieces of hair – the ray tests
+// (first hit and the library's shadow test) hit a cylinder from a to b with the radius in uv.x (mean of both ends,
+// curve-pt.js curveRadiusFn), its normal from the axis; the piece a ray leaves and its neighbours on the same hair pass
+// (curve-pt.js – RINDR's surface record notes the piece at every hit), other fibres are hit, from inside too. The
+// megakernel puts the hit on the cylinder (the triangle gives the axis point); the hair model's frame, its parameters and
+// its BSDF are RINDR's shading model's (surface record wrapper, bsdfSample / bsdfEvalPdf wrapped – pt-shading.js; here
+// only the surface record's two fields). The BVH boxes are grown by the radius (pt-shading.js getBVH → growCurveBounds).
+// Kernel feature 'curves' (kernel-features.js).
 const CURVE_HIT = `
 						// RINDR hair (curves/): a piece of hair – cylinder from a to b, radius uv.x; the piece the ray leaves and
 						// its neighbours on the same hair are passed (curve-pt.js), every other fibre is hit, from inside too
 						if ( \${ curveObject } != 0u ) {
 
-							if ( \${ skipShadowObject } ) {
-
-								continue;
-
-							}
+							let i0 = indices.x;
+							let i1 = indices.y;
 							let cvSkip = \${ __curveSkip };
-							if ( cvSkip.x == \${ __curveObjectIndex } + 1u && ( i0 == cvSkip.y || i0 == cvSkip.z || i1 == cvSkip.y || i1 == cvSkip.z ) ) {
+							if ( cvSkip.x == \${ currentObjectIndex } + 1u && ( i0 == cvSkip.y || i0 == cvSkip.z || i1 == cvSkip.y || i1 == cvSkip.z ) ) {
 
 								continue;
 
 							}
-							let cvR = 0.5 * ( \${ storage.attributes }[ i0 ].uv.x + \${ storage.attributes }[ i1 ].uv.x );
+							let cvR = \${ __curveRadius }( i0, i1, attributesOffset );
 							let cvAxis = b - a;
 							let cvLen = length( cvAxis );
 							if ( cvLen > 0.0 && cvR > 0.0 ) {
@@ -1649,7 +1672,7 @@ const CURVE_HIT = `
 									result.normal = cvN;
 									result.side = select( 1.0, - 1.0, cvInside );
 									result.barycoord = vec3f( 1.0 - cvU, cvU, 0.0 );
-									result.indices = vec4u( i0, i1, i2, ti );
+									result.indices = vec4u( indices, ti );
 									didHit = true;
 
 								}
@@ -1659,87 +1682,31 @@ const CURVE_HIT = `
 
 						}
 `;
+// the fibre test in a ray test: the first hit keeps the nearest piece; a shadow ray stops at the first one (objects
+// hidden from shadow rays pass)
+function curveHit(shadow) {
+  if (!shadow) return CURVE_HIT;
+  const hit = /\n(\t+)if \( cvT > 0\.0 && \( ray\.maxDist <= 0\.0 \|\| cvDist < ray\.maxDist \) && \( ! result\.didHit \|\| cvDist < result\.dist \) \) \{\n[\s\S]*?\n\1\}\n/;
+  if (!hit.test(CURVE_HIT)) throw new Error('rindr-curves: the hit block not found in CURVE_HIT');
+  return CURVE_HIT.replace(hit, (m, tab) => `
+${tab}if ( cvT > 0.0 && ( ray.maxDist <= 0.0 || cvDist < ray.maxDist ) && \${ storage.objects }[ \${ currentObjectIndex } ].visibleToShadowRays != 0u ) {
+
+${tab}	result.didHit = true;
+${tab}	return \${ STOP_TRAVERSAL }u;
+
+${tab}}
+`);
+}
 const CURVE_SHADE = `
 						// RINDR hair (curves/): the hit lies on the cylinder around the axis point the triangle gives
-						if ( objectInfo.rindrCurve != 0u ) {
+						if ( objectInfo._alignment1 != 0u ) {
 
-							vertexData.position = vec4f( traceOrigin + ray.direction * hitResult.dist, 1.0 );
-							vertexData.normal = vec4f( hitResult.normal, 0.0 );
-
-						}
-`;
-// Stage 2 – the hair model (curves/hair-bsdf.js): the surface record gets the model's frame (x along the fibre, z across
-// it towards the viewer) and parameters (rindrHair: on, h, β_m from the roughness, β_n from the sheen roughness;
-// rindrHairSigma: absorption from the colour – Chiang et al. – and η from the IOR); in kernels with curves every
-// bsdfSample / bsdfEvalPdf goes through wrappers that scatter hair hits by the model (light sampling and glowing meshes
-// included) – kernels without curves keep the library's calls.
-const HAIR_SURFACE = `
-						// RINDR hair (curves/hair-bsdf.js): the model's frame and parameters
-						if ( objectInfo.rindrCurve != 0u ) {
-
-							let hT = normalize( vertexData.tangent.xyz );
-							let hWo = - ray.direction;
-							var hZ = hWo - hT * dot( hWo, hT );
-							hZ = select( hitResult.normal, normalize( hZ ), dot( hZ, hZ ) > 1e-12 );
-							let hY = cross( hZ, hT );
-							surface.normalBasis = mat3x3f( hT, hY, hZ );
-							surface.normalInvBasis = transpose( surface.normalBasis );
-							let hBn = clamp( surface.sheenRoughness, 0.05, 1.0 );
-							let hF = 5.969 - 0.215 * hBn + 2.532 * hBn * hBn - 10.73 * hBn * hBn * hBn + 5.574 * hBn * hBn * hBn * hBn + 0.245 * hBn * hBn * hBn * hBn * hBn;
-							let hLog = log( max( surface.color, vec3f( 1e-4 ) ) ) / hF;
-							surface.rindrHair = vec4f( 1.0, clamp( dot( hitResult.normal, hY ), - 1.0, 1.0 ), clamp( surface.roughness, 0.02, 1.0 ), hBn );
-							surface.rindrHairSigma = vec4f( hLog * hLog, max( surface.ior, 1.01 ) );
+							vertexData.position = traceOrigin + ray.direction * hit.dist;
+							vertexData.normal = vec4f( hit.normal, 0.0 );
 
 						}
 `;
-const HAIR_WRAPPERS = `
-		// RINDR hair (rindr-curves): hair hits scatter by the hair model – used in kernels with curves only
-		const __rindrHairSampleFn = wgslTagFn/* wgsl */\`
-			fn rindrBsdfSample( worldWo: vec3f, surf: \${ __hairSurface } ) -> \${ __hairScatter } {
-
-				if ( surf.rindrHair.x > 0.5 ) {
-
-					var result: \${ __hairScatter };
-					let wo = normalize( surf.normalInvBasis * worldWo );
-					let hs = \${ __HAIR.sample }( wo, surf.rindrHair.y, surf.rindrHairSigma.xyz, surf.rindrHair.z, surf.rindrHair.w, \${ __HAIR.alpha }, surf.rindrHairSigma.w, \${ rand1 }( \${ __hairRngType } ), \${ rand2 }( \${ __hairRngDirection } ) );
-					result.direction = normalize( surf.normalBasis * hs[ 0 ].xyz );
-					result.pdf = hs[ 0 ].w;
-					result.color = hs[ 1 ].xyz;
-					result.isTransmissive = false;
-					return result;
-
-				}
-				return \${ bsdfSampleFn }( worldWo, surf );
-
-			}
-		\`;
-		const __rindrHairEvalFn = wgslTagFn/* wgsl */\`
-			fn rindrBsdfEvalPdf( worldWo: vec3f, worldWi: vec3f, surf: \${ __hairSurface } ) -> \${ __hairScatter } {
-
-				if ( surf.rindrHair.x > 0.5 ) {
-
-					var result: \${ __hairScatter };
-					let wo = normalize( surf.normalInvBasis * worldWo );
-					let wi = normalize( surf.normalInvBasis * worldWi );
-					let e = \${ __HAIR.eval }( wo, wi, surf.rindrHair.y, surf.rindrHairSigma.xyz, surf.rindrHair.z, surf.rindrHair.w, \${ __HAIR.alpha }, surf.rindrHairSigma.w );
-					result.direction = worldWi;
-					result.color = e.xyz;
-					result.pdf = e.w;
-					result.isTransmissive = false;
-					return result;
-
-				}
-				return \${ bsdfEvalPdfFn }( worldWo, worldWi, surf );
-
-			}
-		\`;
-`;
-const HAIR_MODULE = fileURLToPath(new URL('./src/scripts/curves/hair-bsdf.js', import.meta.url));
 const CURVE_PT_MODULE = fileURLToPath(new URL('./src/scripts/curves/curve-pt.js', import.meta.url));
-// the piece this hit leaves (curve-pt.js) – for the shadow rays and the next bounce
-const CURVE_SKIP_SET = `
-						\${ __curveSkip } = select( vec4u( 0u ), vec4u( hitResult.objectIndex + 1u, hitResult.indices.x, hitResult.indices.y, 0u ), objectInfo.rindrCurve != 0u );
-`;
 function curvesPatch() {
   return {
     name: 'rindr-curves',
@@ -1747,53 +1714,33 @@ function curvesPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       const name = file.split('/').pop();
+      const error = m => this.error(`rindr-curves: ${m} in ${name} (three-gpu-pathtracer changed?)`);
       const replaceOnce = (from, to) => {
         const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-curves: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
+        if (n !== 1) error(`${from} not found exactly once`);
         code = code.replace(from, to);
       };
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        // the flag in the edges patch's spare field (runs before this one)
-        replaceOnce("_rindrPad0: 'uint',", "rindrCurve: 'uint',");
-        replaceOnce(/\n(\t+)transformBufferU32\[ writeOffset \* transformStruct\.getLength\(\) \+ 41 \] = [^\n]+\n/, (m, tab) => `${m}`
-          + `${tab}transformBufferU32[ writeOffset * transformStruct.getLength() + 42 ] = object.userData?.ptCurves ? 1 : 0;\n`);
-        replaceOnce("const baseOpacityScalar = float( 1.0 ).toVar( 'bvh_baseOpacity' );", m => `${m}
-		const curveObject = uint( 0 ).toVar( 'bvh_curveObject' );`);
-        replaceOnce(/\n(\t+)let material = \$\{ storage\.materials \}\[ object\.materialIndex \];/, (m, tab) => `${m}\n${tab}\${ curveObject } = object.rindrCurve;\n${tab}\${ __curveObjectIndex } = objectIndex;`);
-        replaceOnce(/\n(\t+)\$\{ scratchRayScalar \} = 1\.0;\n\t+\$\{ baseOpacityScalar \} = 1\.0;/, (m, tab) => `${m}\n${tab}\${ curveObject } = 0u;`);
-        // (the wool patch put its fibre test right before this line, without a line break after it)
-        replaceOnce('var triResult = ${ intersectRayTriangle }( ray, a, b, c, 0.0 );', m => gate('curves', CURVE_HIT) + '\n\t\t\t\t\t\t' + m);
-        return { code: `import { CURVE_SKIP as __curveSkip, CURVE_OBJECT_INDEX as __curveObjectIndex } from ${JSON.stringify(CURVE_PT_MODULE)};\n` + code, map: null };
+        // whether the object the ray is in is hair (record word 38), the radius of a piece from the packed vertices
+        replaceOnce("const scratchRayScalar = float( 1.0 ).toVar( 'bvh_rayScalar' );", m => `${m}
+		const curveObject = uint( 0 ).toVar( 'bvh_curveObject' );
+		const __curveRadius = __curveRadiusFn( this );`);
+        replaceOnce(/\n(\t+)\$\{ currentObjectIndex \} = objectIndex;\n/, (m, tab) => m + gate('curves', `
+${tab}\${ curveObject } = \${ storage.objects }[ objectIndex ]._alignment1;
+`));
+        // (the wool patch put its fibre test right before these lines)
+        const triangle = /\n(\t+)var triResult = \$\{ intersectRayTriangle \}\( ray, a, b, c, 0\.0 \);/;
+        code = inWgslFn(code, 'intersectRange', triangle, m => '\n' + gate('curves', curveHit(false)) + m, error);
+        code = inWgslFn(code, 'intersectShadowRange', triangle, m => '\n' + gate('curves', curveHit(true)) + m, error);
+        return { code: withRindrFeature(`import { CURVE_SKIP as __curveSkip, curveRadiusFn as __curveRadiusFn } from ${JSON.stringify(CURVE_PT_MODULE)};\n` + code), map: null };
       }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js')) {
-        replaceOnce(/\n(\t)specularIntensity: 'f32',\n\}, 'SurfaceRecord' \);/, (m, tab) => m.replace("}, 'SurfaceRecord' );", `${tab}// rindr-curves: hair model (on, h, β_m, β_n) and (absorption, η)\n${tab}rindrHair: 'vec4f',\n${tab}rindrHairSigma: 'vec4f',\n}, 'SurfaceRecord' );`));
+        replaceOnce(/\n(\t)specularIntensity: 'f32',\n\}, 'SurfaceRecord' \);/, (m, tab) => m.replace("}, 'SurfaceRecord' );", `${tab}// rindr-curves: hair model (on, h, β_m, β_n) and (absorption, η) – pt-shading.js\n${tab}rindrHair: 'vec4f',\n${tab}rindrHairSigma: 'vec4f',\n}, 'SurfaceRecord' );`));
         return { code, map: null };
       }
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) {
-        // both copies of the kernel's template (the light passes made a second one – rindr-light-passes)
-        const every = (from, to) => {
-          const n = (code.match(new RegExp(from.source, 'g')) || []).length;
-          if (n < 1) this.error(`rindr-curves: ${from} not found in ${name}`);
-          code = code.replace(new RegExp(from.source, 'g'), to);
-        };
-        every(/\n\t+vertexData\.position = objectInfo\.matrixWorld \* vertexData\.position;\n/, m => m + gate('curves', CURVE_SHADE));
-        every(/\n\t+var surface = \$\{ getSurfaceRecordFn \}\( materialInfo, vertexData, hitResult\.side, hitResult\.normal, view, blurRoughness \);\n/, m => m + gate('curves', CURVE_SKIP_SET + HAIR_SURFACE));
-        // a camera ray leaves no piece
-        every(/\n\t+var ray: \$\{ rayStruct \};\n/, m => m + gate('curves', '\n\t\t\t\t${ __curveSkip } = vec4u( 0u );\n'));
-        replaceOnce(/\n(\t+)const bsdfEvalPdfFn = proxyFn\( 'material\.value\.bsdfEvalPdf', params \);\n/, m => m + HAIR_WRAPPERS);
-        // every call in the kernel's template (also those of the other patches – this plugin runs last); the template is
-        // a function of the kernel features (rindr-pt-perf)
-        const calls = (from, to) => {
-          const n = code.split(from).length - 1;
-          if (n < 1) this.error(`rindr-curves: ${from} not found in ${name}`);
-          code = code.split(from).join(to);
-        };
-        calls('${ bsdfSampleFn }( view', "${ features.has( 'curves' ) ? __rindrHairSampleFn : bsdfSampleFn }( view");
-        calls('${ bsdfEvalPdfFn }( view', "${ features.has( 'curves' ) ? __rindrHairEvalFn : bsdfEvalPdfFn }( view");
-        return { code: `import { HAIR_PT as __HAIR } from ${JSON.stringify(HAIR_MODULE)};\n`
-          + `import { CURVE_SKIP as __curveSkip } from ${JSON.stringify(CURVE_PT_MODULE)};\n`
-          + `import { surfaceRecordStruct as __hairSurface, scatterRecordStruct as __hairScatter } from '../nodes/structs.wgsl.js';\n`
-          + `import { RNG_INDEX_SCATTER_TYPE as __hairRngType, RNG_INDEX_SCATTER_DIRECTION as __hairRngDirection } from '../nodes/random.wgsl.js';\n` + code, map: null };
+        replaceOnce(/\n\t+vertexData\.position = \( objectInfo\.matrixWorld \* vec4f\( vertexData\.position, 1\.0 \) \)\.xyz;\n/, m => m + gate('curves', CURVE_SHADE));
+        return { code: withRindrFeature(code), map: null };
       }
       return null;
     },

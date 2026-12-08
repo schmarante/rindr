@@ -836,6 +836,10 @@ export async function createPlayer(options = {}) {
         clouds = system;
         clouds.invalidate();
         loadRender.force = true;
+        // its proxy boxes are new meshes of the scene: a path tracing scene built before has none of them (the cloud was
+        // missing in HQ when the system came after the scene – it loads with the first cloud material)
+        invalidatePathTracing();
+        updatePathTracingScene();
     }));
     // grid volumes (smoke, clouds, fire from voxel grids – VDB files, pbrt media; volumes/grid-volumes.js): proxies in the
     // scene, media for the path tracer's volume walk – the system comes with the first model that has volumes

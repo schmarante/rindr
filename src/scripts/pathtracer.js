@@ -65,7 +65,7 @@ const engine = {
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
 const SHARED = ['_loading', '_initUNetFromURL', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
-    '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_woolRay', '_denoisePrep', '_motionPrep',
+    '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
     'denoiseLoading', '_denoiseSpeed'];
 
@@ -708,7 +708,6 @@ export class PathTracingView {
                 this.pathTracer.useMegakernel(true);
                 this.pathTracer.updateMaterials();   // useMegakernel() does not carry over textures
             }
-            this._woolRay = kernelFeatures.current.has('wool');   // the ray test was built with or without the fibre test
             this.pathTracer.maxBounces = this.bounces;
             this._applyClamp({ lamps: true });
             this.pathTracer.frameBudget = this.gpuCautious ? PATHTRACING.minFrameBudget : PATHTRACING.startFrameBudget;
@@ -868,22 +867,18 @@ export class PathTracingView {
 
     // the kernels for the features the materials need now (kernel-features.js – collected while updateMaterials packed
     // them): RINDR's shading model reports them to the library (RINDR_<NAME>), which rebuilds its kernels itself when the
-    // set changed – another combination is another shader (compiled asynchronously, the browser caches each). Wool also
-    // changes the ray test (fibre hits): it is built anew, and the kernels using it (megakernel, denoiser guides) with it.
+    // set changed – another combination is another shader (compiled asynchronously, the browser caches each). The ray
+    // test's fibre and hair code is in or out the same way (rindrFeature, built with each kernel); the denoiser guides
+    // rebuild their kernel on a changed set themselves (pt-guides.js).
     _updateFeatures() {
-        const pt = this.pathTracer;
-        const wool = kernelFeatures.current.has('wool');
-        if (wool !== this._woolRay) {
-            this._woolRay = wool;
-            pt._bvhData.useTransparencyRaycastFn();
-            pt._pathTracer.rebuild();   // every kernel on the new ray test
-            this._denoisePrep = null;
-            this._motionPrep = null;
-            this._motionReady = false;
-            pt.reset();
-        }
         const key = kernelFeatures.key();
         if (key !== this._featureKey) {
+            // the guide kernels follow (the ray test, the surface record): precompiled anew like for new scene data
+            if (this._featureKey !== undefined) {
+                this._denoisePrep = null;
+                this._motionPrep = null;
+                this._motionReady = false;
+            }
             this._featureKey = key;
             debugLog(`[Pathtracer] kernel features: ${key}`);
         }

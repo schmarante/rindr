@@ -2,9 +2,9 @@
 // (layer 31 – the raster camera and picking skip it, the path tracer ignores layers) and a child of line pieces for the
 // raster, shaded like a hair (normal across the fibre, facing the viewer) in the colour and roughness of the mesh's
 // material – drag & drop of a material onto the hair works on the mesh, the lines follow it.
-//  - path tracer: the object flag rindrCurve (transform struct, astro.config.mjs rindr-curves) makes the ray test take
+//  - path tracer: the object flag (record word 38, pt-shading.js; astro.config.mjs rindr-curves) makes the ray test take
 //    each triangle (a, b, a) as a cylinder from a to b with the radius in uv.x (curve-pt.js); the BVH boxes grow by
-//    the radius (growCurveBounds)
+//    the radius (growCurveBounds – here and in pt-shading.js for BVHs the path tracer builds itself)
 //  - memory: curvePieceBudget() – pieces this device may hold (GPU vertex record 80 B per point, BVH, raster index)
 import * as THREE from 'three/webgpu';
 import { attribute, normalize, dot, vec3, vec4, float, max, sqrt, pow, uniform, positionWorld, cameraPosition, modelWorldMatrix } from 'three/tsl';

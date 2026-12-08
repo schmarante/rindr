@@ -505,15 +505,17 @@ export class GuideKernel {
                         vertexData.tangent = vec4f( ( objectInfo.matrixWorld * vec4f( vertexData.tangent.xyz, 0.0 ) ).xyz, vertexData.tangent.w );
                         vertexData.position = ( objectInfo.matrixWorld * vec4f( vertexData.position, 1.0 ) ).xyz;
                         // hair (curves/): the hit lies on the cylinder (the triangle gives its axis point)
-                        if ( ${ ported('curves') ? 'objectInfo.rindrCurve != 0u' : 'false' } ) {
+                        if ( ${ ported('curves') ? 'objectInfo._alignment1 != 0u' : 'false' } ) {
 
                             vertexData.position = ray.origin + ray.direction * hit.dist;
                             vertexData.normal = vec4f( hit.normal, 0.0 );
 
                         }
-                        // wool (wool-pt.js): fibre hits at the fibre, coloured like the path tracer shades them – the
-                        // denoiser keeps the fibres (with the surface's normal and colour it smeared them)
-                        if ( ${ ported('wool') ? '' : 'false && ' }materialInfo.fogVolume == 4 ) {
+                        // wool (wool-pt.js): fibre hits at the fibre, coloured like the path tracer shades them (the factor
+                        // goes to RINDR's surface record) – the denoiser keeps the fibres (with the surface's normal and
+                        // colour it smeared them)
+                        ${ ported('wool') ? wgslTagCode/* wgsl */`
+                        if ( materialInfo.fogVolume == 4 ) {
 
                             let woolHit = ray.origin + ray.direction * hit.dist;
                             let woolShade = ${ WOOL_PT.shade }( woolHit, vertexData.position.xyz, objectInfo.inverseMatrixWorld, ray.direction, max( materialInfo.iridescenceThicknessMinimum, 1e-9 ) );
@@ -523,9 +525,10 @@ export class GuideKernel {
                                 vertexData.normal = vec4f( hit.normal, 0.0 );
 
                             }
-                            materialInfo.color *= woolShade.y;
+                            ${ WOOL_PT.setTint }( woolShade.y );
 
                         }
+                        ` : '' }
                         var hitRecord = ${ hitRecordStruct }();
                         hitRecord.barycoord = hit.barycoord;
                         hitRecord.objectIndex = i32( hit.objectIndex );
@@ -680,11 +683,14 @@ export class GuideKernel {
     update(pathTracer, width, height, camera) {
         const p = this.params;
         const bvhData = pathTracer._bvhData, shadingModel = pathTracer.getShadingModel();
-        // new scene data or shading model, or its ray test built anew (kernel features: wool added or removed – pathtracer.js)
-        if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast) {
+        // new scene data or shading model, its ray test built anew, or other kernel features (the library's and RINDR's –
+        // the ray test's fibres and hair, the surface record: in or out per kernel build, rindrFeature)
+        const features = shadingModel.features?.getUsedFeatures().sort().join() ?? '';
+        if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast || features !== this._features) {
             this._bvhData = bvhData;
             this._shadingModel = shadingModel;
             this._raycast = bvhData.fns.raycastFirstHit;
+            this._features = features;
             p.bvhData.value = bvhData;
             p.shadingModel.value = shadingModel;
             this._context = pathTracer._pathTracer?.kernel?.context ?? { bvhData, shadingModel };

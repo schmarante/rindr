@@ -2,9 +2,9 @@
 // boxes of a wool geometry's BVH must hold the fibre prisms (each triangle and its outermost shell, the vertices pushed
 // out along their normals) – the traversal never reaches a fibre outside them. Grown only where fibres are and in their
 // direction: padding every box by the fibre length in all directions made neighbouring small boxes overlap and slowed
-// the whole path tracer down about 4× (Oct. 2026). Called by the Vite plugin rindr-wool from BVHComputeData.getBVH
-// (at every path tracer scene build); refit() gives back the tight bounds once a geometry carries no wool. Own module
-// without three-mesh-bvh/webgpu imports (BVHComputeData imports it – a cycle otherwise).
+// the whole path tracer down about 4× (Oct. 2026). Called from RINDR's shading model's wrapper of
+// PathtracerBVHComputeData.getBVH (pt-shading.js – at every path tracer scene build); refit() gives back the tight
+// bounds once a geometry carries no wool.
 import { WOOL_GEOMETRIES } from './wool.js';
 
 /** The BVH of `object` with bounds that fit its wool (or none) – returns `bvh` */

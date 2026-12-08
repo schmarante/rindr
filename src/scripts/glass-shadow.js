@@ -26,10 +26,13 @@
 //            (difference 0). Physically a flat pane would cancel out (in and out parallel) – this is the look, not the
 //            physics.
 //
-// The test (three-gpu-pathtracer 0.0.30): with glass in the scene (kernel feature 'glass') and glass shadows on, a walk
-// face by face (raycastFirstHit – the material's visible side): glass as above, RINDR's volume boxes (clouds, splats)
-// stepped over, fog boundaries / objects hidden from shadow rays / partially transparent surfaces like the library's
-// test, anything else blocks. Otherwise the library's own shadow ray (raycastShadow). (Library test first and the walk
+// The test (three-gpu-pathtracer 0.0.30): with glass in the scene (kernel feature 'glass') and glass shadows on, or with
+// RINDR's volumes (kernel feature 'volume' – the library's test would stop at their boxes), a walk face by face
+// (raycastFirstHit – the material's visible side): glass as above (blocks while glass shadows are opaque), at the first
+// volume box (clouds, grid volumes, splat volume) the transmittance of all media along the rest of the ray
+// (volume-pt.js, jittered march), later box faces stepped over, fog boundaries / objects hidden from shadow rays /
+// partially transparent surfaces like the library's test, anything else blocks. Otherwise the library's own shadow ray
+// (raycastShadow). (Library test first and the walk
 // only for blocked rays: two traversals in every shadow – clear glass on the sample scene 1.16 instead of 1.52
 // samples/s.)
 // Absorption inside glass: the library's way for media on a shadow ray – the stack's media count from the start up to
@@ -45,6 +48,7 @@ import { getShadowRayFn } from 'three-gpu-pathtracer/src/webgpu/nodes/lights.wgs
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
 import { dispersionColorWeightFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
 import { rindrFeature } from './kernel-feature-tag.js';
+import { VOLUME_PT } from './volume-pt.js';
 
 export const GLASS_SHADOW = {
     mode: uniform(1, 'uint'),
@@ -79,9 +83,11 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
         var shadowRay: ${ rayStruct };
         ${ getShadowRayFn }( origin, normal, direction, lightDist, &shadowRay );
         let mediumDepth = ${ getShadowMediumDepthFn }( stack, shadowRay.maxDist );
-        ${ rindrFeature('glass')/* wgsl */`
+        ${ rindrFeature('glass,volume')/* wgsl */`
+        // the walk: with glass and glass shadows on, and always with RINDR's volumes (their transmittance – the library's
+        // test would stop at their boxes); glass blocks then while glass shadows are opaque
         let gsMode = ${ GLASS_SHADOW.mode };
-        if ( gsMode != 0u ) {
+        if ( gsMode != 0u${ rindrFeature('volume')/* wgsl */` || true` } ) {
 
             var gsResult = vec4f( 0.0 );
 
@@ -112,6 +118,7 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
                 var gsTravel = 0.0;          // distance from the ray's start to the current origin
                 var gsBlocked = false;
                 var gsGlassHere = false;
+                var gsMedia = false;         // the volumes' transmittance along this ray is counted (volume-pt.js)
                 for ( var gsI = 0u; gsI < 16u; gsI ++ ) {
 
                     var gsHit = ${ raycastOutput }();
@@ -126,14 +133,42 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
                     let gsMedium = ${ getMaterialMedium }( gsObject.materialIndex );
                     let gsAt = gsTravel + gsHit.dist;
                     let gsPos = gsRay.origin + gsRay.direction * gsHit.dist;
+                    let gsFromOrigin = gsRay.origin;
+                    let gsLeft = gsRay.maxDist;
                     gsTravel = gsAt;
                     gsRay.origin = ${ offsetRayOriginFunc }( gsPos, gsDir, gsHit.normal );
                     gsRay.maxDist = max( gsRay.maxDist - gsHit.dist, 1e-4 );
 
-                    // RINDR's volume boxes (clouds 3, splats 6): stepped over (traced Gaussians: their transmittance is
-                    // multiplied in by the caller; the clouds' volume transmittance comes with the volume walk – rindr-cloud)
+                    // RINDR's volume boxes (clouds and grid volumes 3, splats 6): at the first box on this ray the
+                    // transmittance of every medium along the rest of it at once (volume-pt.js) – from the start if it
+                    // begins inside one; later box faces are only stepped over (nested boxes counted once). Traced
+                    // Gaussians: the box is only stepped over (their transmittance is multiplied in by the caller)
                     if ( gsMaterial.fogVolume == 3 || gsMaterial.fogVolume == 6 ) {
 
+                        ${ rindrFeature('volume')/* wgsl */`
+                        if ( ! gsMedia ) {
+
+                            gsMedia = true;
+                            // the march's jitter: a hash of the ray (the library's random numbers here – a Sobol dimension
+                            // per call inside this loop – made glass + cloud scenes ~20× slower)
+                            let gsBits = bitcast<vec3u>( gsFromOrigin ) ^ ( bitcast<vec3u>( gsDir ) * vec3u( 2654435761u, 2246822519u, 3266489917u ) );
+                            let gsSeed = ( gsBits.x * 747796405u ) ^ ( gsBits.y * 2891336453u ) ^ gsBits.z;
+                            let gsFrom = select( gsHit.dist, 0.0, ${ VOLUME_PT.inside }( gsFromOrigin, true ) );
+                            let gsTo = min( ${ VOLUME_PT.exit }( gsFromOrigin, gsDir, true ), gsLeft );
+                            if ( gsTo > gsFrom ) {
+
+                                gsT *= ${ VOLUME_PT.transmittance }( gsFromOrigin, gsDir, gsFrom, gsTo, gsSeed ^ ( gsPass * 2654435761u ) );
+
+                            }
+                            if ( max( max( gsT.r, gsT.g ), gsT.b ) < 1e-3 ) {
+
+                                gsBlocked = true;
+                                break;
+
+                            }
+
+                        }
+                        ` }
                         continue;
 
                     }
@@ -157,7 +192,7 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
 
                     }
 
-                    if ( gsMaterial.transmission <= 0.0 || gsMaterial.matte != 0 || gsI == 15u ) {
+                    if ( gsMaterial.transmission <= 0.0 || gsMaterial.matte != 0 || gsMode == 0u || gsI == 15u ) {
 
                         // partially transparent surfaces: their opacity's share blocked (the library's test)
                         let gsOpacity = ${ getHitOpacity }( gsObject.materialIndex, gsObject.color.a, gsHit.indices.xyz, gsObject.attributesOffset, gsHit.barycoord, 0.0 );

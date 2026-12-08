@@ -1,13 +1,13 @@
-// RINDR wool fibres – inserted into three-gpu-pathtracer's ray / triangle test (PathtracerBVHComputeData.js,
-// intersectRange) by the Vite plugin rindr-wool (astro.config.mjs): a triangle of a wool mesh also tests its shells
-// (the vertices pushed out along their normals, like the raster's) and keeps a hit only on a fibre (wool-pt.js).
-// Local units; the interpolations are the variables of that file and __WOOL (wool-pt.js).
+// RINDR wool fibres – inserted into three-gpu-pathtracer's ray / triangle tests (PathtracerBVHComputeData.js,
+// intersectRange and intersectShadowRange) by the Vite plugin rindr-wool (astro.config.mjs): a triangle of a wool mesh
+// also tests its shells (the vertices pushed out along their normals, like the raster's) and keeps a hit only on a fibre
+// (wool-pt.js). Local units; the interpolations are the variables of that file and __WOOL (wool-pt.js).
 						// RINDR wool fibres (wool.js, wool-pt.js)
 						if ( ${ woolLength } > 0.0 ) {
 
-							let wn0 = ${ storage.attributes }[ i0 ].normal.xyz;
-							let wn1 = ${ storage.attributes }[ i1 ].normal.xyz;
-							let wn2 = ${ storage.attributes }[ i2 ].normal.xyz;
+							let wn0 = ${ fns.getVertex }( indices.x, attributesOffset ).normal.xyz;
+							let wn1 = ${ fns.getVertex }( indices.y, attributesOffset ).normal.xyz;
+							let wn2 = ${ fns.getVertex }( indices.z, attributesOffset ).normal.xyz;
 							let wTop0 = a + wn0 * ${ woolLength };
 							let wTop1 = b + wn1 * ${ woolLength };
 							let wTop2 = c + wn2 * ${ woolLength };
@@ -84,7 +84,7 @@
 											result.normal = wHit.normal;
 											result.side = 1.0;
 											result.barycoord = wHit.barycoord;
-											result.indices = vec4u( i0, i1, i2, ti );
+											result.indices = vec4u( indices, ti );
 											didHit = true;
 											break;
 

@@ -1,7 +1,11 @@
 // RINDR volumes (volume-pt.js) – inserted into three-gpu-pathtracer's megakernel by the Vite plugin rindr-cloud
 // (astro.config.mjs) right after the material of a hit is read. One walk for every participating medium (cloud volumes,
-// splat volume): a hit on any volume box starts it, it tracks all media until every box is left or a surface is
-// reached. Own random generator (PCG, seeded once per bounce): hundreds of draws per path.
+// splat volume, grid volumes): a hit on any volume box starts it, it tracks all media until every box is left or a
+// surface is reached. Own random generator (PCG, seeded once per bounce): hundreds of draws per path.
+// (three-gpu-pathtracer 0.0.29+: the light sample at a scatter event is the library's sampleLight – light, environment
+// or glowing triangles, selection pdf included – with the shadow test of rindr-glass-shadow (//@glass-shadow marker:
+// glass, the volumes' transmittance) and the library's getDirectLight for the MIS weight; the vertex's pre-chosen
+// light sample is dropped – the walk continues or ends the path before it is used.)
 						if ( materialInfo.fogVolume == 3 || materialInfo.fogVolume == 6 ) {
 
 							let vmScale = length( objectInfo.matrixWorld[ 0 ].xyz ) + length( objectInfo.matrixWorld[ 1 ].xyz ) + length( objectInfo.matrixWorld[ 2 ].xyz );
@@ -9,8 +13,8 @@
 							// scans are drawn by the raster over the path traced image: camera rays pass the splat medium
 							let vmSplatOn = ! ( bounce == 0u && ${ __VOL.splatPrimary } < 0.5 );
 							var vmRng = u32( ${ rand1 }( 190u ) * 4294967040.0 ) ^ ( bounce * 2654435761u );
-							let vmHitPos = traceOrigin + ray.direction * hitResult.dist;   // from the traversal start (0.0.28)
-							// already inside a medium (camera in a cloud, a bounce off a surface inside one): from the ray origin
+							let vmHitPos = traceOrigin + ray.direction * hitResult.dist;   // from the traversal start
+							// already inside a medium (camera in a cloud, a bounce off a surface inside one): from the traversal start
 							var vmPos = select( vmHitPos, traceOrigin, hitResult.side < 0.0 || ${ __VOL.inside }( traceOrigin, vmSplatOn ) );
 							var vmDir = ray.direction;
 							var vmScattered = false;
@@ -36,7 +40,7 @@
 									}
 									vmRay.origin = vmPos + vmDir * ( vmSkipped + vmEps );
 									vmRay.maxDist = vmEnd - vmSkipped;
-									var vmHit: ${ raycastOutput };
+									var vmHit = ${ raycastOutput }();
 									if ( ! ${ raycastFirstHitFn }( vmRay, &vmHit ) ) {
 
 										break;
@@ -48,7 +52,7 @@
 										break;
 
 									}
-									let vmFog = ${ materialsStorage }[ ${ transformsStorage }[ vmHit.objectIndex ].materialIndex ].fogVolume;
+									let vmFog = ${ materialsStorage }[ ${ objectsStorage }[ vmHit.objectIndex ].materialIndex ].fogVolume;
 									if ( vmFog == 3 || vmFog == 6 ) {
 
 										vmSkipped = vmAt;
@@ -125,7 +129,7 @@
 									// grid volume (smoke, cloud, fire): emission of the collision (σa / σt × Le – collision estimator), then
 									// its albedo and anisotropy
 									let vmGs = u32( vmSlot );
-									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __VOL.gridEmit }( vmGs, vmPos ), bounce, clampDirect, clampIndirect ), 0.0 );
+									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __VOL.gridEmit }( vmGs, vmPos ), bounce ), 0.0 );
 									throughputColor *= ${ __VOL.gridAlbedo }( vmGs );
 									vmG = ${ __VOL.gridG }( vmGs );
 
@@ -134,7 +138,7 @@
 									let vmSc = ${ __SPLAT.color }( ( ${ __SPLAT.inverse } * vec4f( vmPos, 1.0 ) ).xyz );
 									if ( ${ __SPLAT.relit } < 0.5 ) {
 
-										resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * vmSc, bounce, clampDirect, clampIndirect ), 0.0 );
+										resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * vmSc, bounce ), 0.0 );
 										vmAlive = false;
 										break;
 
@@ -145,7 +149,7 @@
 										vmSa = ${ __SPLAT.tint } * pow( clamp( dot( vmSc, vec3f( 0.2126, 0.7152, 0.0722 ) ) / max( ${ __SPLAT.mean }, 1e-4 ), 0.0, 4.0 ), ${ __SPLAT.detail } );
 
 									}
-									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce, clampDirect, clampIndirect ), 0.0 );
+									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce ), 0.0 );
 									throughputColor *= min( vmSa, vec3f( 0.98 ) );
 									vmG = 0.0;
 
@@ -158,45 +162,31 @@
 								gsRough = true;
 								gsCaustic = false;
 
-								// next event estimation: one light or the environment (transmittance through all media + glass)
+								// next event estimation: one light, the environment or the glowing triangles by their estimated
+								// contribution (the library's sampleLight, pdf × selection); the light let through by every medium and
+								// glass on the way (the shadow test of rindr-glass-shadow); MIS with the phase function (getDirectLight)
 								if ( misEnabled != 0u ) {
 
 									vmRng = vmRng * 747796405u + 2891336453u;
-									let vmL0 = ${ __CLOUD.pcg }( vmRng );
+									let vmU0 = ${ __CLOUD.pcg }( vmRng );
 									vmRng = vmRng * 747796405u + 2891336453u;
-									let vmL1 = ${ __CLOUD.pcg }( vmRng );
+									let vmU1 = ${ __CLOUD.pcg }( vmRng );
 									vmRng = vmRng * 747796405u + 2891336453u;
-									let vmL2 = ${ __CLOUD.pcg }( vmRng );
-									// the light chosen by its estimated contribution (three-gpu-pathtracer 0.0.27's selection, the same weights the
-									// forward hits are MIS-weighted with)
-									var vmSel = 0.0;
-									let vmLightIndex = ${ selectLightFn }( vmPos, envWeight, vmL0, &vmSel );
-									var vmLight: ${ lightRecordStruct };
-									if ( envActive && vmLightIndex == lightsCount ) {
+									let vmU2 = ${ __CLOUD.pcg }( vmRng );
+									vmRng = vmRng * 747796405u + 2891336453u;
+									let vmU3 = ${ __CLOUD.pcg }( vmRng );
+									let vmLight = ${ sampleLightFn }( vmPos, vec4f( vmU0, vmU1, vmU2, vmU3 ) );
+									let vmPhase = ${ __CLOUD.pdfHG }( dot( vmDir, vmLight.direction ), vmG );
+									if ( vmLight.pdf > 0.0 && vmPhase > 0.0 ) {
 
-										let vmEnv = ${ sampleEnvDir }( vec2f( vmL1, vmL2 ) );
-										vmLight.direction = vmEnv.direction;
-										vmLight.emission = vmEnv.color;
-										vmLight.pdf = vmEnv.pdf;
-										vmLight.dist = ${ LIGHT_FAR_DISTANCE };
-										vmLight.lightType = ${ ENVIRONMENT_LIGHT_TYPE };
-
-									} else {
-
-										vmLight = ${ randomLightSampleFn }( vmLightIndex, vmPos, vec2f( vmL1, vmL2 ) );
-
-									}
-									if ( vmSel > 0.0 && vmLight.pdf > 0.0 ) {
-
-										let vmShadowMax = vmLight.dist * ( 1.0 - ${ LIGHT_EPSILON } );
-										//@glass-shadow vmPos | vmLight.direction | vmShadowMax | vmLight.direction | false
+										//@glass-shadow vmPos | vmLight.direction | vmLight.dist | vmLight.direction | false
 										if ( any( gsShadow > vec3f( 0.0 ) ) ) {
 
-											let vmPhase = ${ __CLOUD.pdfHG }( dot( vmDir, vmLight.direction ), vmG );
-											let vmLightPdf = vmLight.pdf * vmSel;
-											let vmMis = select( 1.0, ${ misHeuristicFn }( vmLightPdf, vmPhase ), ${ isMISWeightLightFn }( vmLight.lightType ) && ! gsGlass );
-											let vmDirect = throughputColor * vmLight.emission * vmPhase * vmMis * gsShadow / vmLightPdf;
-											resultColor += vec4f( ${ clampPathContributionFunc }( vmDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );
+											// through glass the full weight (its phase-sampled counterpart is a caustic path)
+											resultColor += vec4f( ${ getDirectLightFn }(
+												vmLight.pdf, vmLight.emission, vmLight.lightType, vec3f( vmPhase ), vmPhase,
+												gsShadow, select( gsLight.a, 1.0, gsGlass ), throughputColor, bounce + 1u, maxBounces + glassBounce,
+											), 0.0 );
 
 										}
 
@@ -210,8 +200,8 @@
 								vmRng = vmRng * 747796405u + 2891336453u;
 								let vmH1 = ${ __CLOUD.pcg }( vmRng );
 								let vmNewDir = ${ __CLOUD.sampleHG }( vmDir, vmG, vec2f( vmH0, vmH1 ) );
-								bsdfPdf = ${ __CLOUD.pdfHG }( dot( vmDir, vmNewDir ), vmG );
-								minPdf = min( minPdf, bsdfPdf );
+								scatterPdf = ${ __CLOUD.pdfHG }( dot( vmDir, vmNewDir ), vmG );
+								minPdf = min( minPdf, scatterPdf );
 								vmDir = vmNewDir;
 
 								// russian roulette after a few events (the albedo only ever lowers the throughput; cap PT_MOTION.mediumKeep – pt-motion.js)
@@ -237,24 +227,31 @@
 
 							}
 
-							ray.origin = vmPos;
-							traceOrigin = ray.origin;   // 0.0.28: the traversal starts there (alpha passes move only it)
-							rayStart = 0.0;
-							ray.direction = vmDir;
-							ray.maxDist = 0.0;
 							if ( vmScattered ) {
 
+								// a new vertex: the next segment starts at the last scatter, MIS against its phase function
 								isFullyTransmissive = false;
+								mediumScattered = false;
+								ray.origin = vmPos;
+								ray.direction = vmDir;
+								traceOrigin = ray.origin;
+								rayStart = 0.0;
+								maxDist = 0.0;
 
 							} else {
 
-								// no scattering: like a transparent pass – the bounce does not count
-								if ( transparentBounce >= maxTransparentBounces ) {
+								// no scattering: like the library's alpha pass – the ray keeps its origin (MIS of lights hit later), the
+								// traversal starts past the media, the bounce does not count
+								if ( alphaDepth >= maxTransparentBounces ) {
 
 									break;
 
 								}
-								transparentBounce ++;
+								alphaDepth ++;
+								let vmTravel = dot( vmPos - traceOrigin, ray.direction );
+								traceOrigin = vmPos;
+								rayStart += vmTravel;
+								maxDist = select( 0.0, max( maxDist - vmTravel, 1e-6 ), maxDist > 0.0 );
 								bounce --;
 								// a ground reflection of the models only (background hidden) took the ground back for this box:
 								// nothing was hit – count it again and let the next segment decide (shadow-catcher patch)

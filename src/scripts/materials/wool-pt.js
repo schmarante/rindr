@@ -5,8 +5,10 @@
 //    and keeps a hit only where a fibre is – no extra geometry, the mesh's own BVH with its bounds grown over the
 //    fibres (wool-bounds.js)
 //  - fibre field: the same function as the raster (wool.js, woolFibre) – own hash/noise, must stay identical there
-//  - a fibre hit is shaded at the fibre (position, facing normal), darker towards the roots, tinted per fibre
+//  - a fibre hit is shaded at the fibre (position, facing normal), darker towards the roots, tinted per fibre (the
+//    factor handed to RINDR's surface record – pt-shading.js)
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { wgsl } from 'three/tsl';
 import { WOOL_SHELLS, WOOL_FIBRE, WOOL_SHADE } from './wool.js';
 
 const f = v => (Number.isInteger(v) ? `${v}.0` : String(v));
@@ -83,7 +85,23 @@ const SHADE = wgslTagFn/* wgsl */`
     }
 `;
 
+// the colour factor of the current fibre hit: set by the megakernel at the hit (rindrWoolSetTint), applied in RINDR's
+// surface record (pt-shading.js) and cleared there – 0: none (other kernels reading surfaces never set it)
+const TINT = wgsl(/* wgsl */`
+var<private> rindrWoolTint: f32;
+`);
+const SET_TINT = wgslTagFn/* wgsl */`
+    ${ [TINT] }
+    fn rindrWoolSetTint( tint: f32 ) -> void {
+
+        rindrWoolTint = tint;
+
+    }
+`;
+
 export const WOOL_PT = {
+    tint: TINT,
+    setTint: SET_TINT,
     sheen: f(WOOL_SHADE.sheen),
     fibre: FIBRE,
     noise: NOISE,   // soap-pt.js
