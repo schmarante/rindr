@@ -18,19 +18,26 @@ import { contextProxy, wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { PathtracerBVHComputeData } from 'three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js';
 import { ptStandIn } from './pt-stand-in.js';
 import { kernelFeatures } from './kernel-features.js';
+import { rindrFeatureName } from './kernel-feature-tag.js';
+import { edgeBase } from './materials/edges.js';
+import { ported } from './pt-ported.js';
 
 // the struct's fogVolume field (an int, after "transparent"): word 65 of a material (GLTFShadingModel.writeMaterialsBuffer)
 const FOG_VOLUME_WORD = 65;
 // the object record's "visible" word (PathtracerBVHComputeData: RECORD_VISIBLE_WORD – not exported; check on every
-// update that the library still writes it there)
+// update that the library still writes it there); its spare words _alignment0 … 2 (37–39) are ours: 37 the block of the
+// geometry's rounded edges (edges.js – the megakernel reads objectInfo._alignment0, rindr-edges)
 const RECORD_VISIBLE_WORD = 32;
+const RECORD_EDGE_WORD = 37;
 
 const rasterOnly = o => !!(o?.material?.userData?.cloud || o?.userData?.ptHidden || o?.isSplat);
 const writeMaterialData = PathtracerBVHComputeData.prototype.writeMaterialData;
 PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffset, targetBuffer) {
     writeMaterialData.call(this, info, writeOffset, targetBuffer);
     // (the record of the path tracer's data: three-mesh-bvh's with the library's material fields appended)
-    if (rasterOnly(info.object)) new Uint32Array(targetBuffer)[writeOffset * this.structs.objectRecord.getLength() + RECORD_VISIBLE_WORD] = 0;
+    const words = new Uint32Array(targetBuffer), record = writeOffset * this.structs.objectRecord.getLength();
+    if (rasterOnly(info.object)) words[record + RECORD_VISIBLE_WORD] = 0;
+    if (ported('edges')) words[record + RECORD_EDGE_WORD] = edgeBase(info.object.geometry);
 };
 
 export class RindrShadingModel extends GLTFShadingModel {
@@ -77,6 +84,15 @@ export class RindrShadingModel extends GLTFShadingModel {
         const data = result.materialData;
         standIns.forEach((m, i) => { if (m.ptVolume) data[i * length + FOG_VOLUME_WORD] = m.ptVolume; });
         return result;
+    }
+
+    // the library's features and RINDR's (RINDR_<NAME> – collected while the materials were written; rindrFeature in the
+    // patches' code): a changed set rebuilds the kernels
+    updateFeatures() {
+        const before = this.features.getUsedFeatures().sort().join();
+        super.updateFeatures();
+        for (const name of kernelFeatures.current) this.features.setUsed(rindrFeatureName(name));
+        return this.features.getUsedFeatures().sort().join() !== before;
     }
 
     // the library's features (clearcoat, transmission …) as the stand-in has them

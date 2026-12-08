@@ -46,7 +46,17 @@
     `getCameraRayFn( indexUV, … )`, Megakernel und Wavefront `CameraRayKernel.js`). Geprüft: Buckets mit 2 Samples ohne
     Entrauschen – keine Korrelation des Rauschens im Abstand einer Bucket-Breite (128 px: 0,003, Nachbarabstände ±0,008);
     Drehen in HQ (Bewegungsmodus, danach neu fertig, `pt-smoke.cjs` mit `ORBIT=1`).
-  - **Offen (Reihenfolge):** kleine Patches (Konturen, Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
+  - **Kernel-Funktionen je Szene über den Weg der Bibliothek:** RINDRs Shading-Modell meldet unsere Funktionen
+    (`kernel-features.js`) der Bibliothek als `RINDR_<NAME>` (`updateFeatures`); der Code eines Patches steht in
+    `gate(…)` → `${ __rindrFeature('edges') … }` (`rindrFeature` in `kernel-feature-tag.js`, wie ihr `ifFeature`) und ist
+    je Kernel-Build drin oder nicht – ändert sich die Menge, baut `pt.updateMaterials()` die Kernel selbst neu. Unser
+    `featureTag` (Umstellung der ganzen Vorlage im Licht-Passes-Patch) wird damit überflüssig. Geprüft: ohne
+    Kanten-Material kein Kanten-Code im Kernel (126 KB), mit Radius `RINDR_EDGES` und der Code (129 KB).
+  - **`rindr-edges` (portiert):** Block der Kantendaten im freien Wort 37 (`_alignment0`) des Objekt-Datensatzes, im
+    selben Hook wie die Sichtbarkeit geschrieben (`EDGE_NONE` ohne Daten); der Vertex ist `hit.indices.x` (three-mesh-bvh
+    0.10 zählt im Block der Geometrie – der BVH-Teil des alten Patches entfällt); nur noch die Normale im Megakernel nach
+    `sampleTrianglePointFn`. Kanten im HQ sichtbar rund (`pt-material-check.cjs` mit `edgeRadius`).
+  - **Offen (Reihenfolge):** kleine Patches (Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
     Sampling, OpenPBR), große (Glas-Schatten, Texturfilterung, Volumen, Wolle, Haar), Licht-Passes, Beschleuniger der Exe
     (`gpu.cpp` Speicherlayout, `kernel.cpp` `patchRt`, `accelerator.js` Ausgabe-Lagen). Bis dahin fehlen diese
     Funktionen im HQ; der Beschleuniger bleibt aus (er erkennt den Megakernel am Bucket-Patch).

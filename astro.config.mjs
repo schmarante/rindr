@@ -11,7 +11,14 @@ import { execSync } from 'node:child_process';
 // features the scene needs (featureTag drops the rest) – otherwise: the library's code it replaced (or nothing)
 const KERNEL_FEATURES_MODULE = fileURLToPath(new URL('./src/scripts/kernel-features.js', import.meta.url));
 const KERNEL_FEATURE_TAG_MODULE = fileURLToPath(new URL('./src/scripts/kernel-feature-tag.js', import.meta.url));
-const gate = (features, code, otherwise = '') => `/*@if:${features}*/${code}${otherwise ? `/*@else*/${otherwise}` : ''}/*@endif*/`;
+// a patch's code kept only when the scene needs one of the features (kernel-features.js – comma separated): a region
+// of the library's kernel template through rindrFeature (kernel-feature-tag.js; the library's own ifFeature way – the
+// set is reported by RINDR's shading model, pt-shading.js); otherwise: code when none is needed. The patched module
+// needs the import – withRindrFeature(code).
+const gate = (features, code, otherwise = '') => `\${ __rindrFeature( '${features}' )/* wgsl */\`${code}\` }`
+  + (otherwise ? `\${ __rindrFeature( '${features}', true )/* wgsl */\`${otherwise}\` }` : '');
+const withRindrFeature = code => (code.includes('as __rindrFeature }') ? code
+  : `import { rindrFeature as __rindrFeature } from ${JSON.stringify(fileURLToPath(new URL('./src/scripts/kernel-feature-tag.js', import.meta.url)))};\n` + code);
 
 // Patches three-gpu-pathtracer's megakernel (fails loudly if the library changed – check on every update):
 // - shadow catcher (src/scripts/shadow-catcher.js): matte branch → src/scripts/shadow-catcher.patch.wgsl, incl. ground
@@ -1810,13 +1817,11 @@ function soapPatch() {
   };
 }
 
-// Rounded edges (src/scripts/materials/edges.js – fails loudly if the library changed, check on every update):
-// - BVHComputeData: remembers per geometry where its vertices start in the packed attribute buffer
-// - PathtracerBVHComputeData: two own transform fields after the colour (three-gpu-pathtracer 0.0.27 took the spare
-//   _alignment1 for visibleToShadowRays; fixed offsets of the library – colour at 36 – stay): the geometry's block in
-//   EDGE_DATA (rindrEdgeBase) and that vertex start (rindrVertexStart), + padding to 16 bytes
-// - megakernel: a hit on a material with an edge radius (stand-in anisotropyRotation, anisotropy 0) bends the
-//   object-space normal with the same function as the raster (EDGE_WGSL), before it goes to world space
+// Rounded edges (src/scripts/materials/edges.js – fails loudly if the library changed, check on every update): a hit on a
+// material with an edge radius (stand-in anisotropyRotation, anisotropy 0 – the library's anisotropy is zero then)
+// bends the object-space normal with the same function as the raster (EDGE_WGSL), before it goes to world space. The
+// geometry's block of edge data: the object record's spare word _alignment0 (pt-shading.js writes it); the vertex: the
+// hit's index – three-mesh-bvh 0.10 counts it within the geometry's block.
 const EDGES_MODULE = fileURLToPath(new URL('./src/scripts/materials/edges.js', import.meta.url));
 const EDGE_NORMAL = `
 						// RINDR rounded edges (edges.js): the normal near sharp edges like a fillet, object space – on the
@@ -1824,8 +1829,7 @@ const EDGE_NORMAL = `
 						if ( materialInfo.anisotropyRotation != 0.0 && materialInfo.anisotropy == 0.0 && bounce < \${ __EDGE_BOUNCES } ) {
 
 							let edScale = ( length( objectInfo.matrixWorld[ 0 ].xyz ) + length( objectInfo.matrixWorld[ 1 ].xyz ) + length( objectInfo.matrixWorld[ 2 ].xyz ) ) / 3.0;
-							vertexData.normal = vec4f( \${ __EDGES }( vertexData.position.xyz, vertexData.normal.xyz, hitResult.indices.x - objectInfo.rindrVertexStart, objectInfo.rindrEdgeBase, materialInfo.anisotropyRotation / max( edScale, 1e-30 ) ), 0.0 );
-							materialInfo.anisotropyRotation = 0.0;
+							vertexData.normal = vec4f( \${ __EDGES }( vertexData.position.xyz, vertexData.normal.xyz, hit.indices.x, objectInfo._alignment0, materialInfo.anisotropyRotation / max( edScale, 1e-30 ) ), 0.0 );
 
 						}
 `;
@@ -1835,31 +1839,11 @@ function edgesPatch() {
     enforce: 'pre',
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
-      const name = file.split('/').pop();
-      const replaceOnce = (from, to) => {
-        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-edges: ${from} not found exactly once in ${name} (three-gpu-pathtracer / three-mesh-bvh changed?)`);
-        code = code.replace(from, to);
-      };
-      if (file.endsWith('three-mesh-bvh/src/webgpu/BVHComputeData.js')) {
-        replaceOnce(/\n(\t+)bvh: primBvh,\n/, (m, tab) => `${m}${tab}rindrGeometry: object.geometry,\n`);
-        replaceOnce(/\n(\t+)appendGeometryData\( info\.bvh, info\.range, attributesOffset, attributesBuffer, attributeStruct, this \);\n/,
-          (m, tab) => `${m}${tab}( this.rindrVertexStart ??= new Map() ).set( info.rindrGeometry, ( attributesOffset - info.range.vertexStart ) >>> 0 );\n`);
-        return { code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        replaceOnce(/\n(\t)color: 'vec4f',\n\}, 'TransformStruct' \);/, (m, tab) => `\n${tab}color: 'vec4f',\n${tab}rindrEdgeBase: 'uint',\n${tab}rindrVertexStart: 'uint',\n`
-          + `${tab}_rindrPad0: 'uint',\n${tab}_rindrPad1: 'uint',\n}, 'TransformStruct' );`);
-        replaceOnce(/\n(\t+)transformBufferU32\[ writeOffset \* transformStruct\.getLength\(\) \+ 33 \] = index;\n/, (m, tab) => `${m}`
-          + `${tab}transformBufferU32[ writeOffset * transformStruct.getLength() + 40 ] = __edgeBase( object.geometry );\n`
-          + `${tab}transformBufferU32[ writeOffset * transformStruct.getLength() + 41 ] = this.rindrVertexStart?.get( object.geometry ) ?? 0;\n`);
-        return { code: `import { edgeBase as __edgeBase } from ${JSON.stringify(EDGES_MODULE)};\n` + code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) {
-        replaceOnce(/\n\t+var vertexData = \$\{ sampleTrianglePointFn \}\( hitResult\.barycoord, hitResult\.indices\.xyz \);\n/, m => m + gate('edges', EDGE_NORMAL));
-        return { code: `import { EDGE_WGSL as __EDGES, EDGE_BOUNCES as __EDGE_BOUNCES } from ${JSON.stringify(EDGES_MODULE)};\n` + code, map: null };
-      }
-      return null;
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      const anchor = /\n\t+var vertexData = \$\{ sampleTrianglePointFn \}\( hit\.barycoord, hit\.indices, objectInfo\.attributesOffset \);\n/;
+      if ((code.match(new RegExp(anchor.source, 'g')) || []).length !== 1) this.error('rindr-edges: vertexData not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
+      code = code.replace(anchor, m => m + gate('edges', EDGE_NORMAL));
+      return { code: withRindrFeature(`import { EDGE_WGSL as __EDGES, EDGE_BOUNCES as __EDGE_BOUNCES } from ${JSON.stringify(EDGES_MODULE)};\n` + code), map: null };
     },
   };
 }
