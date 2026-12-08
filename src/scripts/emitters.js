@@ -1,78 +1,33 @@
-// Glowing meshes as light sources (user: "leuchtende Meshes … direkt abtasten"): a table of the triangles of all visible
-// meshes whose material glows, in world space, shared by
-//   - the megakernel (Vite plugin `rindr-emitters`, kernel feature 'emitters'): next event estimation – at every surface
-//     one point on a glowing triangle (picked ∝ power), a shadow ray through the glass shadows like the lamps' ones,
-//     MIS-weighted against a path that hits the glowing surface (power heuristic of the library) – small glowing parts
-//     (neon tubes, LEDs, screens) no longer only found by chance (noise, blotches after denoising);
-//   - the caustics' photons (caustics-kernel.js: source kind `mesh`).
+// Glowing meshes as photon sources of the caustics (caustics-kernel.js: source kind `mesh`): a table of the triangles of
+// all visible meshes whose material glows, in world space. (As light sources of the path tracer the library samples
+// them itself – its light tree of emissive triangles, RINDR's shading model decides which materials emit:
+// pt-shading.js getEmissiveLuminance, the same rule as `glows`.)
 //
 // Picking ∝ luminance of the material's emission (emissive × intensity, no map) × area → the area density at a point is
-// luminance(emissive × intensity) / total, the same on the GPU from the material record alone (emitterAreaPdf – no
-// triangle lookup when a path hits a glowing surface). The radiance a sample carries: emission × the mean of the
-// emissive map (textureMean – a textured emitter lights its surroundings with its mean colour; the path that hits it
-// sees the texel). Sides like the material (a one-sided face is not hit from behind by the path tracer: its back
-// neither glows nor stops a ray).
+// luminance(emissive × intensity) / total. The radiance a photon carries: emission × the mean of the emissive map
+// (textureMean – a textured emitter lights its surroundings with its mean colour). Sides like the material (a one-sided
+// face is not hit from behind by the path tracer: its back neither glows nor stops a ray).
 //
-// More than MAX triangles: MAX drawn ∝ power for the photons; next event estimation off (`nee` 0 – the MIS weight of a
-// hit assumes every glowing triangle in the table).
+// More than MAX triangles: MAX drawn ∝ power.
 //
 // Table: 4 vec4 per triangle – corner + sides (0 front, 1 back, 2 both), edge 1 + luminance of the picked emission,
 // edge 2 + cdf, radiance (rgb, with the map's mean).
-// Uniforms: count (triangles in the table), total (Σ luminance × area), nee (1: next event estimation on).
+// Uniforms: count (triangles in the table), total (Σ luminance × area).
 import * as THREE from 'three/webgpu';
-import { uniform, storage } from 'three/tsl';
-import { wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { uniform } from 'three/tsl';
 import { DataUtils } from 'three/webgpu';
+import { ptStandIn } from './pt-stand-in.js';
 
 export const MAX_EMITTERS = 65536;
-// test: ?emitterNee=0 – glowing meshes found by the paths only (the reference of the next event estimation)
-const NEE_OFF = new URLSearchParams(globalThis.location?.search).get('emitterNee') === '0';
-// the table – one buffer for the whole page (fixed, on the GPU only once a kernel uses it); the photon kernel binds it
-// through a storage node of its own
+// the table – one buffer for the whole page (on the GPU only once the photon kernel uses it – through a storage node of
+// its own)
 export const EMITTER_TABLE = new THREE.StorageBufferAttribute(new Float32Array(MAX_EMITTERS * 16), 4);
 const tableAttribute = EMITTER_TABLE;
 
 export const EMITTERS = {
     count: uniform(0, 'uint'),
     total: uniform(0),
-    nee: uniform(0, 'uint'),
-    table: storage(tableAttribute, 'vec4', MAX_EMITTERS * 4).toReadOnly().setName('rindr_emitters'),
 };
-
-/** area density of picking a point on a glowing surface with this material emission (emissive × intensity) */
-export const EMITTER_AREA_PDF = wgslTagFn/* wgsl */`
-    fn emitterAreaPdf( emission: vec3f ) -> f32 {
-
-        return dot( emission, vec3f( 0.2126, 0.7152, 0.0722 ) ) / max( ${ EMITTERS.total }, 1e-30 );
-
-    }
-`;
-
-/** next event estimation towards the glowing meshes is on */
-export const EMITTER_NEE = wgslTagFn/* wgsl */`
-    fn emitterNee() -> bool {
-
-        return ${ EMITTERS.nee } != 0u && ${ EMITTERS.count } > 0u;
-
-    }
-`;
-
-/** a glowing triangle by power (r.x), a point on it (r.yz) → xyz point, w: index into the table (as float) */
-export const EMITTER_PICK = wgslTagFn/* wgsl */`
-    fn emitterPick( r: vec3f ) -> u32 {
-
-        var lo = 0u;
-        var hi = ${ EMITTERS.count } - 1u;
-        while ( lo < hi ) {
-
-            let mid = ( lo + hi ) / 2u;
-            if ( ${ EMITTERS.table }[ mid * 4u + 2u ].w < r.x ) { lo = mid + 1u; } else { hi = mid; }
-
-        }
-        return lo;
-
-    }
-`;
 
 const luminance = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 let halfTable = null;
@@ -110,8 +65,11 @@ function textureMean(tex) {
     return mean;
 }
 
-/** does a material glow (as the path tracer sees it)? – kernel-features.js and the table */
-export const glows = m => !!m?.emissive && !m.matte && !m.ptVolume && (m.emissiveIntensity ?? 1) * Math.max(m.emissive.r, m.emissive.g, m.emissive.b) > 1e-6;
+/** may a material's emission light the scene (its stand-in)? Not the matte ground, not RINDR's special materials
+ *  (ptVolume: marble glows by itself, volumes, wool, soap film), not the raster meshes of clouds */
+export const emits = m => !m.matte && !m.ptVolume && !m.userData?.cloud;
+/** does a material glow (as the path tracer sees it – its stand-in)? – the table and RINDR's shading model */
+export const glows = m => !!m?.emissive && emits(m) && (m.emissiveIntensity ?? 1) * Math.max(m.emissive.r, m.emissive.g, m.emissive.b) > 1e-6;
 
 export class EmitterTable {
     constructor(max = MAX_EMITTERS) {
@@ -128,7 +86,7 @@ export class EmitterTable {
         scene.updateMatrixWorld();
         scene.traverseVisible(o => {
             if (!o.isMesh || !o.geometry?.attributes?.position) return;
-            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            const mats = (Array.isArray(o.material) ? o.material : [o.material]).map(ptStandIn);
             if (!mats.some(glows)) return;
             const pos = o.geometry.attributes.position, index = o.geometry.index;
             const triCount = Math.floor((index ? index.count : pos.count) / 3);
@@ -174,7 +132,6 @@ export class EmitterTable {
         if (!n) {
             this.info = null;
             EMITTERS.count.value = 0;
-            EMITTERS.nee.value = 0;
             return null;
         }
         const cum = new Float64Array(n);
@@ -201,12 +158,10 @@ export class EmitterTable {
         this.info = { count, total, sampled, meshes };
         EMITTERS.count.value = count;
         EMITTERS.total.value = total;
-        EMITTERS.nee.value = sampled || NEE_OFF ? 0 : 1;
         return this.info;
     }
 
     dispose() {
         EMITTERS.count.value = 0;
-        EMITTERS.nee.value = 0;
     }
 }

@@ -5,10 +5,10 @@
 //    transmittance through clouds and glass by the glass-shadow snippet, MIS with the phase function) and a new
 //    direction from Henyey-Greenstein; leaving the box or reaching a surface inside continues the normal path.
 //    Without any scattering the ray counts like a transparent pass (the background behind stays the background).
-//  - shadow rays (glass-shadow.patch.wgsl) take the transmittance through the box (marched, jittered).
+//  - shadow rays (glass-shadow.js) take the transmittance through the box (marched, jittered).
 //  - density: the same lookups as the raster (field atlas + tiling noise, clouds.js) – must match densityAt there.
 //  - the walk itself: volume-walk.patch.wgsl (shared with the splat volume, volume-pt.js), the shadow part in
-//    glass-shadow.patch.wgsl
+//    glass-shadow.js
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { texture3D, sampler } from 'three/tsl';
 import { CLOUD_TEXTURES, CLOUD_SIGMA, CLOUD_NOISE, CLOUD_REACH, EROSION } from './clouds.js';

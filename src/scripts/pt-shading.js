@@ -14,6 +14,8 @@
 // - traced Gaussian splats (gaussian-pt.js): the box marking them (ptVolume 6) is fully transparent to every ray test
 //   while they are traced – getHitOpacity wrapped; camera, path and shadow rays pass it (the Gaussians are marched along
 //   every stretch); kernel feature 'gaussians'
+// - glowing meshes: the library samples them (its light tree of emissive triangles) – getEmissiveLuminance from the
+//   stand-in, nothing for the matte ground, RINDR's special materials and cloud meshes
 // - meshes of the raster view only are hidden in the path tracer: cloud meshes (their volume is traced), splats,
 //   helper meshes with userData.ptHidden (wool fibre shells, fading grass) – their object record's visible word set to 0
 //   after the library wrote it (hook on PathtracerBVHComputeData.writeMaterialData, no source patch)
@@ -30,6 +32,7 @@ import { SOAP_PT } from './materials/soap-pt.js';
 import { GAUSS_PT } from './splat/gaussian-pt.js';
 import { edgeBase } from './materials/edges.js';
 import { ported } from './pt-ported.js';
+import { emits } from './emitters.js';
 
 // the struct's fogVolume field (an int, after "transparent"): word 65 of a material (GLTFShadingModel.writeMaterialsBuffer)
 const FOG_VOLUME_WORD = 65;
@@ -158,5 +161,13 @@ export class RindrShadingModel extends GLTFShadingModel {
     // the library's features (clearcoat, transmission …) as the stand-in has them
     detectFeatures(material, features) {
         super.detectFeatures(ptStandIn(material), features);
+    }
+
+    // glowing meshes light the scene through the library's light tree of emissive triangles: the stand-in's emission,
+    // none for the matte ground, RINDR's special materials (marble's glow is its own, volumes …) and cloud meshes
+    // (emitters.js – the caustics' photon sources follow the same rule)
+    getEmissiveLuminance(material) {
+        const m = ptStandIn(material);
+        return m && emits(m) ? super.getEmissiveLuminance(m) : 0;
     }
 }

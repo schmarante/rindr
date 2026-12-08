@@ -19,7 +19,7 @@ import { MotionUpscaler } from './motion-upscale.js';
 import { ImageFade } from './image-fade.js';
 import { fisheyeParams } from './fisheye.js';
 import { PT_MOTION } from './pt-motion.js';
-import { environmentIrradiance, fireflyClamp, lampLight } from './firefly-clamp.js';
+import { environmentIrradiance, EnvironmentSum, fireflyClamp, lampLight } from './firefly-clamp.js';
 import { setTextureLodCamera } from './texture-lod.js';
 import { GLASS_SHADOW } from './glass-shadow.js';
 import { CAUSTICS } from './caustics.js';
@@ -59,13 +59,13 @@ const engine = {
     guides: null, denoiseGuides: null, imageFade: null, adaptiveSampler: null, _imageChain: null,
     // its state – the same for every view (SHARED): loading, compiles, timing, kernels per scene data, denoiser progress
     _loading: null, _tracing: false, _compiling: 0, _compiled: false, _ownCompile: null, _compileJobs: new Set(),
-    _tsPending: false, _motionReady: false, _denoisePrep: null, _caustics: null, denoiseProgress: 0, denoiseLoading: false,
+    _tsPending: false, _motionReady: false, _denoisePrep: null, _caustics: null, _envSum: null, denoiseProgress: 0, denoiseLoading: false,
 };
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
 const SHARED = ['_loading', '_initUNetFromURL', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
     '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_woolRay', '_denoisePrep', '_motionPrep',
-    '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_helpers', 'denoiseProgress',
+    '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
     'denoiseLoading', '_denoiseSpeed'];
 
 export class PathTracingView {
@@ -184,7 +184,10 @@ export class PathTracingView {
         if (!pt || !this._mayWrite()) return;
         const scene = pt.scene;
         if (lamps || !this._lamps) this._lamps = lampLight(scene, this._sceneCenter, (this.sceneSize ?? 1) / 2);
-        const envIrradiance = environmentIrradiance(pt._pathTracer?.envInfo, scene?.environmentIntensity ?? 1);
+        // the environment's part: the sum of its sampling table, read back from the GPU once per map (again once it is there)
+        const envSum = this._envSum ??= new EnvironmentSum();
+        envSum.update(this.renderer, pt._lightsInfo?.envInfo, () => this._applyClamp());
+        const envIrradiance = environmentIrradiance(envSum, scene?.environmentIntensity ?? 1);
         const value = fireflyClamp(this.fireflyClamp, { envIrradiance, lamps: this._lamps });
         if (Math.abs(pt.clampIndirect - value) > 1e-6 * Math.max(value, 1)) {
             pt.clampIndirect = value;   // restarts the picture
@@ -855,25 +858,27 @@ export class PathTracingView {
         this._updateFeatures();
     }
 
-    // the kernel for the features the materials need now (kernel-features.js – collected while updateMaterials packed
-    // them): another combination is another shader (compiled asynchronously, the browser caches each). Wool also changes
-    // the ray test (fibre hits): it is built anew, and the kernels using it (megakernel, denoiser guides) with it.
+    // the kernels for the features the materials need now (kernel-features.js – collected while updateMaterials packed
+    // them): RINDR's shading model reports them to the library (RINDR_<NAME>), which rebuilds its kernels itself when the
+    // set changed – another combination is another shader (compiled asynchronously, the browser caches each). Wool also
+    // changes the ray test (fibre hits): it is built anew, and the kernels using it (megakernel, denoiser guides) with it.
     _updateFeatures() {
-        const pt = this.pathTracer, kernel = pt._pathTracer.kernel;
-        if (!kernel?.updateFeatures) return;
+        const pt = this.pathTracer;
         const wool = kernelFeatures.current.has('wool');
         if (wool !== this._woolRay) {
             this._woolRay = wool;
             pt._bvhData.useTransparencyRaycastFn();
-            kernel.needsUpdate = true;   // every variant is built on the new ray test
+            pt._pathTracer.rebuild();   // every kernel on the new ray test
             this._denoisePrep = null;
             this._motionPrep = null;
             this._motionReady = false;
-        } else if (!kernel.updateFeatures()) {
-            return;
+            pt.reset();
         }
-        debugLog(`[Pathtracer] kernel features: ${kernelFeatures.key()}`);
-        pt.reset();
+        const key = kernelFeatures.key();
+        if (key !== this._featureKey) {
+            this._featureKey = key;
+            debugLog(`[Pathtracer] kernel features: ${key}`);
+        }
     }
 
     reset() {
@@ -1639,7 +1644,7 @@ export class PathTracingView {
             }
             this._renderFirstSample();
         }
-        // glowing meshes as lights (emitters.js): their triangles once per scene version, before the samples
+        // glowing meshes as the caustics' photon sources (emitters.js): their triangles once per scene version
         this._updateEmitters(pt);
         // other GPU work waiting (yieldTo): the picture is shown, no sample – their readbacks queued behind the samples'
         // dispatches (user: no performance left for the material previews in HQ; a preview took 190 instead of 63 ms on
@@ -1691,7 +1696,7 @@ export class PathTracingView {
     _traceCaustics(pt) {
         const on = this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics');
         const k = on ? this._causticsKernel() : null;
-        const ready = !!k?.ready && k.prepare({ bvhData: pt._bvhData, scene: pt.scene, env: pt._pathTracer?.envInfo, version: this._causticsVersion,
+        const ready = !!k?.ready && k.prepare({ pathTracer: pt, env: this._envSum, version: this._causticsVersion,
             emitters: this._emitters?.info ? this._emitters : null });
         if ((CAUSTICS.on.value === 1) !== ready) {
             CAUSTICS.on.value = ready ? 1 : 0;
@@ -1705,13 +1710,13 @@ export class PathTracingView {
         return behind;
     }
 
-    // Glowing meshes (emitters.js): the table of their triangles for next event estimation (kernel feature 'emitters')
-    // and the caustics' photons – rebuilt when the scene data, transforms, materials or lights changed (the same version
-    // as the caustics); a change restarts the picture.
+    // Glowing meshes (emitters.js): the table of their triangles for the caustics' photons (as lights the library samples
+    // them itself) – rebuilt when the scene data, transforms, materials or lights changed (the same version as the
+    // caustics); a change restarts the picture.
     _updateEmitters(pt) {
-        const need = kernelFeatures.current.has('emitters') || (this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics'));
+        const need = this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics');
         if (!need) {
-            if (EMITTERS.count.value !== 0) { EMITTERS.count.value = 0; EMITTERS.nee.value = 0; this._emittersVersion = -1; pt.reset(); }
+            if (EMITTERS.count.value !== 0) { EMITTERS.count.value = 0; this._emittersVersion = -1; pt.reset(); }
             return;
         }
         if (this._emittersVersion === this._causticsVersion) return;
@@ -1750,7 +1755,7 @@ export class PathTracingView {
         if (k.compiling) return null;
         k.ready = false;
         k.compiling = true;
-        k.prepare({ bvhData, scene: this.pathTracer.scene, env: null, version: -1 });
+        k.prepare({ pathTracer: this.pathTracer, env: null, version: -1 });
         const own = this._ownCompile = [];
         try {
             k.params.count.value = 0;

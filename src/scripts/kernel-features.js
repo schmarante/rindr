@@ -8,8 +8,6 @@
 // stand-in of each material) – right before the ray test and the kernel are built from it. The tag itself is in
 // kernel-feature-tag.js (with the WGSL helpers – only the path tracer's modules import it).
 
-import { glows } from './emitters.js';
-
 // mirroring metal that sends caustics (caustics.js): the material's values – before maps and the glossy filter
 export const MIRROR = { metalness: 0.9, roughness: 0.2 };
 export const isMirror = m => !m.matte && (m.transmission ?? 0) <= 0.5 && (m.metalness ?? 0) >= MIRROR.metalness && (m.roughness ?? 1) <= MIRROR.roughness;
@@ -25,7 +23,6 @@ export const KERNEL_FEATURES = [
     'edges',    // rounded edges (edge radius in anisotropyRotation, anisotropy 0)
     'ground',   // shadow catcher (matte ground)
     'caustics', // glass or mirroring metal with the glass shadows set to caustics (caustics.js): photon grid lookup
-    'emitters', // glowing meshes (emitters.js): next event estimation towards their triangles, MIS on hits
     'curves',   // hair and fur (curves/: meshes with userData.ptCurves): cylinder pieces in the ray test, hits on them
 ];
 const CURVES = { curves: true };   // stands for "a hair mesh is shown" in the set of shown materials
@@ -68,7 +65,6 @@ export const kernelFeatures = {
         if ((m.transmission ?? 0) > 0 && scatter && scatter.r + scatter.g + scatter.b > 0) add('medium');
         if (m.anisotropyRotation && !m.anisotropy) add('edges');
         if (m.matte) add('ground');
-        if (glows(m)) add('emitters');
         return m;
     },
     /** the features as a key (sorted) – one kernel per key */

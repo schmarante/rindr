@@ -1,5 +1,5 @@
 // Path tracer side of the splat volume (splat-volume.js): WGSL helpers for the shared volume walk (volume-pt.js,
-// volume-walk.patch.wgsl) and the shadow rays (glass-shadow.patch.wgsl). Own
+// volume-walk.patch.wgsl) and the shadow rays (glass-shadow.js). Own
 // module: only the lazily loaded path tracer imports it. Lookups in the proxy box's local space (−0.5…0.5).
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { texture3D, sampler } from 'three/tsl';

@@ -7,7 +7,7 @@
 //    expected value is the raster's front-to-back blending of the splats' colours
 //  - relit (surface / volume, override material): a scattering medium with the colour (or the material's colour ×
 //    structure) as albedo, light samples and environment like the clouds – shadows of the splats on themselves, on the
-//    ground and on models come from the shadow rays through the grid (glass-shadow.patch.wgsl)
+//    ground and on models come from the shadow rays through the grid (glass-shadow.js)
 // Scans of rooms / outdoor captures (userData.environment): 160³ voxels over tens of metres are far too coarse to be
 // seen – camera rays pass the grid (iridescence = 1) and the raster draws the scan over the path traced image as in
 // Default (viewer.js); the grid still lights the models, shadows them and the ground and is reflected. Object splats

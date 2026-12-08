@@ -1,27 +1,30 @@
 // Photon pass of the caustics (caustics.js): one photon per invocation from a light source – every lamp (directional,
-// point, spot, IES, rectangle, disc) and the HDRI (importance-sampled by its luminance: an inverse CDF over a copy of
-// at most ENV_W × ENV_H cells, colour as rgb / luminance per cell) – aimed at the casters: the bounding spheres of the
+// point, spot, IES, rectangle, disc), the glowing meshes (emitters.js) and the HDRI (importance-sampled by the
+// library's own table on the GPU – sampleDir of its environment, the same density the path tracer uses) – aimed at the
+// casters: the bounding spheres of the
 // glass and mirror objects, each its own (more than MAX_CASTERS: merged in a grid). Directional light and the HDRI:
 // parallel rays from the disc across a caster picked by its area, started outside the scene; local lamps: from the lamp
 // (rectangle / disc: a point on it) into the cone around a caster picked by its solid angle. The density is the
 // mixture of all casters whose disc / cone contains the ray (overlaps counted – photon weight × Σ area / k resp.
 // Σ solid angle / k), so no photon is wasted on the open floor and casters far apart keep fine cells. Traced through the
-// casters with the path tracer's scene data (BVH, transforms, material records incl. textures – like pt-guides.js) and
-// deposited into the hash grid where it lands on another surface after passing a caster.
+// casters with the path tracer's scene data (BVH, objects, its shading model's material records and surface record incl.
+// textures – like pt-guides.js) and deposited into the hash grid where it lands on another surface after passing a caster.
 //
 // At glass (transmission > ½): smooth dielectric with the surface record's IOR (per wavelength with dispersion: a
-// uniformly sampled wavelength per photon, colour weight of the library – rainbow edges), Fresnel picks reflection or
-// refraction, total internal reflection reflects; rough glass tilts the normal by roughness²; colour on entry,
-// absorption over the distance inside (attenuation colour/distance) on exit; thin walls pass straight (× colour).
+// wavelength per photon sampled like the library's, its colour weight – rainbow edges), Fresnel picks reflection or
+// refraction, total internal reflection reflects; rough glass tilts the normal by roughness²; √ colour per refraction
+// (like the library's), absorption over the distance inside (attenuation colour/distance) on exit; thin walls pass
+// straight (× colour).
 // At a mirror (causticMirror – metal, smooth; the material's values like the megakernel): reflected, × Schlick's
 // Fresnel with the metal's colour, rough ones tilted like glass.
 // Anything else ends the photon: after at least one caster face it is deposited – flux as fixed point (× FIXED) into the
 // cell's slot (key claimed by compare-exchange, linear probing, CAUSTICS_PROBES slots; a full table drops the photon).
-import { Vector3, Vector4, Matrix3, Matrix4, Quaternion, StorageBufferAttribute, Box3, Sphere, DataUtils, HalfFloatType } from 'three/webgpu';
+import { Vector3, Vector4, Matrix4, Quaternion, StorageBufferAttribute, Box3, Sphere, DataUtils, HalfFloatType } from 'three/webgpu';
 import { uniform, globalId, storage, wgslFn } from 'three/tsl';
 import { proxy, proxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
-import { applyDispersionFunc, dispersionColorWeightFunc, DISPERSION_MIN_WAVELENGTH, DISPERSION_MAX_WAVELENGTH } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
+import { dispersionColorWeightFunc, sampleDispersionWavelengthFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
+import { hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
 import { CAUSTICS, CAUSTICS_HASH, CAUSTICS_PROBES, CAUSTICS_MIRROR } from './caustics.js';
 import { isMirror } from './kernel-features.js';
 import { EMITTERS, EMITTER_TABLE, MAX_EMITTERS } from './emitters.js';
@@ -36,10 +39,9 @@ const transmissionAttenuationFunc = wgslFn( /* wgsl */ `
 
 const FIXED = 32;          // grid units per photon of weight 1 (stochastic rounding – a cell overflows after ~1e8 photons)
 const WORKGROUP = 64;
-const MAX_SOURCES = 16;    // lamps + the HDRI (more lamps: the dimmest ones get no photons)
+const MAX_SOURCES = 16;    // lamps + the HDRI + the glowing meshes (more: the dimmest ones get no photons)
 const SOURCE_VEC4 = 5;     // vec4 per source (see prepare)
 const MAX_CASTERS = 64;    // bounding spheres the photons aim at (more objects: merged)
-const ENV_W = 1024, ENV_H = 512;   // the HDRI's copy for sampling (at most; a sun of 0.5° stays about one cell)
 // IES profiles of the sources as tables: 180 angles from the axis (0…180°, like the profile textures' columns) × 72
 // directions around it (5° steps, −180…180° like their rows; one row repeated for symmetric profiles)
 const PROFILE_THETA = 180, PROFILE_PHI = 72;
@@ -84,52 +86,6 @@ function profileTable(texture, out, offset) {
     }
 }
 
-/**
- * The HDRI (the path tracer's preprocessed map: half float RGBA, rows bottom-up – row y at uv.y = (y + ½) / h, polar
- * angle π (1 − uv.y), equirectUvToDirection of the library) → a sampling table of W × H cells (box-filtered): cdf of
- * the rows (∝ Σ luminance × sin of the polar angle), cdf within each row (∝ luminance), colour / luminance per cell as
- * two packed half pairs. Returns { W, H, total } (Σ luminance × solid angle – the HDRI's luminance integral) or null
- * (dark map). Picking cells so has the solid angle density luminance / total – a photon carries colour / luminance ×
- * total.
- */
-function envTable(map, cdf, colour) {
-    const { width: w, height: h, data } = map?.image ?? {};
-    if (!(data instanceof Uint16Array) || w < 8 || h < 4) return null;
-    const half = halfToFloat();
-    const W = Math.min(ENV_W, w), H = Math.max(2, Math.min(ENV_H, Math.round(W * h / w)));
-    const rows = new Float64Array(H);
-    let total = 0;
-    for (let y = 0; y < H; y++) {
-        const sy0 = Math.floor(y * h / H), sy1 = Math.max(sy0 + 1, Math.floor((y + 1) * h / H));
-        const sin = Math.sin(Math.PI * (1 - (y + 0.5) / H));
-        let row = 0;
-        for (let x = 0; x < W; x++) {
-            const sx0 = Math.floor(x * w / W), sx1 = Math.max(sx0 + 1, Math.floor((x + 1) * w / W));
-            let r = 0, g = 0, b = 0;
-            for (let sy = sy0; sy < sy1; sy++) {
-                for (let sx = sx0, i = (sy * w + sx0) * 4; sx < sx1; sx++, i += 4) { r += half[data[i]]; g += half[data[i + 1]]; b += half[data[i + 2]]; }
-            }
-            const n = (sy1 - sy0) * (sx1 - sx0);
-            r /= n; g /= n; b /= n;
-            const lum = Math.max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-            const k = y * W + x;
-            colour[k * 2] = packHalf2(lum > 0 ? r / lum : 0, lum > 0 ? g / lum : 0);
-            colour[k * 2 + 1] = packHalf2(lum > 0 ? b / lum : 0, 0);
-            row += lum;
-            cdf[H + k] = row;
-        }
-        for (let x = 0; x < W; x++) cdf[H + y * W + x] = row > 0 ? cdf[H + y * W + x] / row : (x + 1) / W;
-        rows[y] = row * sin;
-        total += rows[y];
-    }
-    if (!(total > 0)) return null;
-    let acc = 0;
-    for (let y = 0; y < H; y++) { acc += rows[y]; cdf[y] = acc / total; }
-    cdf[H - 1] = 1;
-    return { W, H, total: total * (2 * Math.PI / W) * (Math.PI / H) };
-}
-const packHalf2 = (a, b) => DataUtils.toHalfFloat(Math.min(a, 65504)) | (DataUtils.toHalfFloat(Math.min(b, 65504)) << 16);
-
 /** caster spheres → at most `max`: merged by a grid over their centres, coarser until few enough cells are taken */
 function clusterSpheres(spheres, max) {
     if (spheres.length <= max) return spheres;
@@ -160,22 +116,19 @@ export class CausticsKernel {
         this._bvhData = null;
         this._kernel = null;
         this._clearKernel = null;
-        this._envMap = null;   // HDRI data the sampling table was built from (once per map – the library works on clones)
-        this._env = null;      // { W, H, total } of that table, or null
-        this._envId = 0;
         this._casterKey = null;   // scene version the casters were collected for
         this.ready = false;    // pipelines compiled
 
         // light sources: SOURCE_VEC4 vec4 per source (see prepare); IES tables per source; casters (centre, radius) and
-        // the cdf of their areas; the HDRI's sampling table (cdf: rows, then each row; colour: 2 u32 per cell)
+        // the cdf of their areas
         this._sources = new StorageBufferAttribute(new Float32Array(MAX_SOURCES * SOURCE_VEC4 * 4), 4);
         this._profiles = new StorageBufferAttribute(new Float32Array(MAX_SOURCES * PROFILE_THETA * PROFILE_PHI), 1);
         this._casters = new StorageBufferAttribute(new Float32Array(MAX_CASTERS * 4), 4);
         this._casterCdf = new StorageBufferAttribute(new Float32Array(MAX_CASTERS), 1);
-        this._envCdf = new StorageBufferAttribute(new Float32Array(ENV_H + ENV_W * ENV_H), 1);
-        this._envColour = new StorageBufferAttribute(new Uint32Array(ENV_W * ENV_H * 2), 1);
         const p = this.params = {
             bvhData: { value: null },
+            shadingModel: { value: null },   // the path tracer's (materials, surface record, dispersion)
+            envInfo: { value: null },        // the library's environment (its importance sampling on the GPU)
             globalId,
             count: uniform(0, 'uint'),
             seed: uniform(0, 'uint'),
@@ -188,9 +141,7 @@ export class CausticsKernel {
         const profiles = storage(this._profiles, 'float', MAX_SOURCES * PROFILE_THETA * PROFILE_PHI).toReadOnly();
         const casters = storage(this._casters, 'vec4', MAX_CASTERS).toReadOnly();
         const casterCdf = storage(this._casterCdf, 'float', MAX_CASTERS).toReadOnly();
-        const envCdf = storage(this._envCdf, 'float', ENV_H + ENV_W * ENV_H).toReadOnly();
-        const envColour = storage(this._envColour, 'uint', ENV_W * ENV_H * 2).toReadOnly();
-        // glowing triangles (emitters.js – the megakernel's buffer)
+        // glowing triangles (emitters.js)
         const emitters = storage(EMITTER_TABLE, 'vec4', MAX_EMITTERS * 4).toReadOnly();
         // cone from x around caster j: cos of its half angle (−1: x inside), 0 solid angle when it lies behind the
         // emitting side `side` (area lights; zero vector: all around)
@@ -256,7 +207,9 @@ export class CausticsKernel {
         const raycastOutput = proxy('bvhData.value.fns.raycastFirstHit.outputType', p);
         const raycastFirstHit = proxyFn('bvhData.value.fns.raycastFirstHit', p);
         const sampleTrianglePoint = proxyFn('bvhData.value.fns.sampleTrianglePoint', p);
-        const getSurfaceRecord = proxyFn('bvhData.value.fns.getSurfaceRecord', p);
+        const getSurfaceRecord = proxyFn('shadingModel.value.fns.getSurfaceRecord', p);
+        const applyDispersion = proxyFn('shadingModel.value.fns.applyDispersion', p);
+        const sampleEnvDir = proxyFn('envInfo.value.sampleDir', p);
 
         const shader = wgslTagFn/* wgsl */`
             fn compute( globalId: vec3u, count: u32, seed: u32, sourceCount: u32 ) -> void {
@@ -266,8 +219,8 @@ export class CausticsKernel {
                     return;
 
                 }
-                let transforms = &${ proxy('bvhData.value.storage.transforms', p) };
-                let materials = &${ proxy('bvhData.value.storage.materials', p) };
+                let objects = &${ proxy('bvhData.value.storage.objects', p) };
+                let materials = &${ proxy('shadingModel.value.storage.materials', p) };
                 var rng = ( globalId.x * 1973u ) ^ ( seed * 9277u + 26699u );
                 _ = ${ random }( &rng );
 
@@ -295,39 +248,21 @@ export class CausticsKernel {
                 ray.maxDist = 0.0;
                 if ( kind == ${ SOURCE_KIND.directional }u || kind == ${ SOURCE_KIND.environment }u ) {
 
-                    // parallel light: direction to it (a lamp's, spread over its disc; the HDRI: a cell by its luminance)
+                    // parallel light: direction to it (a lamp's, spread over its disc; the HDRI: by the library's sampling –
+                    // radiance / its solid angle density)
                     var toLight = s0.xyz;
                     if ( kind == ${ SOURCE_KIND.environment }u ) {
 
-                        let W = u32( s3.w );
-                        let H = u32( s4.w );
                         let r1 = ${ random }( &rng );
-                        var lo = 0u;
-                        var hi = H - 1u;
-                        while ( lo < hi ) {
-
-                            let mid = ( lo + hi ) / 2u;
-                            if ( ${ envCdf }[ mid ] < r1 ) { lo = mid + 1u; } else { hi = mid; }
-
-                        }
-                        let row = lo;
                         let r2 = ${ random }( &rng );
-                        lo = 0u;
-                        hi = W - 1u;
-                        while ( lo < hi ) {
+                        let envSample = ${ sampleEnvDir }( vec2f( r1, r2 ) );
+                        if ( envSample.pdf <= 0.0 ) {
 
-                            let mid = ( lo + hi ) / 2u;
-                            if ( ${ envCdf }[ H + row * W + mid ] < r2 ) { lo = mid + 1u; } else { hi = mid; }
+                            return;
 
                         }
-                        let cell = row * W + lo;
-                        let theta = ( ( f32( lo ) + ${ random }( &rng ) ) / f32( W ) - 0.5 ) * 6.283185307;
-                        let polar = 3.14159265 * ( 1.0 - ( f32( row ) + ${ random }( &rng ) ) / f32( H ) );
-                        let local = vec3f( sin( polar ) * cos( theta ), cos( polar ), sin( polar ) * sin( theta ) );
-                        toLight = normalize( mat3x3f( s2.xyz, s3.xyz, s4.xyz ) * local );
-                        let rg = unpack2x16float( ${ envColour }[ cell * 2u ] );
-                        let b = unpack2x16float( ${ envColour }[ cell * 2u + 1u ] ).x;
-                        throughput *= vec3f( rg, b );
+                        toLight = envSample.direction;
+                        throughput *= envSample.color / envSample.pdf;
 
                     } else if ( s0.w > 0.0 ) {
 
@@ -513,7 +448,7 @@ export class CausticsKernel {
 
                 }
 
-                let wavelength = mix( ${ DISPERSION_MIN_WAVELENGTH }.0, ${ DISPERSION_MAX_WAVELENGTH }.0, ${ random }( &rng ) );
+                let wavelength = ${ sampleDispersionWavelengthFunc }( ${ random }( &rng ) );
                 var dispersed = false;
                 var casterFaces = 0u;
 
@@ -525,12 +460,12 @@ export class CausticsKernel {
                         break;
 
                     }
-                    let objectInfo = transforms[ hit.objectIndex ];
-                    var materialInfo = ( *materials )[ objectInfo.materialIndex ];
-                    var vertexData = ${ sampleTrianglePoint }( hit.barycoord, hit.indices.xyz );
-                    vertexData.normal = normalize( transpose( objectInfo.inverseMatrixWorld ) * vertexData.normal );
+                    let objectInfo = ( *objects )[ hit.objectIndex ];
+                    let materialInfo = ( *materials )[ objectInfo.materialIndex ];
+                    var vertexData = ${ sampleTrianglePoint }( hit.barycoord, hit.indices.xyz, objectInfo.attributesOffset );
+                    vertexData.normal = normalize( transpose( objectInfo.inverseMatrixWorld ) * vec4f( vertexData.normal.xyz, 0.0 ) );
                     vertexData.tangent = vec4f( ( objectInfo.matrixWorld * vec4f( vertexData.tangent.xyz, 0.0 ) ).xyz, vertexData.tangent.w );
-                    vertexData.position = objectInfo.matrixWorld * vertexData.position;
+                    vertexData.position = ( objectInfo.matrixWorld * vec4f( vertexData.position, 1.0 ) ).xyz;
                     let position = vertexData.position.xyz;
 
                     // volumes (clouds, splats): their box is stepped over
@@ -540,9 +475,15 @@ export class CausticsKernel {
                         continue;
 
                     }
-                    materialInfo.color *= objectInfo.color.rgb;
-                    materialInfo.opacity *= objectInfo.color.a;
-                    var surface = ${ getSurfaceRecord }( materialInfo, vertexData, hit.side, hit.normal, - ray.direction, 0.0 );
+                    var hitRecord = ${ hitRecordStruct }();
+                    hitRecord.barycoord = hit.barycoord;
+                    hitRecord.objectIndex = i32( hit.objectIndex );
+                    hitRecord.normal = hit.normal;
+                    hitRecord.side = hit.side;
+                    hitRecord.indices = hit.indices.xyz;
+                    hitRecord.dist = hit.dist;
+                    hitRecord.bounce = bounce;
+                    var surface = ${ getSurfaceRecord }( materialInfo, objectInfo.color, vertexData, hitRecord, - ray.direction, 0.0 );
                     if ( ${ random }( &rng ) > surface.opacity ) {
 
                         ray.origin = ${ offsetRayOriginFunc }( position, ray.direction, hit.normal );
@@ -622,21 +563,16 @@ export class CausticsKernel {
 
                     // glass
                     casterFaces ++;
-                    if ( materialInfo.dispersion > 0.0 && surface.ior > 1.0 && ! surface.thinWall ) {
+                    if ( ${ applyDispersion }( &surface, wavelength ) && ! dispersed ) {
 
-                        ${ applyDispersionFunc }( &surface, materialInfo.dispersion, wavelength );
-                        if ( ! dispersed ) {
-
-                            dispersed = true;
-                            throughput *= ${ dispersionColorWeightFunc }( wavelength );
-
-                        }
+                        dispersed = true;
+                        throughput *= ${ dispersionColorWeightFunc }( wavelength );
 
                     }
                     // leaving the volume: absorbed over the way inside
                     if ( hit.side < 0.0 && ! surface.thinWall ) {
 
-                        throughput *= ${ transmissionAttenuationFunc }( hit.dist, surface.attenuationColor, surface.attenuationDistance );
+                        throughput *= ${ transmissionAttenuationFunc }( hit.dist, materialInfo.attenuationColor, materialInfo.attenuationDistance );
 
                     }
 
@@ -696,11 +632,7 @@ export class CausticsKernel {
                         } else {
 
                             direction = normalize( eta * ray.direction + ( eta * cosI - sqrt( 1.0 - sin2T ) ) * n );
-                            if ( hit.side > 0.0 ) {
-
-                                throughput *= surface.color;
-
-                            }
+                            throughput *= sqrt( surface.color );   // √ per refraction, like the library's
 
                         }
 
@@ -739,12 +671,19 @@ export class CausticsKernel {
         `({ globalId });
     }
 
-    // scene data changed (or its ray test): build the photon kernel anew
-    _build(bvhData) {
+    // scene data changed (or its ray test, the shading model): build the photon kernel anew – in the build context of
+    // the path tracer's megakernel (the shading model's functions take their parts from it: contextProxy – bvhData,
+    // shadingModel, random …), like pt-guides.js
+    _build(pathTracer) {
+        const bvhData = pathTracer._bvhData;
         this._bvhData = bvhData;
         this._raycast = bvhData.fns.raycastFirstHit;
+        this._shadingModel = pathTracer.getShadingModel();
+        this._envInfo = pathTracer._lightsInfo?.envInfo ?? null;
         this.params.bvhData.value = bvhData;
-        const node = this._fn.context({});
+        this.params.shadingModel.value = this._shadingModel;
+        this.params.envInfo.value = this._envInfo;
+        const node = this._fn.context({ ...(pathTracer._pathTracer?.kernel?.context ?? { bvhData, shadingModel: this._shadingModel }) });
         node.parameters = this._fn.parameters;
         this._kernel = node.computeKernel([WORKGROUP, 1, 1]);
         this._clearKernel ??= this._clearFn.computeKernel([WORKGROUP, 1, 1]);
@@ -758,20 +697,23 @@ export class CausticsKernel {
      *   0: directional: direction to the light, tan of the disc's angular radius – point / spot / IES / rectangle / disc:
      *      position (centre)
      *   1: photon weight (rgb), cdf of the pick
-     *   2: spot / IES: axis (towards its target) – rectangle / disc: u (full width) – HDRI: 1st column of map → world;
-     *      kind (SOURCE_KIND)
+     *   2: spot / IES: axis (towards its target) – rectangle / disc: u (full width); kind (SOURCE_KIND)
      *   3: spot / IES: u of the lamp's frame (like the path tracer's light record), cos of the spot's cone – rectangle /
-     *      disc: v (full height) – HDRI: 2nd column, table width
-     *   4: spot / IES: v of the lamp's frame, cos of the inner cone (penumbra) – HDRI: 3rd column, table height
+     *      disc: v (full height)
+     *   4: spot / IES: v of the lamp's frame, cos of the inner cone (penumbra)
      * Photon weight = what the source sends per unit of the kernel's geometry, ÷ (pick · Σ estimated flux): directional
-     * E, HDRI intensity × its luminance integral (× colour / luminance of the cell in the kernel) – both × Σ caster area
-     * / k there; point / spot / IES the intensity, rectangle / disc radiance × area – × 2π Σ (1 − cos) / k and the
-     * emission towards the photon (cone, profile, cos at the light) there. The estimated flux only steers the picking.
-     * @param {object} o { bvhData, scene (the path tracer's), env (the library's EquirectHdrInfoNode or null), version
-     *   (scene data / materials / transforms), emitters (emitters.js EmitterTable – the glowing triangles) }
+     * E, HDRI 1 (its radiance / the library's sampling density in the kernel) – both × Σ caster area / k there; point /
+     * spot / IES the intensity, rectangle / disc radiance × area – × 2π Σ (1 − cos) / k and the emission towards the
+     * photon (cone, profile, cos at the light) there. The estimated flux only steers the picking (HDRI: its irradiance
+     * estimate from the sum of the library's sampling table – firefly-clamp.js EnvironmentSum).
+     * @param {object} o { pathTracer (the library's WebGPUPathTracer: scene data, shading model, environment), env
+     *   (firefly-clamp.js EnvironmentSum or null), version (scene data / materials / transforms), emitters (emitters.js
+     *   EmitterTable – the glowing triangles) }
      */
-    prepare({ bvhData, scene, env, version, emitters }) {
-        if (bvhData !== this._bvhData || bvhData.fns.raycastFirstHit !== this._raycast) this._build(bvhData);
+    prepare({ pathTracer, env, version, emitters }) {
+        const bvhData = pathTracer._bvhData, scene = pathTracer.scene;
+        if (bvhData !== this._bvhData || bvhData.fns.raycastFirstHit !== this._raycast || pathTracer.getShadingModel() !== this._shadingModel
+            || (pathTracer._lightsInfo?.envInfo ?? null) !== this._envInfo) this._build(pathTracer);
         scene.updateMatrixWorld();
         // casters and the scene's bounds: once per scene version
         if (this._casterKey !== version || version < 0) {
@@ -859,23 +801,16 @@ export class CausticsKernel {
                 cone: emitters.info.count, glowId: emitters.id };
             if (flux > 0) sources.push(glowing);
         }
-        // the HDRI (sampling table once per map), turned and scaled like the environment
+        // the HDRI: sampled in the kernel by the library's table (turned and scaled like the environment); its flux
+        // estimated from the table's sum (∫ luminance dΩ ≈ 4 × the library's irradiance estimate) × Σ caster area
         let environment = null;
-        if (env?.map && env.totalSum > 0 && env.intensityNode.value > 0) {
-            if (this._envMap !== env.map.image.data) {
-                this._envMap = env.map.image.data;
-                this._env = envTable(env.map, this._envCdf.array, this._envColour.array);
-                this._envId++;
-                this._envCdf.needsUpdate = this._envColour.needsUpdate = true;
-            }
-            if (this._env) {
-                const toWorld = new Matrix3().copy(env.rotationNode.value).transpose().elements;
-                const k = env.intensityNode.value * this._env.total;
-                environment = { kind: SOURCE_KIND.environment, dir: new Vector3(), weight: new Vector3(k, k, k), flux: k * areaSum,
-                    axis: new Vector3().fromArray(toWorld, 0), u: new Vector3().fromArray(toWorld, 3), v: new Vector3().fromArray(toWorld, 6),
-                    cone: this._env.W, penumbra: this._env.H, envId: this._envId };
-                sources.push(environment);
-            }
+        const envInfo = this._envInfo, intensity = envInfo?.intensityNode.value ?? 0;
+        const image = env?.map && env.map === envInfo?.mapNode.value ? env.map.image : null;
+        if (image?.width && image.height && env.value > 0 && intensity > 0) {
+            const flux = 4 * intensity * Math.PI * Math.PI * env.value / (2 * image.width * image.height) * areaSum;
+            environment = { kind: SOURCE_KIND.environment, dir: new Vector3(), weight: new Vector3(1, 1, 1), flux,
+                envId: `${env.map.uuid}:${env.map.version}:${envInfo.rotationNode.value.elements.join(':')}` };
+            sources.push(environment);
         }
         sources.sort((a, b) => b.flux - a.flux);
         sources.length = Math.min(sources.length, MAX_SOURCES);
@@ -950,7 +885,7 @@ export class CausticsKernel {
     }
 
     dispose() {
-        for (const b of [this.buffer, this._sources, this._profiles, this._casters, this._casterCdf, this._envCdf, this._envColour]) b.dispose?.();
+        for (const b of [this.buffer, this._sources, this._profiles, this._casters, this._casterCdf]) b.dispose?.();
         CAUSTICS.on.value = 0;
     }
 }

@@ -603,105 +603,18 @@ function motionJitterPatch() {
   };
 }
 
-// Glowing meshes as lights (src/scripts/emitters.js – fails loudly if the library changed): next event estimation
-// towards a point on a glowing triangle at every surface (shadow ray through the glass shadows: a //@glass-shadow marker,
-// rindr-glass-shadow fills it in – so this plugin runs before it), MIS-weighted with the library's power heuristic; a path
-// that hits a glowing surface gets the matching weight (area density from the material record – emitterAreaPdf). A
-// caustic path (refraction after a rough bounce) hitting it counts nothing while the glass shadows are transparent – the
-// light sample through the glass brings that light (like the lamps); with caustics the photons (rindr-caustics). Kernel
-// feature 'emitters'.
-const EMITTERS_MODULE = fileURLToPath(new URL('./src/scripts/emitters.js', import.meta.url));
-function emittersPatch() {
-  return {
-    name: 'rindr-emitters',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const emissionLine = 'let emission = ${ clampPathContributionFunc }( throughputColor * surface.emission, bounce, clampDirect, clampIndirect );';
-      if (code.split(emissionLine).length !== 2) this.error('rindr-emitters: emission value not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      const from = /\n(\t+)resultColor \+= vec4f\( emission, 0\.0 \);\n/;
-      if ((code.match(new RegExp(from.source, 'g')) || []).length !== 1) this.error('rindr-emitters: emission line not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      const tab = (code.match(from) || [])[1] ?? '\t\t\t\t\t\t';
-      // a path hitting a glowing surface: weighted against next event estimation from the vertex it left
-      code = code.replace(emissionLine, () => gate('emitters', `var emMis = 1.0;
-${tab}if ( \${ __EM_NEE }() && any( surface.emission > vec3f( 0.0 ) ) ) {
-
-${tab}\tif ( misEnabled != 0u && bounce > 0u ) {
-
-${tab}\t\tlet emCos = abs( dot( ray.direction, hitResult.normal ) );
-${tab}\t\tlet emPdf = \${ __EM_PDF }( materialInfo.emissive * materialInfo.emissiveIntensity ) * hitResult.dist * hitResult.dist / max( emCos, 1e-8 );
-${tab}\t\temMis = \${ misHeuristicFn }( bsdfPdf, emPdf );
-
-${tab}\t}
-${tab}\tif ( gsCaustic && \${ __GS.mode } == 1u ) {
-
-${tab}\t\temMis = 0.0;
-
-${tab}\t}
-
-${tab}}
-${tab}let emission = \${ clampPathContributionFunc }( throughputColor * surface.emission * emMis, bounce, clampDirect, clampIndirect );`, emissionLine));
-      // next event estimation towards a glowing triangle
-      code = code.replace(from, m => m + gate('emitters', `
-${tab}// RINDR glowing meshes (emitters.js): a point on a glowing triangle (picked ∝ power), its light through the glass shadows
-${tab}if ( \${ __EM_NEE }() && misEnabled != 0u && materialInfo.matte == 0 && ! surface.volumeParticle ) {
-
-${tab}\tlet emR = \${ rand3 }( 241u );
-${tab}\tlet emI = \${ __EM_PICK }( emR );
-${tab}\tlet emA = \${ __EM.table }[ emI * 4u ];
-${tab}\tlet emB = \${ __EM.table }[ emI * 4u + 1u ];
-${tab}\tlet emC = \${ __EM.table }[ emI * 4u + 2u ];
-${tab}\tvar emU = emR.y;
-${tab}\tvar emV = emR.z;
-${tab}\tif ( emU + emV > 1.0 ) {
-
-${tab}\t\temU = 1.0 - emU;
-${tab}\t\temV = 1.0 - emV;
-
-${tab}\t}
-${tab}\tlet emTo = emA.xyz + emB.xyz * emU + emC.xyz * emV - vertexData.position.xyz;
-${tab}\tlet emD2 = dot( emTo, emTo );
-${tab}\tlet emDist = sqrt( emD2 );
-${tab}\tlet emDir = emTo / max( emDist, 1e-20 );
-${tab}\tlet emFace = - dot( emDir, normalize( cross( emB.xyz, emC.xyz ) ) );
-${tab}\tlet emCos = select( select( max( 0.0, emFace ), max( 0.0, - emFace ), emA.w == 1.0 ), abs( emFace ), emA.w == 2.0 );
-${tab}\tif ( emCos > 0.0 && emDist > 0.0 ) {
-
-${tab}\t\tlet emPdf = emB.w / max( \${ __EM.total }, 1e-30 ) * emD2 / emCos;
-${tab}\t\tlet emEval = \${ bsdfEvalPdfFn }( view, emDir, surface );
-${tab}\t\tif ( emEval.pdf > 0.0 && emPdf > 0.0 ) {
-
-${tab}\t\t\tlet emMax = emDist * ( 1.0 - 2e-4 );   // stops short of the glowing triangle (it is geometry – a hit on it would block)
-${tab}\t\t\t//@glass-shadow vertexData.position.xyz | emDir | emMax | hitResult.normal | bounce == 0u
-` + gate('caustics', `${tab}\t\t\tif ( ( ( gsGlass && surface.transmission <= 0.5 ) || ( gsRough && \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, materialInfo.matte != 0 ) ) ) && \${ __CA_EMI }() ) {
-
-${tab}\t\t\t\tgsShadow = vec3f( 0.0 );
-
-${tab}\t\t\t}
-`) + `${tab}\t\t\tif ( any( gsShadow > vec3f( 0.0 ) ) ) {
-
-${tab}\t\t\t\tlet emDirect = throughputColor * \${ __EM.table }[ emI * 4u + 3u ].xyz * emEval.color * select( \${ misHeuristicFn }( emPdf, emEval.pdf ), 1.0, gsGlass ) * gsShadow / emPdf;
-${tab}\t\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( emDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );
-
-${tab}\t\t\t}
-
-${tab}\t\t}
-
-${tab}\t}
-
-${tab}}
-`));
-      return { code: `import { EMITTERS as __EM, EMITTER_NEE as __EM_NEE, EMITTER_PDF_PLACEHOLDER, EMITTER_PICK as __EM_PICK } from ${JSON.stringify(EMITTERS_MODULE)};\n`.replace('EMITTER_PDF_PLACEHOLDER', 'EMITTER_AREA_PDF as __EM_PDF') + code, map: null };
-    },
-  };
-}
-
-// Glass shadows (src/scripts/glass-shadow.js): shadow rays through glass (next event estimation + shadow catcher), the
-// colour fringe, and no caustic paths while that is on (fails loudly if the library changed – check on every update).
+// Glass shadows (src/scripts/glass-shadow.js – fails loudly if the library changed, check on every update):
+// - the light samples' shadow test GLASS_SHADOW_TEST: next event estimation (the library's getLightContribution call
+//   inlined – light through glass with the full MIS weight, skipped occlusion 1), and the //@glass-shadow markers of
+//   other patches (origin | direction | light distance | normal | primary: shadow catcher, traced Gaussians; the volume
+//   and medium walks once they are ported) – all inserted before this plugin; the traced Gaussians' transmittance on top
+// - caustic paths (a refraction after a rough bounce – gsRough / gsCaustic): their environment, the lights they cross
+//   and the emission they hit count nothing while glass shadows are on (the light samples through glass bring it)
+// - caustics (caustics.js, mode 2): light samples of what the photons bring (lamps, the HDRI, glowing meshes while they
+//   send photons) through glass – on surfaces – and off a mirror reached after a rough bounce → 0
+// Kernel features: the inlined light sample with glass, traced Gaussians or caustics, else the library's call.
 const GLASS_SHADOW_MODULE = fileURLToPath(new URL('./src/scripts/glass-shadow.js', import.meta.url));
 const CAUSTICS_MODULE = fileURLToPath(new URL('./src/scripts/caustics.js', import.meta.url));
-const GLASS_SHADOW_PATCH = fileURLToPath(new URL('./src/scripts/glass-shadow.patch.wgsl', import.meta.url));
 function glassShadowPatch() {
   return {
     name: 'rindr-glass-shadow',
@@ -709,139 +622,93 @@ function glassShadowPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      // kernel features: without glass and volumes in the scene a plain occlusion test (every hit blocks – what the
-      // snippet does then as well)
-      const snippet = ({ origin, dir, maxDist, normal, primary }) => gate('glass,volume,gaussians', readFileSync(GLASS_SHADOW_PATCH, 'utf8')
-        .replace(/\$ORIGIN/g, origin).replace(/\$DIR/g, dir).replace(/\$MAXDIST/g, maxDist)
-        .replace(/\$NORMAL/g, normal).replace(/\$PRIMARY/g, primary), `
-											var gsShadow = vec3f( 1.0 );
-											var gsGlass = false;
-											{
-
-												var gsRay: \${ rayStruct };
-												gsRay.origin = \${ offsetRayOriginFunc }( ${origin}, ${dir}, ${normal} );
-												gsRay.direction = ${dir};
-												gsRay.maxDist = ${maxDist};
-												var gsHit: \${ raycastOutput };
-												if ( \${ raycastFirstHitFn }( gsRay, &gsHit ) ) {
-
-													gsShadow = vec3f( 0.0 );
-
-												}
-
-											}
-`) + gate('gaussians', `
-											// traced Gaussian splats (gaussian-pt.js): the light passing them on the way
-											if ( \${ __GX.on } > 0.5 ) {
-
-												gsShadow *= \${ __GX.transmittance }( ${origin}, ${dir}, ${maxDist}, u32( \${ rand1 }( 214u ) * 4294967040.0 ) );
-
-											}
-`) + '\n';
-      const replaceOnce = (from, to) => {
+      const once = (from, to) => {
         const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
         if (n !== 1) this.error(`rindr-glass-shadow: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
         code = code.replace(from, to);
       };
-      // markers of other patches: shadow catcher (shadow-catcher.patch.wgsl, rindr-shadow-catcher) and the light samples
-      // of the volume walk (volume-walk.patch.wgsl, rindr-cloud), the traced Gaussians, the medium walk
-      // (medium-walk.patch.wgsl, rindr-medium) and the glowing meshes (rindr-emitters) – all inserted before this plugin
-      const markers = /\n\t*\/\/@glass-shadow ([^\n]+)/g;
-      if ((code.match(markers) || []).length !== 5) this.error('rindr-glass-shadow: expected 5 //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, volume walk, traced Gaussians, medium walk, glowing meshes)');
-      code = code.replace(markers, (_, args) => {
-        const [origin, dir, maxDist, normal, primary] = args.split('|').map(a => a.trim());
-        return '\n' + snippet({ origin, dir, maxDist, normal, primary });
-      });
-      // next event estimation: transmitted light instead of a plain occlusion test; through glass the full weight
-      // (the bsdf-sampled counterpart is a caustic path, not counted, see below)
-      // (three-gpu-pathtracer 0.0.27: its own shadow ray test hits both sides – ours keeps the first-hit test of
-      // 0.0.26 with the material's side; shadowHit stays declared)
-      replaceOnce(/\n(\t+)var shadowHit: \$\{ raycastOutput \};\n\t+let occluded = \$\{ raycastShadowFn \}\( shadowRay, &shadowHit \);\n\t+if \( ! occluded \) \{/,
-        (_, tab) => `\n${tab}var shadowHit: \${ raycastOutput };\n` + snippet({ origin: 'vertexData.position.xyz', dir: 'lightRec.direction', maxDist: 'shadowRay.maxDist', normal: 'hitResult.normal', primary: 'bounce == 0u' })
-          // caustics (caustics.js): the light of the lamps (types 0–4) and of the environment (type 5, while it sends
-          // photons) through glass – on surfaces (not glass) – and off a mirror reached after a rough bounce comes from
-          // the photons
-          + gate('caustics', `${tab}if ( ( ( gsGlass && surface.transmission <= 0.5 ) || ( gsRough && \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, materialInfo.matte != 0 ) ) ) && \${ __CA_COV }( lightRec.lightType != 5, lightRec.lightType == 5 ) ) {\n\n${tab}\tgsShadow = vec3f( 0.0 );\n\n${tab}}\n`) + '\n'
-          + `${tab}if ( any( gsShadow > vec3f( 0.0 ) ) ) {`);
-      // (0.0.28: shadowHit.skippedOcclusion / occlusion – faces of objects hidden from shadow rays and partially
-      // transparent surfaces of the library's shadow test – stay 0 with ours)
-      replaceOnce('let isMISWeighted = ${ isMISWeightLightFn }( lightRec.lightType ) && bounce + 1u < maxBounces;',
-        () => 'let isMISWeighted = ${ isMISWeightLightFn }( lightRec.lightType ) && bounce + 1u < maxBounces && ! gsGlass;');
-      replaceOnce('let directLight = throughputColor * lightRec.emission * evalRec.color * misWeight * ( 1.0 - shadowHit.occlusion ) / lightPdf;',
-        () => 'let directLight = throughputColor * lightRec.emission * evalRec.color * misWeight * ( 1.0 - shadowHit.occlusion ) * gsShadow / lightPdf;');
-      // caustic paths: a refraction after a rough bounce (low pdf, not transmissive) – their light/environment hit is
-      // dropped while glass shadows are transparent; with caustics also a reflection off a mirror (caustics.js
-      // causticMirror – the photons reflect there; checked first: a slightly rough mirror's own sample is no rough bounce)
-      replaceOnce(/\n(\t+)var transparentBounce = 0u;/, (m, tab) => `${m}\n${tab}var gsRough = false;\n${tab}var gsCaustic = false;`);
-      replaceOnce(/\n(\t+)minPdf = min\( minPdf, scatterRec\.pdf \);/, (m, tab) => `${m}\n\n`
-        // (and a smooth reflection off glass – the photons reflect there by Fresnel)
-        + gate('caustics', `${tab}if ( \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, materialInfo.matte != 0 ) ) {\n\n${tab}\tgsCaustic = gsCaustic || gsRough;\n\n${tab}} else if ( \${ __CA_ON }() && gsRough && materialInfo.transmission > 0.5 && ! scatterRec.isTransmissive && scatterRec.pdf >= 4.0 ) {\n\n${tab}\tgsCaustic = true;\n\n${tab}} else `, `${tab}`)
-        + `if ( ! scatterRec.isTransmissive && scatterRec.pdf < 4.0 ) {\n\n${tab}\tgsRough = true;\n${tab}\tgsCaustic = false;\n\n${tab}} else if ( scatterRec.isTransmissive && gsRough ) {\n\n${tab}\tgsCaustic = true;\n\n${tab}}`);
-      const drop = '( gsCaustic && ${ __GS.mode } != 0u )';   // transparent (1) and caustics (2)
-      replaceOnce('let contribution = ${ clampPathContributionFunc }( environment, bounce, clampDirect, clampIndirect );',
-        () => `let contribution = select( \${ clampPathContributionFunc }( environment, bounce, clampDirect, clampIndirect ), vec3f( 0.0 ), ${drop} );`);
-      replaceOnce('lightHits += ${ clampPathContributionFunc }( lightRec.emission * throughputColor * misWeight, bounce, clampDirect, clampIndirect );',
-        () => `lightHits += select( \${ clampPathContributionFunc }( lightRec.emission * throughputColor * misWeight, bounce, clampDirect, clampIndirect ), vec3f( 0.0 ), ${drop} );`);
-      // __GX (traced Gaussians) is imported by rindr-gaussians, which runs before
-      return { code: `import { GLASS_SHADOW as __GS } from ${JSON.stringify(GLASS_SHADOW_MODULE)};\nimport { CAUSTICS_IRRADIANCE as __CA_IRR, CAUSTICS_COVERS as __CA_COV, CAUSTICS_MIRROR as __CA_MIR, CAUSTICS_EMITTER as __CA_EMI, CAUSTICS_ACTIVE as __CA_ON } from ${JSON.stringify(CAUSTICS_MODULE)};\n` + code, map: null };
-    },
-  };
-}
-
-// Until rindr-glass-shadow is ported (update to three-gpu-pathtracer 0.0.30, docs/pathtracer.md): its markers in the
-// shadow catcher and the traced Gaussians (//@glass-shadow origin | direction | light distance | normal | primary) become
-// the library's own shadow test – getShadowRay (stops short of the light) and raycastShadow (partially transparent
-// surfaces and fog let light through; glass blocks) – plus the traced Gaussians' transmittance; gsGlass stays false. The
-// path flags the glass shadows keep (gsRough, gsCaustic: rough bounce, caustic path) are declared and unused.
-function glassShadowStubPatch() {
-  return {
-    name: 'rindr-glass-shadow-stub',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const markers = /\n(\t*)\/\/@glass-shadow ([^\n]+)/g;
-      const expected = (ported('shadowCatcher') ? 1 : 0) + (ported('gaussians') ? 1 : 0);
-      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow-stub: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians)`);
-      code = code.replace(markers, (_, tab, args) => {
-        const [origin, dir, maxDist, normal] = args.split('|').map(a => a.trim());
-        return `
-${tab}var gsShadow = vec3f( 1.0 );
-${tab}let gsGlass = false;
-${tab}var gsRay: \${ rayStruct };
-${tab}\${ getShadowRayFn }( ${origin}, ${normal}, ${dir}, ${maxDist}, &gsRay );
-${tab}var gsHit: \${ raycastOutput };
-${tab}if ( \${ raycastShadowFn }( gsRay, &gsHit ) ) {
-
-${tab}	gsShadow = vec3f( 0.0 );
-
-${tab}} else {
-
-${tab}	gsShadow = \${ getShadowTransmittanceFn }( gsHit.fogDepth, gsHit.occlusion );
-
-${tab}}
-` + (ported('gaussians') ? `${tab}` + gate('gaussians', `
+      // the path's wavelength exists only with the library's transmission code
+      const wavelength = "${ __libFeature( 'TRANSMISSION', 'dispersionWavelength', '0.0' ) }";
+      // the shadow test → gsShadow (light let through), gsGlass (through glass), gsLight.a (skipped occlusion)
+      const test = (tab, { origin, dir, dist, normal, primary, stack }) => `var gsGlass = false;
+${tab}let gsLight = \${ __GS_TEST }( ${origin}, ${normal}, ${dir}, ${dist}, ${stack}, ${primary}, ${wavelength}, &gsGlass );
+${tab}var gsShadow = gsLight.rgb;
+${tab}` + gate('gaussians', `
 ${tab}// traced Gaussian splats (gaussian-pt.js): the light passing them on the way
 ${tab}if ( \${ __GX.on } > 0.5 && any( gsShadow > vec3f( 0.0 ) ) ) {
 
+${tab}	var gsRay: \${ rayStruct };
+${tab}	\${ getShadowRayFn }( ${origin}, ${normal}, ${dir}, ${dist}, &gsRay );
 ${tab}	gsShadow *= \${ __GX.transmittance }( gsRay.origin, gsRay.direction, gsRay.maxDist, u32( \${ rand1 }( 214u ) * 4294967040.0 ) );
 
 ${tab}}
-`) : '');
+`) + '\n';
+      // markers of other patches
+      const markers = /\n(\t*)\/\/@glass-shadow ([^\n]+)/g;
+      const expected = ['shadowCatcher', 'gaussians', 'cloud', 'medium'].filter(ported).length;
+      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians, volume walk, medium walk – the ported ones)`);
+      code = code.replace(markers, (_, tab, args) => {
+        const [origin, dir, dist, normal, primary] = args.split('|').map(a => a.trim());
+        return `\n${tab}` + test(tab, { origin, dir, dist, normal, primary, stack: '${ getEmptyMediumStackFn }()' });
       });
-      const decl = /\n(\t+)var alphaDepth = 0u;/;
-      if ((code.match(new RegExp(decl.source, 'g')) || []).length !== 1) this.error(`rindr-glass-shadow-stub: ${decl} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
-      code = code.replace(decl, (m, tab) => `${m}\n${tab}var gsRough = false;\n${tab}var gsCaustic = false;`);
-      return { code: withRindrFeature(code), map: null };
+      // next event estimation: the library's call inlined with our test
+      once(/\n(\t+)let directLight = \$\{ getLightContributionFn \}\( lightRec, lightEvalColor, lightEvalPdf, shadowHitPoint, shadowHitNormal, shadowStack, throughputColor, bounce, ([^\n]+) \);/,
+        (m, tab, maxBounces) => `\n${tab}` + gate('glass,gaussians,caustics', `var directLight = vec3f( 0.0 );
+${tab}if ( lightEvalPdf > 0.0 ) {
+
+${tab}	// RINDR glass shadows (glass-shadow.js): the light through glass, with the full MIS weight (its bsdf-sampled
+${tab}	// counterpart is a caustic path, not counted)
+${tab}	` + test(`${tab}\t`, { origin: 'shadowHitPoint', dir: 'lightRec.direction', dist: 'lightRec.dist', normal: 'shadowHitNormal', primary: 'bounce == 0u', stack: 'shadowStack' })
+          + gate('caustics', `${tab}	// caustics (caustics.js): the light the photons bring – lamps, the environment / glowing meshes while they send photons
+${tab}	if ( ( ( gsGlass && gsNeeSurface ) || gsNeeMirror ) && ( \${ __CA_COV }( lightRec.lightType < 5, lightRec.lightType == 5 ) || ( lightRec.lightType == 6 && \${ __CA_EMI }() ) ) ) {
+
+${tab}		gsShadow = vec3f( 0.0 );
+
+${tab}	}
+`) + `${tab}	if ( any( gsShadow > vec3f( 0.0 ) ) ) {
+
+${tab}		directLight = \${ getDirectLightFn }(
+${tab}			lightRec.pdf, lightRec.emission, lightRec.lightType, lightEvalColor, lightEvalPdf,
+${tab}			gsShadow, select( gsLight.a, 1.0, gsGlass ), throughputColor, bounce + 1u, ${maxBounces},
+${tab}		);
+
+${tab}	}
+
+${tab}}`, m.slice(1 + tab.length)));
+      // path flags: a rough bounce so far, a caustic path (glass after a rough bounce); the vertex's light samples for the
+      // caustics (set in the hit block, read after it)
+      once(/\n(\t+)var alphaDepth = 0u;/, (m, tab) => `${m}\n${tab}var gsRough = false;\n${tab}var gsCaustic = false;`);
+      once(/\n(\t+)var emission = vec3f\( 0\.0 \);/, (m, tab) => `${m}\n${tab}var gsNeeSurface = false;\n${tab}var gsNeeMirror = false;`);
+      const drop = '( gsCaustic && ${ __GS.mode } != 0u )';   // transparent (1) and caustics (2)
+      once(/\n(\t+)emission = surface\.emission \* emissionWeight;/, (_, tab) => `\n${tab}emission = select( surface.emission * emissionWeight, vec3f( 0.0 ), ${drop} );`
+        + gate('caustics', `
+${tab}gsNeeSurface = surface.transmission <= 0.5;
+${tab}gsNeeMirror = gsRough && \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, materialInfo.matte != 0 );`));
+      // caustic paths: a refraction after a rough bounce (low pdf, not transmissive); with caustics also a reflection
+      // off a mirror (caustics.js causticMirror – the photons reflect there; checked first: a slightly rough mirror's own
+      // sample is no rough bounce) and a smooth reflection off glass (the photons reflect there by Fresnel)
+      once(/\n(\t+)minPdf = min\( minPdf, scatterRec\.pdf \);/, (m, tab) => `${m}\n\n${tab}`
+        + gate('caustics', `if ( \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, materialInfo.matte != 0 ) ) {\n\n${tab}\tgsCaustic = gsCaustic || gsRough;\n\n${tab}} else if ( \${ __CA_ON }() && gsRough && materialInfo.transmission > 0.5 && ! scatterRec.isTransmissive && scatterRec.pdf >= 4.0 ) {\n\n${tab}\tgsCaustic = true;\n\n${tab}} else `)
+        + `if ( ! scatterRec.isTransmissive && scatterRec.pdf < 4.0 ) {\n\n${tab}\tgsRough = true;\n${tab}\tgsCaustic = false;\n\n${tab}} else if ( scatterRec.isTransmissive && gsRough ) {\n\n${tab}\tgsCaustic = true;\n\n${tab}}`);
+      once('let environmentLight = ${ clampPathContributionFunc }( environment, bounce );',
+        () => `let environmentLight = select( \${ clampPathContributionFunc }( environment, bounce ), vec3f( 0.0 ), ${drop} );`);
+      once('lightHitColor += segmentLightHits.rgb;', () => `lightHitColor += select( segmentLightHits.rgb, vec3f( 0.0 ), ${drop} );`);
+      // __GX (traced Gaussians) is imported by rindr-gaussians, which runs before
+      return {
+        code: withRindrFeature(`import { GLASS_SHADOW as __GS, GLASS_SHADOW_TEST as __GS_TEST } from ${JSON.stringify(GLASS_SHADOW_MODULE)};\n`
+          + `import { libFeature as __libFeature } from ${JSON.stringify(KERNEL_FEATURE_TAG_MODULE)};\n`
+          + `import { CAUSTICS_IRRADIANCE as __CA_IRR, CAUSTICS_COVERS as __CA_COV, CAUSTICS_MIRROR as __CA_MIR, CAUSTICS_EMITTER as __CA_EMI, CAUSTICS_ACTIVE as __CA_ON } from ${JSON.stringify(CAUSTICS_MODULE)};\n` + code),
+        map: null,
+      };
     },
   };
 }
 
 // Caustics (src/scripts/caustics.js, photons: caustics-kernel.js – fails loudly if the library changed): where a path
 // hits a surface (not glass, not a mirror, not the shadow catcher – that one in shadow-catcher.patch.wgsl) the
-// irradiance of the photons there, through the surface's BSDF towards its normal. The light of the lamps and the HDRI
-// through glass / off mirrors is not counted by the path tracer (rindr-glass-shadow). Kernel feature 'caustics' (glass + caustics
-// mode). Runs after rindr-glass-shadow (its import brings __CA_IRR).
+// irradiance of the photons there, through the surface's BSDF towards its normal. The light of the lamps, the HDRI and
+// the glowing meshes through glass / off mirrors is not counted by the path tracer then (rindr-glass-shadow). Kernel
+// feature 'caustics' (glass or mirrors + caustics mode). Runs after rindr-glass-shadow (its emission line and import).
 function causticsPatch() {
   return {
     name: 'rindr-caustics',
@@ -849,28 +716,22 @@ function causticsPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const from = /\n(\t+)resultColor \+= vec4f\( emission, 0\.0 \);\n/;
-      if ((code.match(new RegExp(from.source, 'g')) || []).length !== 1) this.error('rindr-caustics: emission line not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      // the emission of a glowing mesh reached over a caustic path: from the photons (caustics-kernel.js) – 0 here
-      // (both forms of the line: plain and with the MIS weight of rindr-emitters)
-      const emissionLine = /let emission = (\$\{ clampPathContributionFunc \}\( throughputColor \* surface\.emission( \* emMis)?, bounce, clampDirect, clampIndirect \));/g;
-      if ((code.match(emissionLine) || []).length !== 2) this.error('rindr-caustics: emission values (plain + rindr-emitters) not found in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      code = code.replace(emissionLine, (m, value) => gate('caustics', `let emission = select( ${value}, vec3f( 0.0 ), gsCaustic && \${ __CA_EMI }() );`, m));
+      const from = /\n(\t+)emission = select\( surface\.emission \* emissionWeight, vec3f\( 0\.0 \), [^;\n]+\);/;
+      if ((code.match(new RegExp(from.source, 'g')) || []).length !== 1) this.error('rindr-caustics: emission line of rindr-glass-shadow not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
       code = code.replace(from, (m, tab) => m + gate('caustics', `
 ${tab}// RINDR caustics (caustics.js): the photons' irradiance here (cell by the geometric normal – the photons' side),
 ${tab}// through the BSDF towards the shading normal
 ${tab}if ( materialInfo.matte == 0 && surface.transmission <= 0.5 && ! \${ __CA_MIR }( materialInfo.metalness, materialInfo.roughness, materialInfo.transmission, false ) ) {
 
-${tab}\tlet caE = \${ __CA_IRR }( vertexData.position.xyz, hitResult.normal, \${ rand2 }( 233u ) );
+${tab}\tlet caE = \${ __CA_IRR }( vertexData.position.xyz, hit.normal, \${ rand2 }( 233u ) );
 ${tab}\tif ( any( caE > vec3f( 0.0 ) ) ) {
 
-${tab}\t\tlet caEval = \${ bsdfEvalPdfFn }( view, surface.normal, surface );
-${tab}\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * caEval.color * caE, bounce + 1u, clampDirect, clampIndirect ), 0.0 );
+${tab}\t\tlet caEval = \${ bsdfEvalPdfFn }( hit, surface, view, surface.normal );
+${tab}\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * caEval.color * caE, bounce + 1u ), 0.0 );
 
 ${tab}\t}
 
-${tab}}
-`));
+${tab}}`));
       return { code, map: null };
     },
   };
@@ -2311,7 +2172,8 @@ function progressPatch() {
 
 // the path tracer's patches in their order (later ones build on earlier ones); only those ported to three-gpu-pathtracer
 // 0.0.30 run (src/scripts/pt-ported.js – runtime code checks the same list). Dropped for good because the library does
-// it now: cameraRayPatch, atlasCapacityPatch, emittersPatch, the env-CDF and frame-budget parts of pathTracerPerfPatch.
+// it now: cameraRayPatch, atlasCapacityPatch, the emitters' next event estimation (its light tree of emissive triangles),
+// the env-CDF and frame-budget parts of pathTracerPerfPatch.
 const PT_PATCHES = [
   ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['pathTracerPerf', pathTracerPerfPatch], ['bucket', bucketPatch], ['ptStandIn', ptStandInPatch],
   ['openPbr', openPbrPatch], ['medium', mediumPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
@@ -2337,9 +2199,7 @@ export default defineConfig({
   vite: {
     // three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (update in progress – docs/pathtracer.md "Update 0.0.30"): only the
     // patches ported to the new kernels run; the others follow one by one (PT_PATCHES_PENDING, in the old order)
-    // (the glass shadows' stand-in in their place until they are ported)
-    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()]
-      : name === 'glassShadow' ? [glassShadowStubPatch()] : []))],
+    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()] : []))],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

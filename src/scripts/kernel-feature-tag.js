@@ -56,3 +56,12 @@ export const rindrFeature = (names, negate = false) => (tokens, ...args) => {
         return on !== negate ? code : '';
     };
 };
+
+/**
+ * WGSL text by one of the library's own features (e.g. 'TRANSMISSION' – variables it declares only then): `yes` when
+ * the shading model uses it, else `no`. Without a shading model in the build context: `yes`.
+ */
+export const libFeature = (feature, yes, no = '') => builder => {
+    const features = builder.getContext().shadingModel?.features;
+    return !features || features.isUsed(feature) ? yes : no;
+};

@@ -3,7 +3,7 @@
 // that were already inside one medium when they reached the other lost the stretch in between (clouds punched out in
 // squares next to splats, hidden splats kept inside cloud boxes). Now a hit on any volume box (ptVolume 3 or 6) runs
 // volume-walk.patch.wgsl: delta tracking against the sum of the majorants of every medium at the current point, a
-// collision picks the medium by its share of the density. Shadow rays (glass-shadow.patch.wgsl) take the transmittance
+// collision picks the medium by its share of the density. Shadow rays (glass-shadow.js) take the transmittance
 // of all media along the rest of the ray at once (jittered march), nested boxes are counted once.
 // Media from uniforms (CLOUD_MEDIA, SPLAT_UNIFORMS – updated every frame), lookups from cloud-pt.js / splat-pt.js.
 // Own module: only the lazily loaded path tracer imports it.
