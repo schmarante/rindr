@@ -133,9 +133,27 @@
     Dreiecke kostet); Beispielszene ohne Änderung 66 statt 30/s, gleich hell; `?kernel=all` mit Kaustik kompiliert und
     läuft; keine Konsolenmeldungen. Auffällig: hinter Glas mit Dispersion ist B gelblicher (Blau −4…−6 von 255, auch
     mit „Undurchsichtig“ = nur Bibliothekscode und mit 254 Samples) – Verdacht auf die Bibliothek
-    (`tools/upstream/findings.md`), das Farbgewicht selbst hat den Mittelwert 1. Verteilt (`pt-dist-check.cjs`): mit
-    `LOW=2` richtig; mit Entrauscher sind verteiltes Bild und `exportImage` schwarz – schon seit Stapel 1 (e3dc62f;
-    f480126 noch richtig), nicht durch diese Änderung.
+    (`tools/upstream/findings.md`), das Farbgewicht selbst hat den Mittelwert 1.
+  - **Fallstrick Fortschritt nach `reset()` (verteiltes Bild schwarz):** `rindr-progress` setzte `_completedSamples`/
+    `_tileProgress` nur im Render-Task; `reset()` verwirft den Task, die Zähler blieben aber auf dem Stand des vorigen
+    Bildes, bis das nächste `update()` einen neuen Task anlegte. `renderRegion` und `injectImage` prüfen den Fortschritt
+    vor dem ersten `update()` → mit altem Stand ≥ Ziel-Samples gar kein Dispatch: Buckets leer (RGBA 0), das
+    eingespielte Bild schwarz, das Entrauschen bekam Schwarz, `exportImage` direkt danach nahm das gehaltene schwarze
+    Bild (allein exportiert war es richtig). Hing nur davon ab, wie weit die Ansicht bzw. der vorige Bucket gekommen war
+    – nicht vom Entrauscher (die Buckets waren auch mit `LOW=2` leer) – und war auch in f480126 nachstellbar. Lösung:
+    `MegaKernelPathTracer.reset()` (im Patch, nach dem der Basis-Klasse) setzt beide auf 0 – wie der lokale Zähler der
+    Bibliothek, der mit jedem Task neu beginnt (`rebuild()` ruft `reset()`); vor dem ersten Task fehlen die Felder
+    weiter (`renderRegion`/`injectImage` lesen dann 0). Zwei Fallen dabei: (a) Felder schon ab dem Konstruktor → pathtracer.js
+    hielt den Megakernel nicht mehr für „noch ohne Task“, `_renderFirstSample` rief `update()` vor dem ersten
+    `renderSample` der Bibliothek; (b) `injectImage` legt mit seinen Runden einen Task an – die Bibliothek kompiliert
+    aber nur ohne Task (`compileKernels`) und rendert/entrauscht nichts, solange sie `compiling` zählt: hatte sie für die
+    Ansicht schon zu kompilieren begonnen, blieb sie für immer in der Phase „compiling“ (Export hing bei 64/64 ohne
+    Entrauschen). `injectImage` verwirft den Task dann wieder (Zähler bleiben, mit fertigen Samples legt sie keinen neuen
+    an); ohne laufendes Kompilieren bleibt er (kein Kernel-Bau für ein Bild, das dieser Rechner nicht rechnet). Geprüft:
+    Bucket direkt (`renderRegion`, Scratchpad `blackexport/region.cjs`) 4 Megakernel-Dispatches statt 0;
+    `pt-dist-check.cjs` (mit Entrauscher und `LOW=2`) verteiltes Bild wie die HQ-Ansicht, Eingang des Entrauschers nicht
+    mehr schwarz, auch nach fertiger Ansicht; `exportImage` allein unverändert; transparentes PNG lokal und verteilt
+    gleich (Boden behält den Schatten, Alpha wie A); `pt-smoke.cjs` (auch `ORBIT=1`) ohne Konsolenfehler, ~40 Samples/s.
   - **Umgebungs-Summe:** die automatische Firefly-Begrenzung las `envInfo.totalSum` (in 0.0.30 nicht mehr da → die
     Umgebung zählte 0): `EnvironmentSum` (firefly-clamp.js) liest die Summe der GPU-Tabelle einmal je Map zurück
     (kleiner Compute-Kernel + `getArrayBufferAsync`), danach `_applyClamp` erneut; auch die Fluss-Schätzung der

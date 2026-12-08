@@ -2150,8 +2150,11 @@ const fileEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : '
 
 // Megakernel progress (three-gpu-pathtracer 0.0.29+ counts it only in a local variable of its render task): the
 // samples every pixel has completed and the share of the current sample's tiles – RINDR reads both (_completedSamples,
-// _tileProgress: first sample in one go, regions, injected pictures, motion samples). Fails loudly if the library
-// changed – check on every update.
+// _tileProgress: first sample in one go, regions, injected pictures, motion samples). A reset drops the render task
+// (the library's count starts over with the next one): both go back to 0 there – otherwise they kept the previous
+// render's count until the next update, and loops that check them before updating (renderRegion, injectImage) saw a
+// finished picture at once: every bucket after the first came back empty (black distributed image). Fails loudly if the
+// library changed – check on every update.
 function progressPatch() {
   return {
     name: 'rindr-progress',
@@ -2165,6 +2168,13 @@ function progressPatch() {
       once('let completedSamples = 0;', 'let completedSamples = 0;\n\t\tthis._completedSamples = 0;\n\t\tthis._tileProgress = 0;');
       once('updateDispatches ++;', 'updateDispatches ++;\n\t\t\t\t\tthis._tileProgress = ( x * tiles.y + y + 1 ) / tileCount;');
       once('completedSamples ++;', 'completedSamples ++;\n\t\t\tthis._completedSamples = completedSamples;\n\t\t\tthis._tileProgress = 0;');
+      // (the backend's reset nulls the task – rebuild() calls it too; MegaKernelPathTracer has no reset of its own yet).
+      // Only once a task has run: before, the fields stay absent – pathtracer.js reads that as "no task yet" and leaves
+      // the first update to the library (_renderFirstSample: an update of ours before the library's first renderSample
+      // made the task while it still counted its kernels as compiling – compileKernels skips with a task, it stayed in
+      // the compiling stage and never rendered or denoised again)
+      if (/\n\treset\(\) \{/.test(code)) this.error('rindr-progress: MegaKernelPathTracer.js has its own reset() now (three-gpu-pathtracer changed?)');
+      once('\n\trebuild() {\n', '\n\treset() {\n\n\t\tsuper.reset();\n\t\tif ( \'_completedSamples\' in this ) {\n\n\t\t\tthis._completedSamples = 0;\n\t\t\tthis._tileProgress = 0;\n\n\t\t}\n\n\t}\n\n\trebuild() {\n');
       return { code, map: null };
     },
   };

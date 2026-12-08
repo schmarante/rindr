@@ -923,7 +923,8 @@ export class PathTracingView {
             backend.kernel.setLightPasses?.(!!passes);
             if (passes) { preparePassBuffer(w * h); setPassesEnabled(true); }
             pt.updateCamera();   // projection with the offset, reset (seed from the start like a full-frame render)
-            const progress = () => backend._completedSamples + backend._tileProgress;
+            // (rindr-progress: 0 after the reset above – absent before the first render task, NaN would end the loop at once)
+            const progress = () => (backend._completedSamples ?? 0) + (backend._tileProgress ?? 0);
             let nextPartial = 1;
             // HQ accelerator: the dispatches go there – light passes too, over a window's channel (the kernel writes them into
             // the bucket buffer there; readPasses' read-back of it is filled from there – accelerator.js mapAsync). Over a
@@ -1033,12 +1034,18 @@ export class PathTracingView {
         this.renderer.compute = () => {};   // the rounds' only dispatch is the kernel's
         this._injecting = true;
         try {
-            for (let i = 0; i < samples + 2 && backend._completedSamples + backend._tileProgress < samples; i++) backend.update();
+            for (let i = 0; i < samples + 2 && (backend._completedSamples ?? 0) + (backend._tileProgress ?? 0) < samples; i++) backend.update();
         } finally {
             delete this.renderer.compute;
             this._injecting = false;
             backend.frameBudget = budget;
         }
+        // the library compiles its kernels only while it has no render task (compileKernels) and renders nothing – not
+        // even the denoise – while it counts them as compiling: a compile it began for the view before the job (stage
+        // compiling) would never be seen finished with the rounds' task – drop the task then (the counts above stay; with
+        // the samples complete the library starts no new one). Without a compile of its own the task stays: no kernel
+        // build for a picture it does not trace
+        if (backend.compiling) backend._renderTask = null;
         pt._lastSampleCounts = { min: samples, max: samples, avg: samples, finished: 1, samplesPerSecond: 0, renderTime: 0, elapsedTime: 0 };
         this._injected = this._restarts;
         this._restarted = false;   // no first sample (it would build the kernel)
