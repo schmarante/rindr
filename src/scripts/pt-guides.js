@@ -681,7 +681,10 @@ export class GuideKernel {
         // the ray test's fibres and hair, the surface record: in or out per kernel build, rindrFeature); not the light
         // passes (only the megakernel switches – in shared functions they record into private variables, harmless here)
         const features = shadingModel.features?.getUsedFeatures().filter(f => f !== 'RINDR_PASSES').sort().join() ?? '';
-        if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast || features !== this._features) {
+        // (the node graphs the library traces are built into the surface record: new graphs, a new kernel)
+        const graphs = shadingModel.materialGraphs?.evaluateFn ?? null;
+        if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast || features !== this._features || graphs !== this._graphs) {
+            this._graphs = graphs;
             this._bvhData = bvhData;
             this._shadingModel = shadingModel;
             this._raycast = bvhData.fns.raycastFirstHit;

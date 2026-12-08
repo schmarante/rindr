@@ -3,9 +3,9 @@
 // (weighted by brightness) – no visible repetition. The hex grid does not repeat with RINDR's square bake tile, so a
 // graph with this node is baked once over the object (UV mode, material-graph.js isUvMode) – as in other programs,
 // which evaluate it across the whole model too.
-import { float, vec2, vec3, fract, floor, dot, mix, step, pow, select, sin, cos, texture, dFdx, dFdy, sRGBTransferOETF, sRGBTransferEOTF } from 'three/tsl';
+import { float, vec2, vec3, fract, floor, dot, mix, step, pow, select, sin, cos, texture, sRGBTransferOETF, sRGBTransferEOTF } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { C, T, coord, LUMA } from '../node-lib.js';
+import { C, T, coord, LUMA, ddx, ddy } from '../node-lib.js';
 
 const SQRT3_2 = Math.sqrt(3) * 2;
 // MaterialX's per-hexagon hash (2D → 2D, "hash without sine")
@@ -43,7 +43,7 @@ function hexTile(tex, c, p) {
     const ids = [base.add(vec2(s, s)), base.add(vec2(s, float(1).sub(s))), base.add(vec2(float(1).sub(s), s))];
     const inv = [1, 0, 0.5, 1 / 1.15470054];
     const rr = [p.rotationMin * Math.PI / 180, p.rotationMax * Math.PI / 180];
-    const ddx = dFdx(c), ddy = dFdy(c);
+    const gx = ddx(c), gy = ddy(c);
     const samples = ids.map(id => {
         const ctr = mul(inv, id.div(SQRT3_2));
         const rnd = hash(id.add(0.12345));
@@ -55,7 +55,7 @@ function hexTile(tex, c, p) {
         const off = mix(vec2(p.offsetMin, p.offsetMin), vec2(p.offsetMax, p.offsetMax), rnd.mul(p.offset));
         const uv = turn(c.sub(ctr)).div(sc).add(ctr).add(off);
         // blended sRGB-encoded like MaterialX (its colour space transform follows the node), decoded at the end
-        return sRGBTransferOETF(texture(tex, uv).grad(turn(ddx).div(sc), turn(ddy).div(sc)).rgb);
+        return sRGBTransferOETF(texture(tex, uv).grad(turn(gx).div(sc), turn(gy).div(sc)).rgb);
     });
     const lum = vec3(...samples.map(x => dot(x, vec3(...LUMA))));
     const w = weights(mix(vec3(1), lum, p.falloffContrast), tw, p.falloff);

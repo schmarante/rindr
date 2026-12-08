@@ -12,8 +12,8 @@
 // value = height profile 0..1 (feed it into the output's height → normal map), color = mix(a, b, value) varied per
 // stripe, random = per stripe (ripples: per cell), uv = input coordinate shifted per stripe (following nodes vary
 // per stripe/slat and stay seamless).
-import { Fn, Loop, vec2, vec3, float, fract, floor, abs, min, max, clamp, cos, sin, sqrt, exp, dot, select, fwidth, mix } from 'three/tsl';
-import { T, coord, input, tsl, fbm, wrap, hash2, hash33, vary } from '../node-lib.js';
+import { Fn, Loop, vec2, vec3, float, fract, floor, abs, min, max, clamp, cos, sin, sqrt, exp, dot, select, mix } from 'three/tsl';
+import { T, coord, input, tsl, fbm, wrap, hash2, hash33, vary, fw } from '../node-lib.js';
 
 const TAU = Math.PI * 2;
 
@@ -35,7 +35,7 @@ const softAbs = (x, k) => select(abs(x).lessThan(k), x.mul(x).div(2 * k).add(k /
 function stripeProfile(t, p) {
     const q = fract(t).sub(0.5);              // −½..½, 0 = crest
     const r = abs(q);                          // distance to the crest
-    const aa = fwidth(t).mul(0.75);            // ~1 px in period units (anti-aliased edges)
+    const aa = fw(t).mul(0.75);            // ~1 px in period units (anti-aliased edges)
     const hw = Math.min(Math.max(p.width, 0.02), 0.98) * 0.5;        // half width of the raised part at half height
     const room = Math.min(hw, 0.5 - hw) * 2;                          // flank may not eat the plateaus
     const soft = Math.min(Math.max(p.softness, 0), 1);

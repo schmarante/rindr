@@ -15,6 +15,7 @@ import * as THREE from 'three/webgpu';
 import { evaluateGraph, evaluateNode, nodeSignature, GraphBaker, loadImageTexture, isUvMode, bakeResolution, BAKE_SIZE, hasImage } from './material-graph.js';
 import { PARAMS } from './material-manager.js';
 import { UV_TILE } from './box-project.js';
+import { tracedGraph, GRAPH_TRACING } from './pt-graphs.js';
 
 const defaultParams = () => Object.fromEntries(PARAMS.map(p => [p.key, p.default]));
 // wait after a change before baking (changes in quick succession – a dragged value – bake once); baking is cheap
@@ -80,6 +81,7 @@ export class GraphApplier {
         this.waiting = new Set();    // material IDs with a bake run waiting in the queue
         this.baking = new Set();     // material IDs being baked right now
         this.previewing = 0;         // node previews being baked right now (HQ pauses meanwhile, like for the bakes)
+        this.tracing = GRAPH_TRACING;  // the path tracer traces graph inputs itself (pt-graphs.js) – switch for tests
     }
 
     /** Synchronous part; schedules the baking */
@@ -88,6 +90,7 @@ export class GraphApplier {
         const graph = def.graph;
         const maps = material.userData.graphMaps ||= {};
         if (!graph?.nodes?.length) {
+            material.userData.ptGraph = null;
             this._clearMaps(material, Object.keys(maps));
             material.alphaTest = def.render?.alphaTest || 0;
             return;
@@ -100,7 +103,7 @@ export class GraphApplier {
         }
         let result;
         try {
-            result = evaluateGraph(graph, this._imageTexturesSync(graph), def.render?.maps, { domain: this._domain(entry) });
+            result = this._evaluate(entry);
         } catch (err) {
             console.warn('[Material graph]', err.message);
             return;
@@ -184,6 +187,14 @@ export class GraphApplier {
         if (depth?.kind === 'const' && !(params.thinWalled > 0)) material.attenuationDistance = params.attenuationDistance * Math.max(depth.value, 1e-3);
         material.alphaTest = result.alpha?.kind === 'tsl' ? 0.5 : def.render?.alphaTest || 0;
         material.userData.graphUvMode = !!result.domain;
+        // the path tracer traces what it can of the graph itself (pt-graphs.js) – evaluated over the hit's UVs
+        try {
+            material.userData.ptGraph = entry.preview ? null : tracedGraph(textured.length ? this._evaluate(entry, true) : null,
+                material, material.userData.ptGraph, key => SLOTS[key].map);
+        } catch (err) {
+            console.warn('[Material graph] path tracer:', err.message);
+            material.userData.ptGraph = null;
+        }
         for (const tex of Object.values(maps)) place(tex, entry, result);
         material.needsUpdate = true;
         // displacement height (its own input): its values are baked for the CPU even when no map needs a bake (an imported
@@ -383,6 +394,12 @@ export class GraphApplier {
             },
             image: nodeId => graph.nodes.find(n => n.id === nodeId)?.params?.image || null,
         };
+    }
+
+    // the graph's result with the images loaded so far; traced: over the hit's UVs for the path tracer (pt-graphs.js)
+    _evaluate(entry, traced = false) {
+        const graph = entry.def.graph;
+        return evaluateGraph(graph, this._imageTexturesSync(graph), entry.def.render?.maps, { domain: this._domain(entry), traced });
     }
 
     // UV mode: the bake domain (UV range of the meshes with this material; preview sphere 0..1) + tile scale; else null

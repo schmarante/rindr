@@ -5,8 +5,8 @@
 // element id gives a random number per element for colour variation and for the `uv` output (local coordinate
 // along the element's length + random offset – a noise/wood node fed with it looks different on every plank).
 // Gap and bevel are relative to the smaller element side and physically equal in both directions.
-import { float, vec2, vec3, abs, max, min, length, clamp, mix, sqrt, smoothstep, fwidth } from 'three/tsl';
-import { T, tsl, coord, input, hash33, fbm, vary } from '../node-lib.js';
+import { float, vec2, vec3, abs, max, min, length, clamp, mix, sqrt, smoothstep } from 'three/tsl';
+import { T, tsl, coord, input, hash33, fbm, vary, fw } from '../node-lib.js';
 import { layout, PATTERNS } from './tiles-layout.js';
 
 export default {
@@ -74,7 +74,7 @@ export default {
             const chips = smoothstep(0.6, 0.85, fbm(uv.mul(f2).add(off), vec2(f2, f2), 3));
             depth = depth.add(wobble.mul(p.edgeNoise * s * 0.12)).sub(chips.mul(p.edgeNoise * s * 0.25));
         }
-        const aa = max(fwidth(uv.x), fwidth(uv.y)).max(1e-5);
+        const aa = max(fw(uv.x), fw(uv.y)).max(1e-5);
         const mask = smoothstep(aa.mul(-0.5), aa.mul(0.5), depth.sub(gap / 2));
         if (port === 'mask') return T(mask, 'float');
         // fine surface grain (sandy joint, rough face): lowers the height and mottles the colour

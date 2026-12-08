@@ -6,8 +6,10 @@
 // - RINDR's kernel features (kernel-features.js – which of our patches' code the kernel needs) are collected on the way
 // - `ptVolume` (2–6: our special materials) lands in the struct's fogVolume field as before; the library reads that field
 //   only through getMaterialMedium – there only 1 counts as its fog volume
-// - the library's path tracing of TSL node graphs is off for now: its own step of the update with an A/B comparison
-//   (docs/pathtracer.md "Update auf three-gpu-pathtracer 0.0.30")
+// - node graphs: the library would trace every node material property it knows (colorNode …) – it sees only the nodes
+//   RINDR hands over (graphSource: userData.ptGraph, pt-graphs.js – off by default, the graphs are baked into maps); the
+//   raster nodes of RINDR's special materials (wool sheen, soap film, marble glow) stay out; its graph index of a
+//   stand-in is the original's
 // - soap film (soap.js, soap-pt.js): the film thickness of a hit on a soap material (ptVolume 5) from the swirl noise –
 //   getSurfaceRecord wrapped (world position and normal; mean film, swirl and cell size in the stand-in's thin-film
 //   range and sheen roughness), the interference is the library's thin film; kernel feature 'soap'
@@ -63,6 +65,23 @@ import { woolBounds } from './materials/wool-bounds.js';
 import { growCurveBounds } from './curves/curve-mesh.js';
 import { CURVE_SKIP } from './curves/curve-pt.js';
 import { HAIR_PT } from './curves/hair-bsdf.js';
+
+// the library's node material properties it traces (GLTFShadingModel.materialGraphOutputs) as a material shows them to
+// it: only the nodes RINDR hands over for tracing (userData.ptGraph – pt-graphs.js); one object per material and
+// ptGraph, so unchanged graphs keep the library's kernels (it compares the materials and nodes)
+const graphSources = new WeakMap();
+function graphSource(material, properties) {
+    const ptGraph = material?.userData?.ptGraph ?? null;
+    let source = graphSources.get(material);
+    if (source && source.ptGraph === ptGraph) return source.object;
+    const object = Object.create(material);
+    for (const property of properties) {
+        Object.defineProperty(object, property, { value: ptGraph?.nodes[property] ?? null, writable: true, enumerable: true, configurable: true });
+    }
+    source = { ptGraph, object };
+    graphSources.set(material, source);
+    return object;
+}
 
 // the struct's fogVolume field (an int, after "transparent"): word 65 of a material (GLTFShadingModel.writeMaterialsBuffer)
 const FOG_VOLUME_WORD = 65;
@@ -152,7 +171,11 @@ PathtracerBVHComputeData.prototype.getBVH = function (object, instanceId, rangeT
 export class RindrShadingModel extends GLTFShadingModel {
     constructor(options) {
         super({ conductorFresnel: f82ConductorFresnelFunc, ...options });
-        this.materialGraphOutputs = [];   // the library's node graph tracing – off for now (see above)
+        // node graphs: the library collects them from the graph sources, and its graph index of a stand-in is the original's
+        const graphs = this.materialGraphs, properties = this.materialGraphOutputs.map(o => o.property);
+        const update = graphs.update.bind(graphs), graphIndex = graphs.getGraphIndex.bind(graphs);
+        graphs.update = (materials, outputs) => update(materials.map(m => graphSource(m, properties)), outputs);
+        graphs.getGraphIndex = m => graphIndex(graphSource(this._originalOf?.get(m) ?? m, properties));
         this.textureAtlas.dispose();
         this.textureAtlas = new RindrAtlasTexture();   // with mip tiles (texture filtering)
     }
@@ -249,6 +272,7 @@ export class RindrShadingModel extends GLTFShadingModel {
                 uvMap = select( uvMap, material.alphaMap, uvMap == -1 );
                 uvMap = select( uvMap, material.emissiveMap, uvMap == -1 );
                 uvMap = select( uvMap, material.bumpMap, uvMap == -1 );
+                uvMap = select( uvMap, 0, uvMap == -1 && material.graphIndex >= 0 );   // a traced graph reads uv channel 0
                 ${ TEX_LOD_CONE }( hit, vertexData.position.xyz, uvMap );
                 var surf = ${ surfaceRecord }( material, objectColor, vertexData, hit, view, blurRoughness );
 
@@ -452,7 +476,9 @@ export class RindrShadingModel extends GLTFShadingModel {
     // fields: the library writes its struct back to back (its own length) into a buffer of ours – spread out, then ours
     writeMaterialsBuffer(materials) {
         const standIns = materials.map(m => kernelFeatures.see(ptStandIn(m), m));
+        this._originalOf = new Map(standIns.map((m, i) => [m, materials[i]]));
         const result = super.writeMaterialsBuffer(standIns);
+        this._originalOf = null;
         const length = this.structs.material.proxyNode.getLength();
         const data = result.materialData;
         const floats = new Float32Array(data.buffer, data.byteOffset, data.length);

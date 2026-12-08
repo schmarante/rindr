@@ -9,7 +9,7 @@
 // integer cell counts per tile and the periodic helpers below (period = cells per tile). A node fed with a
 // `vector` input (e.g. the per-tile coordinate of Tiles) does not need to repeat – the input decides.
 import * as THREE from 'three/webgpu';
-import { Fn, float, vec2, vec3, uvec3, ivec3, uint, uv, fract, floor, dot, mix, min, max, abs, select, sqrt } from 'three/tsl';
+import { Fn, float, vec2, vec3, uvec3, ivec3, uint, uv, fract, floor, dot, mix, min, max, abs, select, sqrt, dFdx, dFdy, fwidth, nodeObject } from 'three/tsl';
 
 export const LUMA = [0.2126, 0.7152, 0.0722];
 /** hex (sRGB) -> linear color */
@@ -41,6 +41,10 @@ export function convert(r, type) {
         : { isConst: false, type, node: vec3(r.node) };
 }
 
+/** the bake texel's coordinate (0..1 across the bake) while a graph is evaluated for the path tracer's own tracing
+ *  (material-graph.js evaluateGraph `traced` – there it comes from the hit's UVs); null: the bake quad's uv() */
+export const COORD = { uv: null };
+
 /**
  * Read an input: connected -> result (type-converted), otherwise the parameter of the same key.
  * Type 'vector': connected coordinate, otherwise the UV of the bake tile (0..1 = one tile).
@@ -49,7 +53,7 @@ export function input(get, key, type, paramValue) {
     const r = get(key);
     if (type === 'vector') {
         const v = r && convert(r, 'vector');
-        return v || T(uv(), 'vector');
+        return v || T(COORD.uv ?? uv(), 'vector');
     }
     if (r) return convert(r, type);
     return C(type === 'color' ? linear(paramValue) : paramValue);
@@ -57,6 +61,31 @@ export function input(get, key, type, paramValue) {
 
 /** texture coordinate of a node (input 'uv' of type 'vector'): TSL vec2 */
 export const coord = get => input(get, 'uv', 'vector').node;
+
+// Screen derivatives where the graph runs: the bake (a fragment shader – one texel across) and the path tracer's own
+// tracing of the graph (three-gpu-pathtracer evaluates the TSL tree per hit in its compute kernels, which have no
+// derivatives – WGSL refuses dpdx there). There a tiny width: edges the nodes smooth over about one texel stay sharp,
+// the samples of a pixel average them; never 0 (smoothstep with equal edges is undefined).
+class StageDerivative extends THREE.Node {
+    constructor(node, fn) {
+        super();
+        this.node = node;
+        this.fn = fn;
+    }
+
+    getNodeType(builder) {
+        return this.node.getNodeType(builder);
+    }
+
+    setup(builder) {
+        return builder.shaderStage === 'compute' ? nodeObject(this.node).mul(0).add(1e-6) : this.fn(this.node);
+    }
+}
+const stageDerivative = fn => x => nodeObject(new StageDerivative(x, fn));
+/** dFdx / dFdy / fwidth – in the path tracer's compute kernels a tiny constant */
+export const ddx = stageDerivative(dFdx);
+export const ddy = stageDerivative(dFdy);
+export const fw = stageDerivative(fwidth);
 
 /** constant check over several results */
 export const allConst = (...rs) => rs.every(r => r.isConst);

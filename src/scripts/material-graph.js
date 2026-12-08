@@ -24,8 +24,9 @@
 // in between is it baked – with the model's UVs, at the resolution of the source texture.
 import { t, has } from './i18n.js';
 import * as THREE from 'three/webgpu';
-import { float, vec2, vec3, vec4, uv, uniform, texture, mat3, fract, floor, ceil, round, sqrt, sign, dot, mix, mod, clamp, max, min, pow, abs, step, dFdx, dFdy, sRGBTransferOETF, cos, sin } from 'three/tsl';
-import { LUMA, linear, C, T, tsl, convert, input } from './node-lib.js';
+import { float, vec2, vec3, vec4, uv, uniform, texture, mat3, fract, floor, ceil, round, sqrt, sign, dot, mix, mod, clamp, max, min, pow, abs, step, sRGBTransferOETF, cos, sin } from 'three/tsl';
+import { LUMA, linear, C, T, tsl, convert, input, ddx, ddy, COORD } from './node-lib.js';
+import { UV_TILE } from './box-project.js';
 
 export const BAKE_SIZE = 1024;
 // auto resolution in UV mode: one texture spans the whole UV range of the parts, a decal covers only a part of it
@@ -441,16 +442,37 @@ export function defaultParams(type) {
  * @returns {{ [input]: { kind: 'const', value: number|THREE.Color } | { kind: 'map', texture }
  *           | { kind: 'tsl', node, type, sig, size } }}
  */
-export function evaluateGraph(graph, textures, importMaps = {}, { domain = null } = {}) {
+export function evaluateGraph(graph, textures, importMaps = {}, { domain = null, traced = false } = {}) {
     // bakeSize: texels across the tile – nodes that smooth edges over about one texel need it
     const fixed = bakeResolution(graph.nodes.find(n => n.type === 'output')?.params?.resolution) || (domain ? UV_BAKE_SIZE : null);
     // coordinate of a bake texel: tile mode – the tile's UV (0..1 = one tile); UV mode (domain = { min, max, scale }) –
     // the model's UV range across the texture, in tile units (× scale = UV_TILE / size)
-    const modelUv = domain ? mix(vec2(...domain.min), vec2(...domain.max), uv()) : uv();
-    const base = domain ? modelUv.mul(domain.scale) : uv();
     // span: 0..1 across the bake – the material's UV range in UV mode (gradient over the object), the tile otherwise
-    const ctx = { textures, importMaps, bakeSize: fixed || BAKE_SIZE, base, modelUv, span: uv() };
+    let modelUv, base, span;
+    if (traced) {
+        // for the path tracer's own tracing of the graph (pt-graphs.js): the same coordinates from the hit's UVs, where the
+        // baked map would be read – tile mode: the tile repeats UV_TILE / size times per UV unit; UV mode: the meshes' UV
+        // range once (clamped like the map's edge)
+        const size = graph.nodes.find(n => n.type === 'output')?.params?.size ?? 100;
+        modelUv = domain ? clamp(uv(), vec2(...domain.min), vec2(...domain.max)) : uv();
+        base = domain ? modelUv.mul(domain.scale) : fract(uv().mul(UV_TILE / size));
+        span = domain ? modelUv.sub(vec2(...domain.min)).div(vec2(domain.max[0] - domain.min[0], domain.max[1] - domain.min[1])) : base;
+    } else {
+        modelUv = domain ? mix(vec2(...domain.min), vec2(...domain.max), uv()) : uv();
+        base = domain ? modelUv.mul(domain.scale) : uv();
+        span = uv();
+    }
+    const ctx = { textures, importMaps, bakeSize: fixed || BAKE_SIZE, base, modelUv, span };
     const { nodes, linkTo, outputOf, signature } = evaluator(graph, ctx);
+    if (traced) COORD.uv = span;
+    try {
+        return graphResult(graph, importMaps, domain, fixed, nodes, linkTo, outputOf, signature);
+    } finally {
+        COORD.uv = null;
+    }
+}
+
+function graphResult(graph, importMaps, domain, fixed, nodes, linkTo, outputOf, signature) {
 
     // Bake size: largest import texture in the subgraph (at least BAKE_SIZE)
     const bakeSize = (nodeId, seen = new Set()) => {
@@ -659,7 +681,7 @@ function evalNode(n, port, get, ctx) {
             const s = at.mul(Math.max(1, Math.round(p.scale)));
             // wrap per axis ourselves; mip level from the unwrapped coordinate (no seam line at the wrap)
             const u = wrapAxis(s.x, p.wrapU), v = wrapAxis(s.y, p.wrapV);
-            const c = texture(tex, vec2(u.t, v.t)).grad(dFdx(s), dFdy(s));
+            const c = texture(tex, vec2(u.t, v.t)).grad(ddx(s), ddy(s));
             if (port === 'alpha') return T(c.a.mul(u.inside).mul(v.inside), 'float');
             // raw values: the texture decodes sRGB (shared by every node with this picture) – encoded back
             const rgb = p.colorspace === 'raw' ? sRGBTransferOETF(c.rgb) : c.rgb;

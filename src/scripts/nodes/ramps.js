@@ -1,14 +1,14 @@
 // Ramps like MaterialX's (Nov. 2026): a four-corner ramp over the tile (ramp4) and a split at a position across or
 // along it (splitlr / splittb – the edge smoothed over about one texel, MaterialX's aastep). Texture nodes: the
 // coordinate settings apply; the MaterialX export wraps the coordinate into the tile first (these are not periodic).
-import { float, vec2, length, dFdx, dFdy, smoothstep, clamp, mix } from 'three/tsl';
-import { T, tsl, input, coord } from '../node-lib.js';
+import { float, vec2, length, smoothstep, clamp, mix } from 'three/tsl';
+import { T, tsl, input, coord, ddx, ddy } from '../node-lib.js';
 
 const color = (key, def) => ({ key, kind: 'color', default: def });
 
 // MaterialX aastep: a step at `threshold` smoothed over the pixel footprint of `value`
 const aastep = (threshold, value) => {
-    const w = length(vec2(dFdx(value), dFdy(value))).mul(0.70710678118654757);
+    const w = length(vec2(ddx(value), ddy(value))).mul(0.70710678118654757);
     return smoothstep(float(threshold).sub(w), float(threshold).add(w), value);
 };
 

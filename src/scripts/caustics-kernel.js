@@ -682,6 +682,7 @@ export class CausticsKernel {
         this._bvhData = bvhData;
         this._raycast = bvhData.fns.raycastFirstHit;
         this._shadingModel = pathTracer.getShadingModel();
+        this._graphs = this._shadingModel.materialGraphs?.evaluateFn ?? null;   // the traced node graphs (surface record)
         this._envInfo = pathTracer._lightsInfo?.envInfo ?? null;
         this.params.bvhData.value = bvhData;
         this.params.shadingModel.value = this._shadingModel;
@@ -716,7 +717,8 @@ export class CausticsKernel {
     prepare({ pathTracer, env, version, emitters }) {
         const bvhData = pathTracer._bvhData, scene = pathTracer.scene;
         if (bvhData !== this._bvhData || bvhData.fns.raycastFirstHit !== this._raycast || pathTracer.getShadingModel() !== this._shadingModel
-            || (pathTracer._lightsInfo?.envInfo ?? null) !== this._envInfo) this._build(pathTracer);
+            || (pathTracer._lightsInfo?.envInfo ?? null) !== this._envInfo
+            || (pathTracer.getShadingModel().materialGraphs?.evaluateFn ?? null) !== this._graphs) this._build(pathTracer);
         scene.updateMatrixWorld();
         // casters and the scene's bounds: once per scene version
         if (this._casterKey !== version || version < 0) {

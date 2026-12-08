@@ -4,8 +4,8 @@
 // tangent space) for the normal input. Blur: the input sampled 3 × 3 around the point (box or Gaussian weights,
 // `size` = distance in tiles) – everything before it is evaluated nine times, so it suits light blurring; MaterialX's
 // own blur is a pass-through in its shader generators, so RINDR bakes it in the export instead of writing a blur node.
-import { vec2, vec3, cross, dot, dFdx, dFdy, select } from 'three/tsl';
-import { T, tsl, input, convert } from '../node-lib.js';
+import { vec2, vec3, cross, dot, select } from 'three/tsl';
+import { T, tsl, input, convert, ddx, ddy } from '../node-lib.js';
 
 const BOX = [1, 1, 1, 1, 1, 1, 1, 1, 1].map(w => w / 9);
 const GAUSS = [1, 2, 1, 2, 4, 2, 1, 2, 1].map(w => w / 16);
@@ -19,8 +19,8 @@ export default [
         evaluate(port, p, get, ctx) {
             const h = tsl(input(get, 'height', 'float', p.height));
             const c = ctx.base;
-            const dh = vec2(dFdx(h), dFdy(h)).mul(p.scale / 16);
-            const t = vec3(dFdx(c.x), dFdx(c.y), dh.x), b = vec3(dFdy(c.x), dFdy(c.y), dh.y);
+            const dh = vec2(ddx(h), ddy(h)).mul(p.scale / 16);
+            const t = vec3(ddx(c.x), ddx(c.y), dh.x), b = vec3(ddy(c.x), ddy(c.y), dh.y);
             const n = cross(t, b);
             const fixed = select(dot(n, n).lessThan(1e-16), vec3(0, 0, 1), select(n.z.lessThan(0), n.negate(), n));
             return T(fixed.normalize().mul(0.5).add(0.5), 'color');
