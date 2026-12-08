@@ -1222,6 +1222,51 @@ function threeCompileStatePatch() {
   };
 }
 
+// three.js r187 (compute node disposed while compileComputeAsync builds it): compileComputeAsync registers the node's
+// 'dispose' listener first and then builds the node asynchronously (yields between the build stages); the bindings and
+// the pipeline come only after the build. A dispose in that window – the path tracer replaces its kernel's compute node
+// on every rebuild (scene, materials, camera), also while that kernel is still compiling – ran
+// Bindings.deleteForCompute, which builds a node without bindings synchronously just to find bindings to destroy:
+// the whole megakernel again on the main thread, with the kernel's context as it is now (three-gpu-pathtracer mutates
+// it before the rebuild – in setScene the new scene data still lack getCameraRay: "this.proxyNode.setup is not a
+// function", thrown out of the library's setScene – the new scene stayed half set, RINDR's HQ waited for good).
+// Afterwards the async build went on and created bindings and a pipeline for the dead node (never released).
+// Patched: deleteForCompute only destroys bindings that were created; compileComputeAsync stops building a node disposed
+// meanwhile (at the next yield between the build stages – its later stages would resolve the library's context proxies,
+// shared objects that the newest setup points at, to the new scene's nodes: TSL warnings "Declaration name 'bvh_objects'
+// … renamed") and creates no bindings or pipeline for it. Remove when three.js handles this itself
+// (tools/upstream/findings.md).
+function threeComputeDisposePatch() {
+  return {
+    name: 'rindr-three-compute-dispose',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      if (!file.endsWith('three/build/three.webgpu.js')) return null;
+      const replaceOnce = (from, to) => {
+        if (code.split(from).length !== 2) this.error(`rindr-three-compute-dispose: anchor not found exactly once in three.webgpu.js (three.js changed?): ${from.slice(0, 70)}`);
+        code = code.replace(from, () => to);
+      };
+      replaceOnce('\t\tconst bindings = computeNodeData.bindings || this.nodes.getForCompute( computeNode ).bindings;\n\n\t\tthis._destroyBindings( bindings );',
+        '\t\t// RINDR (astro.config.mjs): no bindings yet (still building) – nothing to destroy, never build here\n'
+        + '\t\tif ( computeNodeData.bindings !== undefined ) this._destroyBindings( computeNodeData.bindings );');
+      replaceOnce('\t\t\tawait nodes.getForComputeAsync( computeNode, yieldCompile );\n',
+        '\t\t\t// RINDR (astro.config.mjs): disposed during the build – no bindings, no pipeline for it\n'
+        + '\t\t\tlet __rindrGone = false;\n'
+        + '\t\t\tconst __rindrOnDispose = () => { __rindrGone = true; };\n'
+        + '\t\t\tcomputeNode.addEventListener( \'dispose\', __rindrOnDispose );\n'
+        + '\t\t\ttry {\n\t\t\t\tawait nodes.getForComputeAsync( computeNode, async () => {\n'
+        + '\t\t\t\t\tawait yieldCompile();\n'
+        + '\t\t\t\t\tif ( __rindrGone ) throw new Error( \'compute node disposed while building\' );\n'
+        + '\t\t\t\t} );\n'
+        + '\t\t\t} catch ( error ) {\n\t\t\t\tif ( ! __rindrGone ) throw error;\n'
+        + '\t\t\t} finally {\n\t\t\t\tcomputeNode.removeEventListener( \'dispose\', __rindrOnDispose );\n\t\t\t}\n'
+        + '\t\t\tif ( __rindrGone ) {\n\t\t\t\tonLoaded();\n\t\t\t\tcontinue;\n\t\t\t}\n');
+      return { code, map: null };
+    },
+  };
+}
+
 // Invalid samples (megakernel – fails loudly if the library changed, check on every update): the library rarely produces
 // inf/NaN (rough glass, independent of the glass split), such a sample would stay in the pixel's mean until the next
 // restart. The sample is dropped instead – the pixel keeps its mean (first sample: black). Checked on the bits: a
@@ -1866,7 +1911,7 @@ export default defineConfig({
   vite: {
     // three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (update in progress – docs/pathtracer.md "Update 0.0.30"): only the
     // patches ported to the new kernels run; the others follow one by one (PT_PATCHES_PENDING, in the old order)
-    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()] : []))],
+    plugins: [tailwindcss(), threeCompileStatePatch(), threeComputeDisposePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()] : []))],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

@@ -327,12 +327,34 @@
     blond mit Glanzlichtern, 1,1 Samples/s bei 960 × 540 (A bleibt bei dieser Szene in HQ „waiting“ – kein Vergleich;
     ohne die Umgebungs-Textur der Szene ist sie unbeleuchtet und das Haar schwarz – kein Fehler). Kernel-Funktionen:
     Beispielszene ohne Sonder-Material ohne Volumen-Weg, Faser- und Zylindertest, Haar-Modell im WGSL; mit Wolle nur der
-    Fasertest dazu (`RINDR_WOOL`), mit Wolke der Weg (`RINDR_VOLUME`), mit Haar `RINDR_CURVES`. **Offen:** sporadisch
-    (2 von ~6 Haar-Läufen) beim Neuaufbau der Szene, wenn das Haar fertig gewachsen ist (`onGeometry` → `setScene`, während
-    Kernel kompilieren), Konsolenfehler `this.proxyNode.setup is not a function` aus einem Kernel-Bau (ein
-    `contextProxy` auf `bvhData.storage.*` der verworfenen Szenendaten) – einmal blieb HQ danach bei 0 Samples in
-    „compiling“ stehen (`compileKernels` der Bibliothek wartet dann für immer); Ursache noch nicht eingegrenzt (Bibliothek:
-    alte Szenendaten werden in `_setBuiltScene` freigegeben, während ihr Kompilieren läuft?).
+    Fasertest dazu (`RINDR_WOOL`), mit Wolke der Weg (`RINDR_VOLUME`), mit Haar `RINDR_CURVES`. Der sporadische
+    Fehler beim Neuaufbau der Szene, wenn das Haar fertig gewachsen ist, lag an three.js – nächster Punkt.
+  - **Fallstrick Kernel verworfen, während er kompiliert (three.js, Patch `rindr-three-compute-dispose`):** Symptom:
+    Szene neu aufgebaut, während die Bibliothek ihren Kernel kompiliert (Haar wächst in Schritten → `onGeometry` →
+    `setScene`; ebenso jede Szenen-Änderung während „compiling“), Konsolenfehler `this.proxyNode.setup is not a function`
+    aus `setScene`, danach HQ für immer bei 0 Samples („waiting“/„compiling“). Ursache: `compileComputeAsync` (r187) meldet
+    den `dispose`-Hörer des Compute-Knotens an und baut ihn dann asynchron (Pausen zwischen den Bau-Stufen); Bindungen und
+    Pipeline entstehen erst danach. Die Bibliothek ersetzt den Knoten ihres Kernels bei jedem `rebuild()`
+    (`ComputeKernel.setWorkgroupSize` → `dispose()` des alten) – kommt das in diesem Fenster, baut three in
+    `Bindings.deleteForCompute` den ganzen Knoten **synchron** neu, nur um Bindungen zum Freigeben zu finden – mit dem
+    Kontext-Objekt des Kernels, wie es jetzt ist: `setBVHData` hat schon die neuen Szenendaten eingetragen, deren
+    `fns.getCameraRay` erst `setCamera` danach setzt → der `contextProxy('bvhData.fns.getCameraRay')` löst ins Leere
+    (`NodeProxyObject`-Proxy ohne Knoten → `setup` undefiniert). Der Fehler fliegt aus `_setBuiltScene` nach dem Freigeben
+    der alten Daten heraus (Kamera, Umgebung, Lichter der neuen Szene nie gesetzt), RINDRs `setScene` wirft, `ready`
+    bleibt aus, nichts baut neu. Ohne Wurf (Kontext noch stimmig) kostete es einen zweiten Bau des Megakernels auf dem
+    Haupt-Thread; der abgebrochene Bau lief außerdem weiter, legte Bindungen + Pipeline für den toten Knoten an (nie
+    freigegeben) und löste in seinen späteren Stufen die geteilten `contextProxy`-Objekte (sie zeigen auf den Kontext des
+    jüngsten Setups) schon auf die neuen Szenendaten auf (TSL-Warnung „Declaration name 'bvh_objects' … renamed“).
+    Lösung (Vite-Patch auf `three.webgpu.js`, astro.config.mjs): `deleteForCompute` gibt nur angelegte Bindungen frei
+    und baut nie; `compileComputeAsync` bricht den Bau eines inzwischen verworfenen Knotens an der nächsten Pause ab
+    (sein Fehler zählt nicht) und legt nichts mehr für ihn an. Entfernen, wenn three.js es selbst kann (Rückmeldung mit
+    Testseite ohne RINDR: `tools/upstream/findings.md`, `tools/upstream/three-compute-dispose.html`). Geprüft: Scratchpad
+    `hang/race.cjs` (Szenen-Neuaufbau genau während `compileComputeAsync` den neuen Kernel baut – jede Runde trifft das
+    Fenster; auch nur Kernel-Neubau ohne neue Szene): ohne Patch 6/6 Runden Fehler + HQ hängt bei 0 Samples, mit Patch
+    16/16 (Szene) und 5/5 (Neubau) fertig ohne Meldung; Haar (`hair-badger`, Füllen, Scratchpad `hang/rep.cjs`) 26 Läufe
+    fertig ohne Meldung, auch nach dem Nachwachsen (vorher 2 von 8 mit Fehler); Wolke 3 Läufe; `pt-smoke.cjs` (auch
+    `ORBIT=1`) ohne Meldungen, 124–134 Samples/s. Testseite ohne RINDR (reines three r187): `dispose()` ruft `setup`
+    erneut, wirft bei geändertem Zustand, Pipeline- und Bindungs-Eintrag des toten Knotens bleiben.
   - **Beschleuniger der Exe (Schritt 7, Notiz):** er ersetzt `raycastFirstHit` durch Hardware-Raytracing und ruft dabei
     die gepatchte Dreiecks-Routine – die braucht jetzt: Faserlänge je Objekt (aus dem Material in `transformRay`, nicht
     mehr `bvh_woolLength` aus dem Objekt-Feld), Haar-Kennung aus Wort 38, Radius aus dem gepackten Vertex (`uv`-Offset im
