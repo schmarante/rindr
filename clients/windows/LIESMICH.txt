@@ -58,7 +58,8 @@ sich nicht", fehlt genau das.
 C) HQ-Beschleuniger
 Alle Fenster, die RINDR-Render.exe öffnet, rechnen HQ über den Beschleuniger. Das erste Bild dauert beim Start einige
 Sekunden länger (das Programm übersetzt den Pathtracer), danach ist HQ etwa 2-3-mal so schnell. Grafikkarte mit
-Hardware-Raytracing nötig (sonst rechnet HQ wie gewohnt im Browser).
+Hardware-Raytracing und Windows 11 nötig (Windows 10 kennt das nötige Shader Model 6.6 nicht – dann rechnet HQ wie gewohnt
+im Browser; als Render-Manager und als Render-Knoten läuft das Programm trotzdem, der Knoten nur langsamer).
 RINDR in einem normalen Browser-Tab nutzt ihn auch: RINDR-Render.exe --service (nur der Beschleuniger, kein Fenster –
 ein RINDR-Symbol im Infobereich der Taskleiste, Rechtsklick > "Quit" beendet ihn) starten, in RINDR Einstellungen > Pathtracing > "HQ-Beschleuniger (RINDR-Render)" einschalten, Seite neu laden.
 Neben RINDR-Render.exe gehören tint.exe, dxc.exe, dxcompiler.dll und dxil.dll (liegen im Paket bei).

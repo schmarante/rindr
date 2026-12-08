@@ -414,7 +414,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   (`half`: Float-Daten als Float16), Sync mit GPU-Zeit.
 - Exe (`clients/windows/native/`): `ws.cpp` (WebSocket-Server, Winsock + bcrypt), `kernel.cpp` (WGSL → `tint.exe` →
   HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch wie `tests/render-server/patch-rt.cjs`, → `dxc.exe`
-  cs_6_6; Cache je WGSL im Prozess), `gpu.cpp` (Ressourcen, Root-Signatur je Kernel aus den Registern, Deskriptor-Ringe,
+  cs_6_6 – Shader Model 6.6 kennt die D3D12-Laufzeit erst ab Windows 11, Windows 10 antwortet `E_INVALIDARG` (eigene
+  Meldung; Abhilfe wäre die D3D12-Laufzeit als DLL beizulegen – Lizenz mit Weitergabe-Bedingungen, offen); Cache je WGSL im Prozess), `gpu.cpp` (Ressourcen, Root-Signatur je Kernel aus den Registern, Deskriptor-Ringe,
   Zustände, Command-Lists ohne Warten mit drei Allocatoren, Upload-Arena je Liste – ein `CreateCommittedResource` je
   Uniform-Schreiben kostete ~1 ms je Dispatch –, BLAS/TLAS aus den BVH-Puffern der Szene, neu gebaut, wenn einer
   geschrieben wurde). `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
