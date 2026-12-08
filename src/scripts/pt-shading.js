@@ -55,7 +55,6 @@ import { rindrFeature, rindrFeatureName } from './kernel-feature-tag.js';
 import { SOAP_PT } from './materials/soap-pt.js';
 import { GAUSS_PT } from './splat/gaussian-pt.js';
 import { edgeBase } from './materials/edges.js';
-import { ported } from './pt-ported.js';
 import { emits } from './emitters.js';
 import { RindrAtlasTexture, TEX_LOD_CONE } from './pt-texture-lod.js';
 import { TEX_LOD, uvScaleLod } from './texture-lod.js';
@@ -130,8 +129,8 @@ PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffs
     // (the record of the path tracer's data: three-mesh-bvh's with the library's material fields appended)
     const words = new Uint32Array(targetBuffer), record = writeOffset * this.structs.objectRecord.getLength();
     if (rasterOnly(info.object)) words[record + RECORD_VISIBLE_WORD] = 0;
-    if (ported('edges')) words[record + RECORD_EDGE_WORD] = edgeBase(info.object.geometry);
-    if (ported('curves')) words[record + RECORD_CURVE_WORD] = info.object.userData?.ptCurves ? 1 : 0;
+    words[record + RECORD_EDGE_WORD] = edgeBase(info.object.geometry);
+    words[record + RECORD_CURVE_WORD] = info.object.userData?.ptCurves ? 1 : 0;
 };
 
 // the BVH of an object (its geometry's, or the one the library builds when there is none – also asynchronously): bounds
@@ -142,8 +141,8 @@ const getBVH = PathtracerBVHComputeData.prototype.getBVH;
 PathtracerBVHComputeData.prototype.getBVH = function (object, instanceId, rangeTarget) {
     const fit = bvh => {
         if (!bvh) return bvh;
-        if (ported('wool')) woolBounds(object, bvh);
-        if (ported('curves') && object.userData?.ptCurves && !bvh._rindrCurves) growCurveBounds(bvh);
+        woolBounds(object, bvh);
+        if (object.userData?.ptCurves && !bvh._rindrCurves) growCurveBounds(bvh);
         return bvh;
     };
     const bvh = getBVH.call(this, object, instanceId, rangeTarget);
@@ -347,7 +346,7 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 ` }
-                ${ ported('wool') ? rindrFeature('wool')/* wgsl */`
+                ${ rindrFeature('wool')/* wgsl */`
                 // wool (wool-pt.js): a fibre hit darker towards the roots, tinted per fibre (the factor from the hit –
                 // rindrWoolSetTint), the sheen in the colour like the raster's shells
                 if ( material.fogVolume == 4 && rindrWoolTint > 0.0 ) {
@@ -357,8 +356,8 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 rindrWoolTint = 0.0;
-                ` : '' }
-                ${ ported('curves') ? rindrFeature('curves')/* wgsl */`
+                ` }
+                ${ rindrFeature('curves')/* wgsl */`
                 // hair (curves/): the piece this hit leaves (the ray test passes it and its neighbours on the hair – for the
                 // light samples and the next bounce; 0 for other surfaces), the hair model's frame (x along the fibre, z
                 // across it towards the viewer) and parameters (rindrHair: on, h = offset across the fibre, β_m from the
@@ -381,13 +380,13 @@ export class RindrShadingModel extends GLTFShadingModel {
                     surf.rindrHairSigma = vec4f( hLog * hLog, max( surf.ior, 1.01 ) );
 
                 }
-                ` : '' }
+                ` }
                 rindrTexLod = vec3f( 0.0 );   // every later read at full resolution (shadow rays, alpha tests …)
                 return surf;
 
             }
         `;
-        if (ported('curves')) this._hairFunctions(own);
+        this._hairFunctions(own);
     }
 
     // hair hits (rindrHair.x set in the surface record) scatter by the hair model; everything else by the library's BSDF
@@ -485,6 +484,7 @@ export class RindrShadingModel extends GLTFShadingModel {
         const before = this.features.getUsedFeatures().sort().join();
         super.updateFeatures();
         for (const name of kernelFeatures.current) this.features.setUsed(rindrFeatureName(name));
+        if (kernelFeatures.passes) this.features.setUsed(rindrFeatureName('passes'));
         return this.features.getUsedFeatures().sort().join() !== before;
     }
 

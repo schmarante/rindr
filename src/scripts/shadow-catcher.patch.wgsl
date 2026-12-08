@@ -83,23 +83,23 @@
 									// distance is the light's (the shadow ray stops short of it, as the library's getShadowRay)
 									//@glass-shadow scPos | scDir | scDist | scUp | bounce == 0u
 									scLit = gsShadow * scWeight;
-									/*@if:caustics*/
+									${ __rindrFeature( 'caustics' )/* wgsl */`
 									// caustics (caustics.js): the light of the lamps / the HDRI through glass comes from the photons here
 									if ( gsGlass && ${ __CA_COV }( scDirectional, scRand.x < scParams.x ) ) {
 
 										scLit = vec3f( 0.0 );
 
 									}
-									/*@endif*/
+									` }
 
 								}
 
 								// strength 0…1
 								var scShadow = mix( vec3f( 1.0 ), scLit, scParams.z );
-								/*@if:caustics*/
+								${ __rindrFeature( 'caustics' )/* wgsl */`
 								// caustics (caustics.js): their irradiance relative to the unshadowed one (π / E_total in bounce.y)
 								scShadow += ${ __CA_IRR }( scPos, scUp, ${ rand2 }( 234u ) ) * ( ${ __SC.bounce }.y / 3.14159265 ) * scParams.z;
-								/*@endif*/
+								` }
 								let scLookup = ${ __DOME }( ray.origin, ray.direction, ${ rand1 }( 130u ) );
 								// ground reflection / bad weather (ground-reflection.js): reflection share r, roughness,
 								// darkening d – background × shadow × (1 − r) × d, the rest continues as reflection ray

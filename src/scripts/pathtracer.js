@@ -24,7 +24,6 @@ import { setTextureLodCamera } from './texture-lod.js';
 import { GLASS_SHADOW } from './glass-shadow.js';
 import { CAUSTICS } from './caustics.js';
 import { EmitterTable, EMITTERS } from './emitters.js';
-import { GLASS_SPLIT } from './glass-split.js';
 import { t } from './i18n.js';
 import { debugLog } from './log.js';
 import { setBucketRegion } from './distributed/bucket.js';
@@ -80,7 +79,6 @@ export class PathTracingView {
 
         this.bounces = PATHTRACING.bounces;   // bounces when standing still
         this.refractionBounces = PATHTRACING.refractionBounces;   // refractions on top of them (pt-motion.js)
-        this.glassSplit = PATHTRACING.glassSplit;   // reflection and refraction both traced at glass (glass-split.js)
         // firefly clamp of indirect light: 'auto' (from the scene's light), 'fixed' (the library's 10), 'off' (firefly-clamp.js)
         this.fireflyClamp = PATHTRACING.fireflyClamp;
         // texture filtering by ray cones (texture-lod.js): mip level per hit instead of full resolution
@@ -168,11 +166,10 @@ export class PathTracingView {
         return !engine.owner || engine.owner === this;
     }
 
-    // this view's settings in the kernels' uniforms (glass shadow, glass split, refractions while standing still)
+    // this view's settings in the kernels' uniforms (glass shadow, refractions while standing still)
     _applyKernelSettings() {
         if (!this._mayWrite()) return;
         this._applyGlassShadow();
-        GLASS_SPLIT.enabled.value = this.glassSplit ? 1 : 0;
         PT_MOTION.glassBounces.value = this.refractionBounces;
         this._lamps = null;
         this._applyClamp();
@@ -346,7 +343,7 @@ export class PathTracingView {
             if (!this._compiling) this._compileStart = t0;   // status: time compiling so far
             this._compiling++;
             // the path tracer's kernel – its variant with the light passes or the normal one
-            this._trackCompile(engine.pathTracer?._pathTracer?.kernel?.lightPasses ? 'kernelPasses' : 'kernel', Promise.all(list), pipeline.computeProgram.code.length);
+            this._trackCompile(kernelFeatures.passes ? 'kernelPasses' : 'kernel', Promise.all(list), pipeline.computeProgram.code.length);
             Promise.all(list).then(() => {
                 this._compiling--;
                 this._compiled = true;
@@ -654,13 +651,6 @@ export class PathTracingView {
         this.reset();
     }
 
-    /** Reflection and refraction both traced at the first glass hit (glass-split.js) */
-    setGlassSplit(on) {
-        this.glassSplit = !!on;
-        if (this._mayWrite()) GLASS_SPLIT.enabled.value = on ? 1 : 0;
-        this.reset();
-    }
-
     setSceneSize(size, center) {
         this.sceneSize = size > 0 ? size : 1;
         if (center) this._sceneCenter.copy(center);
@@ -923,7 +913,7 @@ export class PathTracingView {
             backend.maxSamples = samples;
             // the kernel variant with the passes (or back to the normal one) – a new node: compiled asynchronously
             // the first time (the loop below waits)
-            backend.kernel.setLightPasses?.(!!passes);
+            this._usePassKernel(!!passes);
             if (passes) { preparePassBuffer(w * h); setPassesEnabled(true); }
             pt.updateCamera();   // projection with the offset, reset (seed from the start like a full-frame render)
             // (rindr-progress: 0 after the reset above – absent before the first render task, NaN would end the loop at once)
@@ -1016,7 +1006,7 @@ export class PathTracingView {
         if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; }
         // what the next frame would take over and restart with (the view traced nothing yet – holdKernel): the kernel
         // variant render() picks (a pass job's – holdPassKernel), the camera, the size
-        backend.kernel?.setLightPasses?.(this._passHold === true);
+        this._usePassKernel(this._passHold === true);
         this._applyCamera();
         pt.maxSamples = samples;
         pt.setSize(w, h);
@@ -1120,17 +1110,30 @@ export class PathTracingView {
     }
 
     /**
+     * The kernel with the light passes or the normal one – RINDR's kernel feature 'passes' (light-passes.js): reported to
+     * the library by RINDR's shading model (RINDR_PASSES), its kernel is built anew (compiled asynchronously; the
+     * browser's cache keeps both). True if it changed.
+     */
+    _usePassKernel(on) {
+        on = !!on;
+        if (kernelFeatures.passes === on) return false;
+        kernelFeatures.passes = on;
+        const pt = this.pathTracer;
+        if (pt.getShadingModel().updateFeatures()) pt._pathTracer.rebuild();
+        return true;
+    }
+
+    /**
      * The kernel variant with the light passes compiled (asynchronously, once per scene data) before a job – its buckets
      * would otherwise wait for it one by one. Returns when it is ready (holdPassKernel: usually already there).
      */
     async prepareLightPasses(cancelled = () => false) {
         this.onUse?.();
         const pt = this.pathTracer, backend = pt._pathTracer;
-        if (!backend.kernel?.setLightPasses) return;
         { const shading = pt.getShadingModel(); if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; } }
         this.regionBusy = true;
         try {
-            if (!backend.kernel.setLightPasses(true)) return;   // already the variant (its node compiled)
+            if (!this._usePassKernel(true)) return;   // already the variant (its node compiled)
             // one dispatch creates its pipeline (a finished image dispatches nothing – start over)
             backend.reset();
             this._tracing = true;
@@ -1154,14 +1157,14 @@ export class PathTracingView {
         // the first dispatch creates the pipeline – asynchronously (_ownCompile), the dispatch is skipped meanwhile
         const own = this._ownCompile = [];
         try {
-            const { kernel, dispatch } = helpers.update(pt._bvhData, w, h, pt.camera);
+            const { kernel, dispatch } = helpers.update(pt, w, h, pt.camera);
             this.renderer.compute(kernel, dispatch);
         } finally {
             this._ownCompile = null;
         }
         this._trackCompile('helperPasses', Promise.all(own));
         await Promise.all(own);
-        helpers.trace(this.renderer, pt._bvhData, w, h, pt.camera);
+        helpers.trace(this.renderer, pt, w, h, pt.camera);
         await this.renderer.backend.device.queue.onSubmittedWorkDone();
         return helpers;
     }
@@ -1184,7 +1187,7 @@ export class PathTracingView {
         // normal one) – compiled once instead of both; its picture stays, the next restart goes back to the normal kernel
         const hold = this._passHold === true || (this._passHold !== null && this._passHold === this._restarts);
         if (!hold) this._passHold = null;
-        if (pt._pathTracer.kernel?.setLightPasses?.(hold)) pt.reset();
+        if (this._usePassKernel(hold)) pt.reset();
         const injected = this._injected === this._restarts;
         if (this.holdKernel && !injected) { rasterize(); return true; }
         // kernel compiling asynchronously: raster image meanwhile; afterwards start over (the frames without

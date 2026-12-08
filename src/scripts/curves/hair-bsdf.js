@@ -1,14 +1,18 @@
-// Hair scattering for the path tracer (curves/, Vite patch rindr-hair in astro.config.mjs) – own implementation after
+// Hair scattering for the path tracer (curves/, RINDR's shading model pt-shading.js) – own implementation after
 // the published model: d'Eon et al. 2011 (longitudinal scattering Mp with the modified Bessel function), Chiang et al.
 // 2016 (logistic azimuthal distribution Np, the fits for the variances from β_m / β_n, colour ↔ absorption). Lobes p =
 // 0 R (reflection at the surface), 1 TT (through the fibre), 2 TRT (reflected inside – the second, coloured highlight),
 // 3 the rest (uniform in azimuth); scales tilted by α (cuticle).
 //
-// Local frame of a hit (megakernel, rindr-hair): x along the fibre, z across it towards the viewer, y = z × x; h = the
+// Local frame of a hit (pt-shading.js): x along the fibre, z across it towards the viewer, y = z × x; h = the
 // offset of the hit across the fibre (−1…1, the cylinder normal's y). θ from the plane across the fibre (sin θ = x),
 // φ = atan2(z, y). Values as the path tracer takes them: f · cos (the model's own longitudinal term holds the cosine)
 // and the pdf in solid angle.
+// Light passes (light-passes.js, kernel with the passes only): R as reflection, TT as refraction, TRT and the rest as
+// diffuse (the coloured body of the hair).
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { rindrFeature } from '../kernel-feature-tag.js';
+import { LP_LOBES_CLEAR_WGSL, LP_LOBE_WGSL } from '../light-passes.js';
 
 const PI = '3.14159265358979';
 
@@ -198,18 +202,21 @@ const EVAL = wgslTagFn/* wgsl */`
         let phi = atan2( wi.z, wi.y ) - misc.w;
         var value = vec3f( 0.0 );
         var pdf = 0.0;
+        ${ rindrFeature('passes')/* wgsl */`${ LP_LOBES_CLEAR_WGSL }();` }
         for ( var p = 0; p < 3; p ++ ) {
 
             let t = r[ 4 + p ];
             let m = ${ MP }( cosThetaI, t.y, sinThetaI, t.x, t.z ) * ${ NP }( phi, f32( p ), misc.x, misc.y, misc.z );
             value += m * r[ p ].xyz;
             pdf += m * r[ p ].w;
+            ${ rindrFeature('passes')/* wgsl */`${ LP_LOBE_WGSL }( select( select( 0u, 2u, p == 1 ), 1u, p == 0 ), m * r[ p ].xyz );` }
 
         }
         let t3 = r[ 7 ];
         let m3 = ${ MP }( cosThetaI, t3.y, sinThetaI, t3.x, t3.z ) / ( 2.0 * ${ PI } );
         value += m3 * r[ 3 ].xyz;
         pdf += m3 * r[ 3 ].w;
+        ${ rindrFeature('passes')/* wgsl */`${ LP_LOBE_WGSL }( 0u, m3 * r[ 3 ].xyz );` }
         return vec4f( value, pdf );
 
     }

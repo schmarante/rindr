@@ -2962,7 +2962,6 @@
         "glassFringe": "Farbsaum",
         "glassFringeRange": "Reichweite Farbsaum",
         "causticPhotons": "Kaustik-Photonen (Mio.)",
-        "glassSplit": "Glas: Spiegelung + Brechung",
         "denoise": "Denoise (OIDN)",
         "upscale": "Upscaling (FSR)",
         "fsrSharpness": "FSR-Schärfe",

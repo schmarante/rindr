@@ -6328,7 +6328,6 @@ export async function createPlayer(options = {}) {
         'glassShadow.fringe': [() => pathTracing.glassShadow.fringe, v => pathTracing.setGlassShadow({ fringe: v })],
         'glassShadow.range': [() => pathTracing.glassShadow.range, v => pathTracing.setGlassShadow({ range: v })],
         'glassShadow.photons': [() => pathTracing.glassShadow.photons, v => pathTracing.setGlassShadow({ photons: v })],
-        glassSplit: [() => pathTracing.glassSplit, v => pathTracing.setGlassSplit(v)],
         denoise: [() => pathTracing.denoiseEnabled, v => pathTracing.setDenoise(v)],
         upscale: [() => pathTracing.upscaleEnabled, v => pathTracing.setUpscale(v)],
         sharpness: [() => pathTracing.sharpness, v => { pathTracing.sharpness = v; }],
@@ -8603,7 +8602,8 @@ export async function createPlayer(options = {}) {
         try {
             loadRender.force = true;
             await nextFrame(); await nextFrame();   // canvas and path tracer at the export size
-            const [{ LightMix }, { PASS, MATTE_PASSES, PASS_BYTES_PER_PIXEL }] = await Promise.all([import('./light-mix.js'), import('./light-passes.js')]);
+            const [{ LightMix }, { PASS, MATTE_PASSES, PASS_BYTES_PER_PIXEL }, { getLights }] = await Promise.all([import('./light-mix.js'), import('./light-passes.js'),
+                import('three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js')]);
             const { w, h } = size();
             // the passes on the GPU (at most PASS.COUNT half-float textures of the picture's size) within the device's budget
             const need = w * h * 8 * (matte ? MATTE_PASSES.length : PASS.COUNT);
@@ -8611,7 +8611,7 @@ export async function createPlayer(options = {}) {
             // a mix still shown ends first – begin() frees its textures, the picture would sample destroyed ones (GPU error)
             pathTracing.setLightMix(null);
             lightMix ??= new LightMix(renderer);
-            lightMix.begin(w, h, lightSlotNames(), { layout: matte ? MATTE_PASSES : null });
+            lightMix.begin(w, h, lightSlotNames(getLights), { layout: matte ? MATTE_PASSES : null });
             // the kernel with the passes compiled first (status "preparing the path tracer") – then the buckets start at once;
             // not when only the clients render (the picture is injected without it)
             if (renderHere) await pathTracing.prepareLightPasses(() => render.cancelled);
@@ -8683,10 +8683,10 @@ export async function createPlayer(options = {}) {
             mix.setBackground(0);
         }
     }
-    // names of the light slots (light-passes.js): the path tracer's lights in its order – beyond the last slot they share it
-    function lightSlotNames() {
-        const lights = [];
-        scene.traverseVisible(o => { if (o.isRectAreaLight || o.isSpotLight || o.isPointLight || o.isDirectionalLight) lights.push(o); });
+    // names of the light slots (light-passes.js): the path tracer's lights in its order – the library's own getLights
+    // (visible ones, by uuid; the kernel's light index) – beyond the last slot they share it
+    function lightSlotNames(getLights) {
+        const lights = getLights(scene);
         const names = lights.slice(0, 4).map((l, i) => l.name || t('lightMix.light', { n: i + 1 }));
         if (lights.length > 4) names[3] = t('lightMix.moreLights');
         return names;

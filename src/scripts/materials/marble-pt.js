@@ -1,5 +1,5 @@
 // Path tracer version of the glowing marble (marble.js – same function, same constants): inserted into the
-// megakernel by the Vite plugin in astro.config.mjs (rindr-pt-stand-in). Own module: only the lazily loaded path
+// megakernel by the Vite plugin in astro.config.mjs (rindr-marble). Own module: only the lazily loaded path
 // tracer imports it (three-mesh-bvh/webgpu stays out of the start bundle).
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { MARBLE, ROT } from './marble.js';

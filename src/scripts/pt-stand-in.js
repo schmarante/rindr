@@ -1,4 +1,4 @@
-// Path tracer stand-in of a material (astro.config.mjs, rindr-pt-stand-in: three-gpu-pathtracer packs its material
+// Path tracer stand-in of a material (RINDR's shading model pt-shading.js: three-gpu-pathtracer packs its material
 // data from this). userData.ptStandIn (RindrMaterial in toon.js: subsurface look, glowing marble) overrides fields
 // over the material itself (prototype) – maps, flags and everything else stay the material's own.
 // `ptVolume` lands in the struct's unused fogVolume field: 2 = glowing marble (megakernel, marble.js).

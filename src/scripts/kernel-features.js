@@ -1,7 +1,7 @@
 // Features of the path tracer's kernel (megakernel and ray test) – built with the ones the scene's materials need.
-// The patches in astro.config.mjs mark their WGSL /*@if:feature*/ … /*@else*/ … /*@endif*/ (several features: any of
-// them, /*@if:glass,volume*/); featureTag() drops what is off before the code becomes a shader. All features: ~171 KB,
-// ~13 s to compile without the browser's shader cache (RTX 3080) – a plain model without them ~105 KB, ~3–4 s
+// The patches in astro.config.mjs mark their WGSL with gate('feature', …) (several features: any of them,
+// gate('glass,volume', …)) – a rindrFeature region (kernel-feature-tag.js), dropped when the feature is off. All
+// features: ~171 KB, ~13 s to compile without the browser's shader cache (RTX 3080) – a plain model without them ~105 KB, ~3–4 s
 // (user: "only build the kernel with what the scene needs"). Each combination is a shader of its own: the browser's
 // cache keeps every one compiled, a new combination (glass dropped on a part) compiles once.
 // Collected while the library packs the material data (PathtracerBVHComputeData.updateMaterials → begin()/see(), the
@@ -15,7 +15,7 @@ export const isMirror = m => !m.matte && (m.transmission ?? 0) <= 0.5 && (m.meta
 export const KERNEL_FEATURES = [
     'volume',   // cloud volumes and the splat volume (ptVolume 3, 6): volume walk, media in shadow rays
     'gaussians',   // traced Gaussian splats (ptVolume 6 with ptGaussians – baked look; gaussian-pt.js)
-    'glass',    // transmission: glass shadows (shadow rays through glass), glass split
+    'glass',    // transmission: glass shadows (shadow rays through glass)
     'wool',     // wool fibres (ptVolume 4): fibre hits in the ray test, their shading
     'soap',     // soap film (ptVolume 5)
     'marble',   // glowing marble (ptVolume 2)
@@ -32,6 +32,8 @@ const ALL = typeof location !== 'undefined' && new URLSearchParams(location.sear
 export const kernelFeatures = {
     current: new Set(KERNEL_FEATURES),   // until the first material data: everything
     caustics: false,                     // glass shadows set to caustics (pathtracer.js setGlassShadow)
+    passes: false,                       // the kernel with the light passes (light-passes.js, pathtracer.js _usePassKernel) –
+                                         // RINDR_PASSES besides the scene's features, not part of the key
     shown: new Set(),                    // materials of visible objects (the library packs every object's material –
                                          // the hidden proxies of the cloud slots would always count as volumes)
     /** the library collects the scene's materials: an object of the scene */

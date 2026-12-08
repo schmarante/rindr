@@ -9,26 +9,29 @@
 // the sums (image + shadow = without shadows).
 //
 // Kind of a path after its first scatter: bsdfSample evaluates every lobe for the sampled direction (bsdfEvalPdf) –
-// the lobes' shares of that value (bsdfLobes, a copy of bsdfEval keeping them apart – rindr-light-passes) split the
-// path's later light per colour channel (unbiased: the throughput is the sum of the lobes over the pdf). Direct light
-// at the first surface splits by the lobes for its direction.
+// the lobes' shares of that value (bsdfEval records each lobe in a private variable – rindr-light-passes; the hair
+// model its R / TT / TRT) split the path's later light per colour channel (unbiased: the throughput is the sum of the
+// lobes over the pdf). Direct light at the first surface splits by the lobes for its direction. Source of a light
+// sample: the light the library's sampleLight picked (its index – a light, the environment, the glowing triangles);
+// of a light hit: the light getLightHits found (per light slot).
 //
-// Only while a bucket renders with passes (renderRegion, enabled = 1). Everything per pixel lives in the buffer, not
-// in the kernel's registers: with this sample's passes as a local array the kernel was ~8 % slower even with the
-// passes off (register pressure) – now off costs one branch per contribution. Structure of arrays (neighbouring
-// pixels side by side: float `offset + slot · capacity + pixel`), slots per pixel:
+// Only in the kernel built with RINDR's kernel feature 'passes' (pathtracer.js _usePassKernel – the normal kernel has
+// none of it) and only while a bucket renders with passes (renderRegion, enabled = 1). Everything per pixel lives in
+// the buffer, not in the kernel's registers: with this sample's passes as a local array the kernel was ~8 % slower
+// (register pressure). Structure of arrays (neighbouring pixels side by side: float `offset + slot · capacity +
+// pixel`), slots per pixel:
 //   SUM   COUNT × rgb   sums over the samples (premultiplied by each sample's alpha; rows top down)
 //   CUR   COUNT × rgb   this sample
 //   W     3 × rgb       kind weights of the path after its first scatter (diffuse, reflection, refraction)
 //   MW    3 × rgb       kind weights of a ground reflection counted ahead (shadow catcher)
-//   SW    2 × 3 × rgb   kind weights of the glass split's stacked reflection paths
 //   MSRC  1             source pass of that ground reflection
 //   MT    rgb           its share of the background (transparency pass)
-import { uniform } from 'three/tsl';
+import { uniform, wgsl } from 'three/tsl';
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { BUCKET_DATA, BUCKET_FLOATS, bucketBuffer } from './distributed/bucket.js';
 
-// light slots: the path tracer's lights in its order (scene.traverseVisible) – a light beyond the last slot shares it
+// light slots: the path tracer's lights in its order (the library's getLights: visible ones by uuid – viewer.js
+// lightSlotNames) – a light beyond the last slot shares it
 export const LIGHT_SLOTS = 4;
 export const PASS = {
     ENVIRONMENT: 4,        // light of the environment (HDRI) – directly and through every bounce
@@ -50,9 +53,8 @@ export const KIND_PASSES = [PASS.DIFFUSE, PASS.REFLECTION, PASS.REFRACTION, PASS
 // background – kept in the first source slot, so the shown sum is exactly it) and the transparency
 export const MATTE_PASSES = [0, PASS.TRANSPARENCY];
 
-const SPLIT_STACK = 2;   // GLASS_SPLIT_MAX in astro.config.mjs
-const SLOT = { SUM: 0, CUR: PASS.COUNT * 3, W: PASS.COUNT * 6, MW: PASS.COUNT * 6 + 9, SW: PASS.COUNT * 6 + 18 };
-SLOT.MSRC = SLOT.SW + SPLIT_STACK * 9;
+const SLOT = { SUM: 0, CUR: PASS.COUNT * 3, W: PASS.COUNT * 6, MW: PASS.COUNT * 6 + 9 };
+SLOT.MSRC = SLOT.MW + 9;
 SLOT.MT = SLOT.MSRC + 1;
 const STRIDE = SLOT.MT + 3;   // slots per pixel
 export const PASS_BYTES_PER_PIXEL = STRIDE * 4;   // the kernel's pass buffer per pixel of a bucket
@@ -157,7 +159,92 @@ export const LP_END_WGSL = wgslTagFn/* wgsl */`
 
     }
 `;
-/** shares of the three lobe kinds (bsdfLobes) per colour channel (0 where the sum is 0) */
+// Per invocation (private), filled by the library's functions in the kernel with the passes (rindr-light-passes): the
+// lobe kinds of the BSDF's last evaluation (bsdfEval, the hair model, delta transmission), the pass of the light the
+// last sampleLight picked (a light slot, the environment or the glowing triangles – EMISSION), the light hits of the
+// last getLightHits per light slot. Read right after the call.
+const PRIVATE = wgsl(/* wgsl */`
+var<private> lpLobes: array<vec3f, 3>;
+var<private> lpLightPass: u32;
+var<private> lpHits: array<vec3f, ${ LIGHT_SLOTS }>;
+`);
+/** bsdfEval starts: no lobe yet */
+export const LP_LOBES_CLEAR_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpLobesClear() -> void {
+
+        lpLobes = array<vec3f, 3>( vec3f( 0.0 ), vec3f( 0.0 ), vec3f( 0.0 ) );
+
+    }
+`;
+/** a lobe's value: kind 0 diffuse, 1 reflection, 2 refraction */
+export const LP_LOBE_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpLobe( kind: u32, v: vec3f ) -> void {
+
+        lpLobes[ kind ] += v;
+
+    }
+`;
+/** the lobes of the last evaluation as shares (lpRatio) */
+export const LP_LOBES_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpLastLobes() -> array<vec3f, 3> {
+
+        return lpLobes;
+
+    }
+`;
+/** sampleLight picked light `index` of `count` (count: the environment, count + 1: the glowing triangles) */
+export const LP_SET_LIGHT_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpSetLight( index: u32, count: u32 ) -> void {
+
+        lpLightPass = select( select( min( index, ${ LIGHT_SLOTS - 1 }u ), ${ PASS.ENVIRONMENT }u, index == count ), ${ PASS.EMISSION }u, index > count );
+
+    }
+`;
+/** the pass of the light the last sampleLight picked */
+export const LP_LIGHT_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpLight() -> u32 {
+
+        return lpLightPass;
+
+    }
+`;
+/** getLightHits starts: no hit yet; a hit of light `index` (beyond the last slot: shares it) */
+export const LP_HITS_CLEAR_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpHitsClear() -> void {
+
+        for ( var i = 0u; i < ${ LIGHT_SLOTS }u; i ++ ) {
+
+            lpHits[ i ] = vec3f( 0.0 );
+
+        }
+
+    }
+`;
+export const LP_HIT_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpHit( index: u32, v: vec3f ) -> void {
+
+        lpHits[ min( index, ${ LIGHT_SLOTS - 1 }u ) ] += v;
+
+    }
+`;
+/** the light hits of the last getLightHits in one slot */
+export const LP_HITS_WGSL = wgslTagFn/* wgsl */`
+    ${ [PRIVATE] }
+    fn lpLastHits( slot: u32 ) -> vec3f {
+
+        return lpHits[ slot ];
+
+    }
+`;
+
+/** shares of the three lobe kinds per colour channel (0 where the sum is 0) */
 export const LOBE_RATIO_WGSL = wgslTagFn/* wgsl */`
     fn lpRatio( lobes: array<vec3f, 3> ) -> array<vec3f, 3> {
 

@@ -46,10 +46,6 @@ export const PATHTRACING = {
     // GPU time: frameShare of frameTargetMs), at most 1/lead of the samples until all photons are traced
     // (_causticsLead); how many photons in all: glassShadow.photons
     caustics: { hashBits: 21, occupancy: 0.3, batch: 262144, minBatch: 65536, maxBatch: 4e6, frameShare: 0.5, lead: 4 },
-    // first glass hit of the camera ray: reflection and refraction both traced (glass-split.js) – clean glass and
-    // reflections on it after few samples, one more path where glass is seen; false = picked by chance (library,
-    // cheaper per sample – the default, user Oct. 2026)
-    glassSplit: false,
     upscale: true,              // FSR upscaling (only useful with renderScale < 1)
     sharpness: 1,               // FSR sharpness 0–2
 

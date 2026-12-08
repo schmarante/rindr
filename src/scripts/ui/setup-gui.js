@@ -61,7 +61,6 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
         glassShadowMode(options.get('glassShadow.mode'));
         // the mode set from elsewhere (a loaded scene, a pbrt import): photons / fringe enabled to match on refresh
         setup.controls.push({ refresh: () => glassShadowMode(options.get('glassShadow.mode')), enable() {} });
-        pt.toggle(t('setup.glassSplit'), ...opt('glassSplit'));
         pt.toggle(t('setup.denoise'), ...opt('denoise'));
         pt.toggle(t('setup.upscale'), ...opt('upscale'));
         pt.range(t('setup.fsrSharpness'), ...opt('sharpness'), 0, 2, 0.01);

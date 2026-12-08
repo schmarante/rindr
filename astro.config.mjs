@@ -1,5 +1,4 @@
 // @ts-check
-import { ported } from './src/scripts/pt-ported.js';
 import { defineConfig } from 'astro/config';
 import { loadEnv } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
@@ -7,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
 
-// Kernel features (src/scripts/kernel-features.js): the code of a feature is marked, the kernel is built with the
-// features the scene needs (featureTag drops the rest) – otherwise: the library's code it replaced (or nothing)
+// Kernel features (src/scripts/kernel-features.js): the code of a feature is marked (gate()), the kernel is built with
+// the features the scene needs – otherwise: the library's code it replaced (or nothing)
 const KERNEL_FEATURES_MODULE = fileURLToPath(new URL('./src/scripts/kernel-features.js', import.meta.url));
 const KERNEL_FEATURE_TAG_MODULE = fileURLToPath(new URL('./src/scripts/kernel-feature-tag.js', import.meta.url));
 // a patch's code kept only when the scene needs one of the features (kernel-features.js – comma separated): a region
@@ -50,35 +49,6 @@ const FISHEYE_DOF = `
 				return true;
 
 			}`;
-// Camera rays from far away (Nov. 2026, user: "zoomed far out the picture looks extremely low-res"): the library builds
-// each camera ray from one matrix (world × inverse projection) – zoomed out the camera stood ~40 000 units from the
-// origin with far / near ≈ 10⁶ (the far plane grows with the orbit distance, near does not), and in 32 bit the far
-// point carried the camera position times the error of its tiny w: directions off by several pixels – jagged edges,
-// lumpy shapes, the same at any sample count. Here the matrix has no translation (rays relative to the camera, the w
-// error then only scales the point along its own ray) and the camera position is added afterwards. Fails loudly if the
-// library changed – check on every update. pt-guides.js does the same for its rays.
-function cameraRayPatch() {
-  return {
-    name: 'rindr-camera-ray',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/shims/PhysicalCameraShim.js')) return null;
-      const matrix = 'invViewProjectionMatrix.value.multiplyMatrices( this.matrixWorld, this.projectionMatrixInverse );';
-      const base = '*ray = ${ ndcToCameraRay }( ndc, ${ invViewProjectionMatrix } );';
-      if (code.split(matrix).length !== 2 || code.split(base).length !== 2) this.error('rindr-camera-ray: camera matrix / base ray not found exactly once in PhysicalCameraShim.js (three-gpu-pathtracer changed?)');
-      code = code.replace(matrix, () => 'invViewProjectionMatrix.value.multiplyMatrices( __rindrRotation.copy( this.matrixWorld ).setPosition( 0, 0, 0 ), this.projectionMatrixInverse );');
-      code = code.replace(base, () => base + '\n\t\t\tray.origin += ( ${ cameraWorldMatrix } * vec4f( 0.0, 0.0, 0.0, 1.0 ) ).xyz;');
-      return { code: code + '\nconst __rindrRotation = new Matrix4();\n', map: null };
-    },
-  };
-}
-
-// A patch's regions /*@if:feature*/ … /*@endif*/ (in a .patch.wgsl, for patches that are not ported yet): kept as a
-// rindrFeature region while the feature's patch is ported, else dropped (its names are not imported then)
-const featureRegions = (text, feature, keep) => text.replace(new RegExp(`/\\*@if:${feature}\\*/([\\s\\S]*?)/\\*@endif\\*/`, 'g'),
-  (_, inner) => (keep ? gate(feature, inner) : ''));
-
 // (three-gpu-pathtracer 0.0.29+: the matte test comes after the surface record – the shadow catcher reads the hit in
 // world space from vertexData; light samples of its own through the library's randomLightSample / environment sampleDir,
 // pulled into the kernel as context proxies like the library's own; "catcher off" is an alpha pass through)
@@ -103,7 +73,7 @@ function shadowCatcherPatch() {
         if (n !== 1) this.error(`rindr-shadow-catcher: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
         code = code.replace(from, to);
       };
-      once(anchor, (m, tab) => `\n${tab}` + gate('ground', featureRegions(readFileSync(SHADOW_CATCHER_PATCH, 'utf8'), 'caustics', ported('caustics')), m.slice(1 + tab.length)));
+      once(anchor, (m, tab) => `\n${tab}` + gate('ground', readFileSync(SHADOW_CATCHER_PATCH, 'utf8'), m.slice(1 + tab.length)));
       // the light sampling of the catcher: a light by its index, a direction of the environment, the number of lights
       once("const sampleLightFn = proxyFn( 'lightsInfo.value.sampleLight', params );", m => m
         + "\n\t\tconst __scRandomLightSample = proxyFn( 'lightsInfo.value.randomLightSample', params );"
@@ -145,35 +115,6 @@ function shadowCatcherPatch() {
   };
 }
 
-// Texture atlas of three-gpu-pathtracer (AtlasTexture.js): the table of texture placements (textureInfo) goes to the
-// shader as a uniform array whose size three.js fixes when the pipeline is built (setScene). Textures added later
-// (assigning a material with new maps, node graph maps baked afterwards) had no slot in the buffer – materials read
-// stale/empty placements, i.e. the wrong part of the atlas (tiles swapped, black/white stripes of another map; user
-// report Oct. 2026, HQ only). The table is padded to a fixed capacity (256, grows in powers of two); pathtracer.js
-// rebuilds the scene if it ever grows beyond what the pipeline was built with.
-function atlasCapacityPatch() {
-  return {
-    name: 'rindr-atlas-capacity',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/AtlasTexture.js')) return null;
-      const from = `\t\tif ( info.length === 0 ) {
-
-\t\t\tinfo.push( new Vector4( 0, 0, 0, 0 ) );
-
-\t\t}`;
-      if (code.split(from).length !== 2) this.error('rindr-atlas-capacity: textureInfo padding not found exactly once in AtlasTexture.js (three-gpu-pathtracer changed?)');
-      return {
-        code: code.replace(from, () => `\t\t// RINDR: fixed capacity (uniform array size is fixed when the pipeline is built)
-\t\tthis.capacity = Math.max( this.capacity || 256, 2 ** Math.ceil( Math.log2( Math.max( info.length, 1 ) ) ) );
-\t\twhile ( info.length < this.capacity ) info.push( new Vector4( 0, 0, 0, 0 ) );`),
-        map: null,
-      };
-    },
-  };
-}
-
 // Bucket rendering (distributed rendering): the megakernel seeds its sampler with the full image's pixel – every
 // bucket would otherwise repeat the same noise pattern (src/scripts/distributed/bucket.js). three-gpu-pathtracer 0.0.29+:
 // rngInit( globalSeed, pixel, sampleCount, 0 ) – the pixel still counts from the bottom (only the stored colour rows go
@@ -197,56 +138,35 @@ function bucketPatch() {
   };
 }
 
-// Material stand-ins in three-gpu-pathtracer (src/scripts/pt-stand-in.js, RindrMaterial in toon.js – fails loudly if
-// the library changed, check on every update): the material packing reads userData.ptStandIn over each material.
-// - subsurface look: translucent share as rough transmission, gloss as clearcoat, colour absorbed over the
-//   distance travelled inside. A random walk in the megakernel looked good but took 2–5× the render time of plain
-//   plastic (Oct. 2026) – the user chose this fast approximation instead.
-// - glowing marble (marble.js): flag in the unused fogVolume field (ptVolume 2), colour/scale/intensity in the
-//   sheen/iridescence fields (off for these materials); the megakernel adds the glow seen through a front face
-//   (MARBLE_WGSL in marble-pt.js, same function as the raster view) as emission. Wavefront kernels: no glow.
-const PT_STAND_IN_MODULE = fileURLToPath(new URL('./src/scripts/pt-stand-in.js', import.meta.url));
+// Glowing marble (marble.js, the stand-in's values: pt-stand-in.js – fails loudly if the library changed, check on every
+// update): flag in the fogVolume word (ptVolume 2, RINDR's shading model), colour/scale/intensity in the sheen/iridescence
+// fields (off for these materials); the megakernel adds the glow seen through a front face (MARBLE_WGSL in marble-pt.js,
+// same function as the raster view) as emission, in the hit block before the surface's own. Wavefront kernels: no glow.
 const MARBLE_MODULE = fileURLToPath(new URL('./src/scripts/materials/marble-pt.js', import.meta.url));
 const MARBLE_EMISSION = `
 						// RINDR glowing marble (marble.js): the veins inside, seen through the front face
-						if ( materialInfo.fogVolume == 2 && hitResult.side > 0.0 ) {
+						if ( materialInfo.fogVolume == 2 && hit.side > 0.0 ) {
 
 							let mbOrigin = ( objectInfo.inverseMatrixWorld * vec4f( vertexData.position.xyz, 1.0 ) ).xyz;
 							let mbDir = normalize( ( objectInfo.inverseMatrixWorld * vec4f( ray.direction, 0.0 ) ).xyz );
-							let mbCos = saturate( abs( dot( hitResult.normal, ray.direction ) ) );
+							let mbCos = saturate( abs( dot( hit.normal, ray.direction ) ) );
 							let mbFresnel = 0.04 + 0.96 * pow( 1.0 - mbCos, 5.0 );
 							let mbGlow = \${ __MARBLE }( mbOrigin, mbDir, materialInfo.sheenColor, materialInfo.sheenRoughness, materialInfo.iridescenceThicknessMinimum, \${ rand1 }( 150u ) );
-							resultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce, clampDirect, clampIndirect ), 0.0 );
+							resultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce ), 0.0 );
 
 						}
-
 `;
-function ptStandInPatch() {
+function marblePatch() {
   return {
-    name: 'rindr-pt-stand-in',
+    name: 'rindr-marble',
     enforce: 'pre',
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
-      const name = file.split('/').pop();
-      const replaceOnce = (from, to) => {
-        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-pt-stand-in: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
-        code = code.replace(from, to);
-      };
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js')) {
-        // kernel features (kernel-features.js): what the materials need, collected while their data is packed
-        replaceOnce('// features.reset();', () => '__kernelFeatures.begin();');
-        replaceOnce('const m = materials[ i ];', () => 'const m = __kernelFeatures.see( __ptStandIn( materials[ i ] ), materials[ i ] );');
-        replaceOnce(/\n(\t+)this\.getRootObject\(\)\.traverse\( o => \{\n/, (m, tab) => `\n${tab}__kernelFeatures.shown.clear();${m}${tab}\t__kernelFeatures.object( o );\n`);
-        replaceOnce(/(intArray\[ index \+\+ \] = Number\( m\.transparent \);\n\t+intArray\[ index \+\+ \] = )0;/, (_, head) => `${head}getField( m, 'ptVolume', 0 );`);
-        return { code: `import { ptStandIn as __ptStandIn } from ${JSON.stringify(PT_STAND_IN_MODULE)};\n`
-          + `import { kernelFeatures as __kernelFeatures } from ${JSON.stringify(KERNEL_FEATURES_MODULE)};\n` + code, map: null };
-      }
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) {
-        replaceOnce(/\n(\t+)\/\/ emission, clamped at the depth of the segment that found it/, m => '\n' + gate('marble', MARBLE_EMISSION) + m.slice(1));
-        return { code: `import { MARBLE_WGSL as __MARBLE } from ${JSON.stringify(MARBLE_MODULE)};\n` + code, map: null };
-      }
-      return null;
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      const anchor = /\n(\t+)\/\/ emission, gathered below\n/;
+      if ((code.match(new RegExp(anchor.source, 'g')) || []).length !== 1) this.error('rindr-marble: "// emission, gathered below" not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
+      code = code.replace(anchor, m => '\n' + gate('marble', MARBLE_EMISSION) + m);
+      return { code: `import { MARBLE_WGSL as __MARBLE } from ${JSON.stringify(MARBLE_MODULE)};\n` + withRindrFeature(code), map: null };
     },
   };
 }
@@ -414,8 +334,8 @@ function motionJitterPatch() {
 // Glass shadows (src/scripts/glass-shadow.js – fails loudly if the library changed, check on every update):
 // - the light samples' shadow test GLASS_SHADOW_TEST: next event estimation (the library's getLightContribution call
 //   inlined – light through glass with the full MIS weight, skipped occlusion 1), and the //@glass-shadow markers of
-//   other patches (origin | direction | light distance | normal | primary: shadow catcher, traced Gaussians; the volume
-//   walk once it is ported) – all inserted before this plugin; the traced Gaussians' transmittance on top
+//   other patches (origin | direction | light distance | normal | primary: shadow catcher, traced Gaussians, the volume
+//   walk) – all inserted before this plugin; the traced Gaussians' transmittance on top
 // - caustic paths (a refraction after a rough bounce – gsRough / gsCaustic): their environment, the lights they cross
 //   and the emission they hit count nothing while glass shadows are on (the light samples through glass bring it)
 // - caustics (caustics.js, mode 2): light samples of what the photons bring (lamps, the HDRI, glowing meshes while they
@@ -455,16 +375,16 @@ ${tab}}
 `) + '\n';
       // markers of other patches
       const markers = /\n(\t*)\/\/@glass-shadow ([^\n]+)/g;
-      const expected = ['shadowCatcher', 'gaussians', 'cloud'].filter(ported).length;
-      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians, volume walk – the ported ones)`);
+      if ((code.match(markers) || []).length !== 3) this.error('rindr-glass-shadow: expected 3 //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians, volume walk)');
       code = code.replace(markers, (_, tab, args) => {
         const [origin, dir, dist, normal, primary] = args.split('|').map(a => a.trim());
         return `\n${tab}` + test(tab, { origin, dir, dist, normal, primary, stack: '${ getEmptyMediumStackFn }()' });
       });
-      // next event estimation: the library's call inlined with our test
+      // next event estimation: the library's call inlined with our test (also in the kernel with the light passes: their
+      // shadow pass needs the light let through – rindr-light-passes)
       let maxBouncesExpr = 'maxBounces';
       once(/\n(\t+)let directLight = \$\{ getLightContributionFn \}\( lightRec, lightEvalColor, lightEvalPdf, shadowHitPoint, shadowHitNormal, shadowStack, throughputColor, bounce, ([^\n]+) \);/,
-        (m, tab, maxBounces) => (maxBouncesExpr = maxBounces, `\n${tab}`) + gate('glass,gaussians,caustics,volume', `var directLight = vec3f( 0.0 );
+        (m, tab, maxBounces) => (maxBouncesExpr = maxBounces, `\n${tab}`) + gate('glass,gaussians,caustics,volume,passes', `var directLight = vec3f( 0.0 );
 ${tab}if ( lightEvalPdf > 0.0 ) {
 
 ${tab}	// RINDR glass shadows (glass-shadow.js): the light through glass, with the full MIS weight (its bsdf-sampled
@@ -599,179 +519,30 @@ ${tab}}`));
   };
 }
 
-// Glass split (src/scripts/glass-split.js – fails loudly if the library changed, check on every update): at the first
-// glass hits of the camera ray (entry and exit face) the reflection is traced as a path of its own instead of being
-// picked by chance.
-// - GltfCompliantMaterial.bsdfSample: the lobe random number is stratified at the end of the reflection side
-//   (GLASS_SPLIT.mode / share)
-// - megakernel: an outer loop runs the bounce loop again for each stored reflection ray (small stack); every variable
-//   of a path (incl. those of other patches: glass shadow, shadow catcher, glass/film bounces) is declared anew inside it.
-//   Runs after rindr-glass-shadow (takes over gsRough for the reflection).
-const GLASS_SPLIT_MODULE = fileURLToPath(new URL('./src/scripts/glass-split.js', import.meta.url));
-const GLASS_SPLIT_STRATA = `
-				// RINDR glass split (glass-split.js): split point = end of the reflection side – clearcoat, specular and
-				// the reflected share of the glass lobe at the microfacet of directionUV (the same one the glass lobe uses)
-				if ( \${ __SPLIT.mode } != 0u ) {
-
-					let rsAlphaB = surf.roughness * surf.roughness;
-					let rsAlpha = vec2( mix( rsAlphaB, 1.0, surf.anisotropy * surf.anisotropy ), rsAlphaB );
-					let rsWh = \${ ggxDirectionFunc }( wo, rsAlpha, directionUV );
-					let rsFresnel = \${ this.transmissionFresnel }( select( dot( wo, rsWh ), wo.z, surf.thinWall ), surf );
-					let rsSplit = cdfSpecular + ( cdfTransmission - cdfSpecular ) * rsFresnel.reflectProbability;
-					\${ __SPLIT.share } = select( 0.0, rsSplit / cdfTotal, cdfTotal > 0.0 );
-					if ( \${ __SPLIT.mode } == 3u ) {
-
-						return result;
-
-					}
-					let rsU = lobeSample / max( cdfTotal, 1e-30 );
-					lobeSample = select( rsSplit + rsU * ( cdfTotal - rsSplit ), rsU * rsSplit, \${ __SPLIT.mode } == 1u );
-
-				}
-`;
-const GLASS_SPLIT_SCATTER = `
-						// RINDR glass split (glass-split.js): glass hit on the camera ray's chain of refractions (up to
-						// \${ __SPLIT_MAX } per pixel – entry and exit face) – the reflection stratum goes onto the stack as a path
-						// of its own, this path continues with the refraction stratum; each weighted by its stratum's width
-						var rsWeight = 1.0;
-						if ( rsSplits < \${ __SPLIT_MAX }u && isFullyTransmissive && surface.transmission > 0.0 && \${ __SPLIT.enabled } != 0u ) {
-
-							\${ __SPLIT.mode } = 3u;
-							_ = \${ bsdfSampleFn }( view, surface );
-							let rsShare = \${ __SPLIT.share };
-							\${ __SPLIT.mode } = 0u;
-							if ( rsShare > 1e-4 && rsShare < 0.9999 ) {
-
-								rsSplits ++;
-								\${ __SPLIT.mode } = 1u;
-								let rsRefl = \${ bsdfSampleFn }( view, surface );
-								if ( ! \${ isTerminatingScatterFunc }( rsRefl ) ) {
-
-									var rsRay: \${ rayStruct };
-									rsRay.origin = \${ offsetRayOriginFunc }( vertexData.position.xyz, rsRefl.direction, hitResult.normal );
-									rsRay.direction = rsRefl.direction;
-									rsRay.maxDist = 0.0;
-									rsRays[ rsTop ] = rsRay;
-									rsThroughputs[ rsTop ] = throughputColor * rsRefl.color / rsRefl.pdf * rsShare;
-									rsPdfs[ rsTop ] = rsRefl.pdf;
-									rsMinPdfs[ rsTop ] = min( minPdf, rsRefl.pdf );
-									rsWavelengths[ rsTop ] = dispersionWavelength;
-									rsRough[ rsTop ] = gsRough || ( ! rsRefl.isTransmissive && rsRefl.pdf < 4.0 );
-									rsCounts[ rsTop ] = vec4u( bounce + 1u, transparentBounce, glassBounce, filmBounce );
-									rsTop ++;
-
-								}
-								\${ __SPLIT.mode } = 2u;
-								rsWeight = 1.0 - rsShare;
-
-							}
-
-						}
-						var scatterRec = \${ bsdfSampleFn }( view, surface );
-						\${ __SPLIT.mode } = 0u;
-						scatterRec.color *= rsWeight;
-`;
-// most splits per pixel sample: entry and exit face of a glass body (each adds a path)
-const GLASS_SPLIT_MAX = 2;
-function glassSplitPatch() {
-  return {
-    name: 'rindr-glass-split',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      const name = file.split('/').pop();
-      const replaceOnce = (from, to) => {
-        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
-        if (n !== 1) this.error(`rindr-glass-split: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
-        code = code.replace(from, to);
-      };
-      const head = `import { GLASS_SPLIT as __SPLIT } from ${JSON.stringify(GLASS_SPLIT_MODULE)};\nconst __SPLIT_MAX = ${GLASS_SPLIT_MAX};\n`;
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/materials/GltfCompliantMaterial.js')) {
-        replaceOnce(/\n(\t+)let lobeSample = (\$\{ rand1 \}\( \$\{ RNG_INDEX_SCATTER_TYPE \} \) \* cdfTotal;\n\t+let directionUV = \$\{ rand2 \}\( \$\{ RNG_INDEX_SCATTER_DIRECTION \} \);\n)/,
-          (_, tab, rest) => `\n${tab}var lobeSample = ${rest}` + GLASS_SPLIT_STRATA);
-        return { code: `import { GLASS_SPLIT as __SPLIT } from ${JSON.stringify(GLASS_SPLIT_MODULE)};\n` + code, map: null };
-      }
-      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      // the library's auxiliary image variables move in front of the outer loop (below)
-      replaceOnce(/\n\t+var auxFound = false;\n\t+var auxAlbedo = vec3f\( 0\.0 \);\n\t+var auxNormal = vec3f\( 0\.0 \);\n/, () => '\n');
-      // outer loop: each pass declares every path variable anew, a pass from the stack then takes over its reflection
-      replaceOnce(/\n(\t+)var resultColor = vec4f\( 0, 0, 0, 1 \);\n/, (m, tab) => `${m}
-${tab}// RINDR glass split (glass-split.js): reflections at glass hits, traced after this path (stack)
-${tab}var rsRays: array<\${ rayStruct }, \${ __SPLIT_MAX }>;
-${tab}var rsThroughputs: array<vec3f, \${ __SPLIT_MAX }>;
-${tab}var rsPdfs: array<f32, \${ __SPLIT_MAX }>;
-${tab}var rsMinPdfs: array<f32, \${ __SPLIT_MAX }>;
-${tab}var rsWavelengths: array<f32, \${ __SPLIT_MAX }>;
-${tab}var rsRough: array<bool, \${ __SPLIT_MAX }>;
-${tab}var rsCounts: array<vec4u, \${ __SPLIT_MAX }>;   // first bounce, transparent, glass and film bounces
-${tab}var rsTop = 0u;
-${tab}var rsSplits = 0u;
-${tab}var rsFrom = 0u;   // bounce the pass starts with (0 = the camera ray)
-${tab}// the denoiser's auxiliary images (0.0.28): written after the passes – declared outside them (moved from below)
-${tab}var auxFound = false;
-${tab}var auxAlbedo = vec3f( 0.0 );
-${tab}var auxNormal = vec3f( 0.0 );
-${tab}for ( var rsPass = 0u; rsPass <= \${ __SPLIT_MAX }u; rsPass ++ ) {
-`);
-      replaceOnce(/\n(\t+)for \( var bounce = 0u; bounce < maxBounces \+ glassBounce \+ filmBounce; bounce \+\+ \) \{/, (m, tab) => `
-${tab}if ( rsPass > 0u ) {
-
-${tab}\trsTop --;
-${tab}\tray = rsRays[ rsTop ];
-${tab}\ttraceOrigin = ray.origin;   // 0.0.28: the traversal start (alpha passes move only it)
-${tab}\trayStart = 0.0;
-${tab}\tmediumScattered = false;
-${tab}\tthroughputColor = rsThroughputs[ rsTop ];
-${tab}\tbsdfPdf = rsPdfs[ rsTop ];
-${tab}\tminPdf = rsMinPdfs[ rsTop ];
-${tab}\tisFullyTransmissive = false;
-${tab}\tdispersionWavelength = rsWavelengths[ rsTop ];
-${tab}\tgsRough = rsRough[ rsTop ];
-${tab}\trsFrom = rsCounts[ rsTop ].x;
-${tab}\ttransparentBounce = rsCounts[ rsTop ].y;
-${tab}\tglassBounce = rsCounts[ rsTop ].z;
-${tab}\tfilmBounce = rsCounts[ rsTop ].w;
-
-${tab}}
-${tab}for ( var bounce = rsFrom; bounce < maxBounces + glassBounce + filmBounce; bounce ++ ) {`);
-      replaceOnce(/\n(\t+)let scatterRec = \$\{ bsdfSampleFn \}\( view, surface \);\n/, m => gate('glass', GLASS_SPLIT_SCATTER, m));
-      replaceOnce(/\n(\t+)let nextSampleCount = sampleCount \+ 1;/, (m, tab) => `
-${tab}\tif ( rsTop == 0u ) {
-
-${tab}\t\tbreak;
-
-${tab}\t}
-
-${tab}}
-${m}`);
-      return { code: head + code, map: null };
-    },
-  };
-}
-
 // Light passes (src/scripts/light-passes.js – fails loudly if the library changed, check on every update): every
 // contribution to a sample also goes into the pass of its source (light slot, environment, background, emission) and of
 // its kind (diffuse, reflection, refraction after the first scatter – before it: emission / background seen directly),
-// plus the shadow pass – in a second variant of the kernel's shader (the normal one stays unchanged; setLightPasses()
-// switches). Everything per pixel in the bucket buffer (light-passes.js). Runs last: after rindr-glass-split (its stack
-// carries the kind of a reflection path) and rindr-nan-guard (the passes see the sample before the guard replaces it).
-// - GltfCompliantMaterial: bsdfLobes (a copy of bsdfEval keeping the lobe kinds apart) in its data for the kernel
+// plus the shadow pass. Only in the kernel built with RINDR's kernel feature 'passes' (gate(); pathtracer.js
+// _usePassKernel – the normal kernel stays as it is). Everything per pixel in the bucket buffer (light-passes.js). Runs
+// last: after rindr-nan-guard (the passes see the sample before the guard replaces it).
+// - GLTFShadingModel: bsdfEval adds each lobe's value to a private variable (lpLobes – diffuse, reflection, refraction),
+//   delta transmission sets refraction; read right after bsdfEvalPdf / bsdfSample (the hair model: curves/hair-bsdf.js)
+// - LightsInfoNode: sampleLight notes the pass of the light it picked, getLightHits the hits per light slot (private)
 // - megakernel: lpOn / lpB (this pixel in the bucket buffer), lpSplit (the path has scattered: its kind weights are stored)
 const LIGHT_PASSES_MODULE = fileURLToPath(new URL('./src/scripts/light-passes.js', import.meta.url));
 // pass indices as in light-passes.js (PASS)
-const LP = { ENV: 4, BG: 5, EMISSION: 6, DIFFUSE: 7, DIRECT_EMISSION: 10, DIRECT_BG: 11, SHADOW: 12, TRANSPARENCY: 13, LAST_LIGHT: 3 };
+const LP = { ENV: 4, BG: 5, EMISSION: 6, DIFFUSE: 7, DIRECT_EMISSION: 10, DIRECT_BG: 11, SHADOW: 12, TRANSPARENCY: 13, SLOTS: 4 };
 // the share of the background a contribution of it carries (transparency pass – alpha = 1 − the sum)
-const lpT = (tab, value) => `
+const lpT = (tab, value) => gate('passes', `
 ${tab}if ( lpOn ) {
 
 ${tab}	\${ __LP_ADD }( lpB, ${LP.TRANSPARENCY}u, ${value} );
 
-${tab}}`;
+${tab}}`);
 const LP_MIRROR_T = '\${ __LP_GET3 }( lpB, \${ __LP.SLOT.MT }u )';
 // one-hot kind weights (diffuse, reflection, refraction)
 const lpKind = k => `array<vec3f, 3>( ${[0, 1, 2].map(i => `vec3f( ${i === k ? 1 : 0}.0 )`).join(', ')} )`;
-// kind weights of the lobes for a direction (bsdfLobes, added to the material by this plugin)
-const lpLobes = dir => `\${ __LP_RATIO }( \${ bsdfLobesFn }( view, ${dir}, surface ) )`;
+const LP_LAST_LOBES = '\${ __LP_RATIO }( \${ __LP_LOBES }() )';
 const lpW = slot => `\${ __LP_GETW }( lpB, \${ __LP.SLOT.${slot} }u )`;
 const lpSetW = (slot, w) => `\${ __LP_SETW }( lpB, \${ __LP.SLOT.${slot} }u, ${w} );`;
 // add `value` (vec3f expression, evaluated once) to pass `src` and to the kinds: the path's weights after its first scatter,
@@ -788,30 +559,39 @@ ${tab}\t} else {
 ${tab}\t\t${otherwise}
 
 ${tab}\t}`;
-  return `
+  return gate('passes', `
 ${tab}if ( lpOn ) {
 
 ${tab}\tlet lpC = ${sign}( ${value} );
 ${tab}\t\${ __LP_ADD }( lpB, ${src}, lpC );
 ${kinds}
 
-${tab}}`;
+${tab}}`);
 }
-const lpClear = tab => `
+const lpClear = tab => gate('passes', `
 ${tab}if ( lpOn ) {
 
 ${tab}\t\${ __LP_CLEAR }( lpB );
 
-${tab}}`;
+${tab}}`);
 // the first scatter of the path: its kind from now on
-const lpClassify = (tab, weights) => `
+const lpClassify = (tab, weights) => gate('passes', `
 ${tab}if ( lpOn && ! lpSplit ) {
 
 ${tab}\t${lpSetW('W', weights)}
 ${tab}\tlpSplit = true;
 
-${tab}}`;
-const lpLightSlot = index => `select( min( ${index}, ${LP.LAST_LIGHT}u ), ${LP.ENV}u, envActive && ${index} == lightsCount )`;
+${tab}}`);
+// the light hits of the last getLightHits, per light slot (cond: WGSL condition – they count)
+const lpHits = (tab, cond = 'true') => gate('passes', `
+${tab}if ( lpOn && ${cond} ) {
+
+${tab}\tfor ( var lpI = 0u; lpI < ${LP.SLOTS}u; lpI ++ ) {
+${lpAdd(`${tab}\t\t`, 'lpI', '${ __LP_HITS }( lpI )', { direct: LP.DIRECT_EMISSION })}
+
+${tab}\t}
+
+${tab}}`);
 function lightPassesPatch() {
   return {
     name: 'rindr-light-passes',
@@ -824,131 +604,51 @@ function lightPassesPatch() {
         if (count !== n) this.error(`rindr-light-passes: ${from} found ${count}× instead of ${n}× in ${name} (three-gpu-pathtracer or another patch changed?)`);
         code = typeof from === 'string' ? code.split(from).join(typeof to === 'function' ? to(from) : to) : code.replace(new RegExp(from.source, n > 1 ? 'g' : ''), to);
       };
-      if (file.endsWith('three-gpu-pathtracer/src/webgpu/materials/GltfCompliantMaterial.js')) {
-        // bsdfLobes( worldWo, worldWi, surf ): the value of each lobe kind for a direction – a copy of bsdfEval that keeps
-        // them apart (only called while passes render; recording them inside bsdfEval cost ~7 % with the passes off)
-        const start = code.indexOf('this._bsdfEvalFunc = wgslTagFn/* wgsl */`');
-        const end = code.indexOf('`;', start);
-        if (start < 0 || end < 0) this.error('rindr-light-passes: bsdfEval not found in GltfCompliantMaterial.js (three-gpu-pathtracer changed?)');
-        let lobes = code.slice(start, end + 2).replace('this._bsdfEvalFunc', 'const lpEvalLobes');
-        const swap = (from, to) => {
-          if (lobes.split(from).length !== 2) this.error(`rindr-light-passes: ${from} not found exactly once in bsdfEval (three-gpu-pathtracer changed?)`);
-          lobes = lobes.replace(from, () => to);
-        };
-        swap('fn bsdfEval( ctx: ${ bxdfContextStruct }, surf: ${ surfaceRecordStruct } ) -> vec3f {', 'fn bsdfEvalLobes( ctx: ${ bxdfContextStruct }, surf: ${ surfaceRecordStruct } ) -> array<vec3f, 3> {');
-        swap('var result = vec3f( 0.0 );', 'var result = vec3f( 0.0 );\n\t\t\t\tvar lobes = array<vec3f, 3>( vec3f( 0.0 ), vec3f( 0.0 ), vec3f( 0.0 ) );');
-        swap('return result;', 'return lobes;');
-        const lobe = (statement, k) => swap(statement, `{ let lpE = ${statement.slice('result += '.length, -1)}; result += lpE; lobes[ ${k} ] += lpE; }`);
+      const head = names => `import { ${names} } from ${JSON.stringify(LIGHT_PASSES_MODULE)};\n`;
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js')) {
+        // bsdfEval: the lobes by kind as well – only in the kernel with the passes (the private variable costs nothing
+        // in the normal one)
+        replaceN(/\n(\t+)var attenuation = vec3f\( 1\.0 \);\n/, (m, tab) => `${m}${tab}` + gate('passes', '${ __LP_LOBES_CLEAR }();') + '\n');
+        const lobe = (statement, k) => replaceN(statement, () => `{ let lpE = ${statement.slice('result += '.length, -1)}; result += lpE; `
+          + gate('passes', `\${ __LP_LOBE }( ${k}u, lpE );`) + ' }');
         lobe('result += surf.clearcoat * clearcoatFresnel * clearcoatSpecular;', 1);
         lobe('result += attenuation * surf.sheen * ${ sheenColorFunc }( ctx.V, ctx.L, ctx.H, surf );', 0);
         lobe('result += ( 1.0 - surf.metalness ) * surf.transmission * refraction * transmissionTint;', 2);   // tint: rindr-openpbr (transmissionTint) + √colour per crossing
         lobe('result += attenuation * ( 1.0 - surf.metalness ) * surf.transmission * reflection;', 1);
         lobe('result += attenuation * mix( ( 1.0 - surf.transmission ) * dielectric, metallic, surf.metalness );', 1);
         lobe('result += attenuation * diffuse;', 0);
-        // the half vector as bsdfEvalPdf builds it; delta transmission (matched IOR) has no value there: all refraction
-        const method = `
-	// RINDR light passes (astro.config.mjs, rindr-light-passes): lobe kinds for a direction – diffuse, reflection, refraction
-	getBsdfLobesNode() {
-
-		if ( this._bsdfLobesNode ) return this._bsdfLobesNode;
-		${lobes}
-		this._bsdfLobesNode = wgslTagFn/* wgsl */\`
-
-			fn bsdfLobes( worldWo: vec3f, worldWi: vec3f, surf: \${ surfaceRecordStruct } ) -> array<vec3f, 3> {
-
-				let wo = normalize( surf.normalInvBasis * worldWo );
-				let wi = normalize( surf.normalInvBasis * worldWi );
-				let isTransmission = wi.z < 0.0;
-				if ( isTransmission && \${ isMatchedIorFunc }( surf.eta ) ) {
-
-					return array<vec3f, 3>( vec3f( 0.0 ), vec3f( 0.0 ), vec3f( 1.0 ) );
-
-				}
-				var wh: vec3f;
-				if ( ! isTransmission ) {
-
-					wh = normalize( wo + wi );
-
-				} else if ( surf.thinWall ) {
-
-					wh = normalize( wo + vec3f( wi.xy, - wi.z ) );
-
-				} else {
-
-					wh = normalize( wi + wo * surf.eta );
-					wh *= sign( wh.z );
-
-				}
-				var ctx: \${ bxdfContextStruct };
-				ctx.V = wo;
-				ctx.L = wi;
-				ctx.H = wh;
-				ctx.VdotH = saturate( dot( wo, wh ) );
-				return \${ lpEvalLobes }( ctx, surf );
-
-			}
-
-		\`;
-		return this._bsdfLobesNode;
-
-	}
-
-	getData() {
-
-		return { ...super.getData(), bsdfLobes: this.getBsdfLobesNode() };
-
-	}
-`;
-        const close = code.lastIndexOf('\n}');
-        if (close < 0) this.error('rindr-light-passes: class end not found in GltfCompliantMaterial.js');
-        code = code.slice(0, close) + '\n' + method + code.slice(close);
-        return { code, map: null };
+        // delta transmission (matched IOR) evaluates nothing: all refraction
+        replaceN('deltaTransmittance * ${ SINGULAR_EVENT_SCALE };', m => `${m} ` + gate('passes', '${ __LP_LOBES_CLEAR }(); ${ __LP_LOBE }( 2u, vec3f( 1.0 ) );'));
+        return { code: head('LP_LOBES_CLEAR_WGSL as __LP_LOBES_CLEAR, LP_LOBE_WGSL as __LP_LOBE') + withRindrFeature(code), map: null };
+      }
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/LightsInfoNode.js')) {
+        // the light sampleLight picked (its pass), the hits of getLightHits per light
+        replaceN(/\n(\t+)let lightIndex = \$\{ this\.selectLight \}\( position, random\.x, &selectionPdf \);\n/, (m, tab) => `${m}${tab}`
+          + gate('passes', '${ __LP_SET_LIGHT }( lightIndex, ${ countNode } );') + '\n');
+        replaceN(/\n(\t+)var light = vec3f\( 0\.0 \);\n/, (m, tab) => `${m}${tab}` + gate('passes', '${ __LP_HITS_CLEAR }();') + '\n');
+        replaceN(/\n(\t+)light \+= (\$\{ clampPathContributionFunc \}\( lightRec\.emission \* throughput \* misWeight, bounce \));/, (_, tab, value) => `
+${tab}let lpHitLight = ${value};
+${tab}light += lpHitLight;
+${tab}` + gate('passes', '${ __LP_HIT }( i, lpHitLight );'));
+        return { code: head('LP_SET_LIGHT_WGSL as __LP_SET_LIGHT, LP_HITS_CLEAR_WGSL as __LP_HITS_CLEAR, LP_HIT_WGSL as __LP_HIT') + withRindrFeature(code), map: null };
       }
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const head = `import { LIGHT_PASSES as __LP, LOBE_RATIO_WGSL as __LP_RATIO, LP_ADD_WGSL as __LP_ADD, LP_ADD_KINDS_WGSL as __LP_KINDS, LP_GET_W_WGSL as __LP_GETW, LP_SET_W_WGSL as __LP_SETW, LP_CLEAR_WGSL as __LP_CLEAR, LP_END_WGSL as __LP_END, LP_MSRC_WGSL as __LP_MSRC, LP_SET_MSRC_WGSL as __LP_SETMSRC, LP_GET3_WGSL as __LP_GET3, LP_SET3_WGSL as __LP_SET3 } from ${JSON.stringify(LIGHT_PASSES_MODULE)};\n`;
-      // a second variant of the kernel's shader with the passes – the normal one stays as it is (with the passes in it,
-      // cold compile took ~25 s instead of ~12 s): built and compiled on the first render with passes, setLightPasses()
-      // switches (the parameters – uniforms, buffers, scene data – are shared)
-      const open = 'const shader = wgslTagFn/* wgsl */`';
-      const close = '`;\n\n\t\tsuper( shader( params ) );';
-      const from = code.indexOf(open), to = code.indexOf(close, from);
-      if (from < 0 || to < 0) this.error('rindr-light-passes: kernel shader not found in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      const module = code;
-      code = module.slice(from + open.length, to);
       // the pixel's block; this sample's passes from 0
-      replaceN(/\n(\t+)var resultColor = vec4f\( 0, 0, 0, 1 \);\n/, (m, tab) => `${m}
+      replaceN(/\n(\t+)var resultColor = vec4f\( 0, 0, 0, 1 \);\n/, (m, tab) => `${m}${tab}` + gate('passes', `
 ${tab}// RINDR light passes (light-passes.js): this pixel's block of the bucket buffer
 ${tab}let lpPixel = ( targetDimensions.y - 1u - indexUV.y ) * targetDimensions.x + indexUV.x;
 ${tab}let lpOn = \${ __LP.enabled } != 0u && lpPixel < \${ __LP.capacity };
-${tab}let lpB = lpPixel;${lpClear(tab)}
-`);
-      // per path (pass of the glass split's outer loop); a stacked reflection path takes its kind from the stack
-      replaceN(/\n(\t+)var filmBounce = 0u;\n/, (m, tab) => `${m}${tab}var lpSplit = false;\n`);
-      replaceN(/\n(\t+)filmBounce = rsCounts\[ rsTop \]\.w;\n/, (m, tab) => `${m}${tab}lpSplit = true;
-${tab}if ( lpOn ) {
-
-${tab}\t\${ __LP_SETW }( lpB, \${ __LP.SLOT.W }u, \${ __LP_GETW }( lpB, \${ __LP.SLOT.SW }u + rsTop * 9u ) );
-
-${tab}}
-`);
-      replaceN(/\n(\t+)rsCounts\[ rsTop \] = vec4u\( bounce \+ 1u, transparentBounce, glassBounce, filmBounce \);\n/, (m, tab) => `${m}${tab}if ( lpOn ) {
-
-${tab}\tif ( lpSplit ) {
-
-${tab}\t\t\${ __LP_SETW }( lpB, \${ __LP.SLOT.SW }u + rsTop * 9u, ${lpW('W')} );
-
-${tab}\t} else {
-
-${tab}\t\t\${ __LP_SETW }( lpB, \${ __LP.SLOT.SW }u + rsTop * 9u, ${lpLobes('rsRefl.direction')} );
-
-${tab}\t}
-
-${tab}}
-`);
-      replaceN(/\n(\t+)scatterRec\.color \*= rsWeight;\n/, (m, tab) => `${m}${lpClassify(tab, lpLobes('scatterRec.direction'))}\n`);
+${tab}let lpB = lpPixel;
+${tab}var lpSplit = false;   // the path has scattered: its kind weights (slot W) split what follows`) + lpClear(tab) + '\n');
+      // the kind weights of the vertex: toward its light sample and the direction sampled (the lobes of their evaluation)
+      replaceN(/\n(\t+)var keepsScatterPdf = false;\n/, (m, tab) => `${m}${tab}` + gate('passes', `var lpLightW = ${lpKind(0)};
+${tab}var lpScatterW = ${lpKind(0)};`) + '\n');
+      replaceN(/\n(\t+)let evalRec = \$\{ bsdfEvalPdfFn \}\( hit, surface, view, lightRec\.direction \);\n/, (m, tab) => `${m}${tab}` + gate('passes', `lpLightW = ${LP_LAST_LOBES};`) + '\n');
+      replaceN(/\n(\t+)scatterRec = \$\{ bsdfSampleFn \}\( hit, surface, view \);\n/, (m, tab) => `${m}${tab}` + gate('passes', `lpScatterW = ${LP_LAST_LOBES};`) + '\n');
+      replaceN(/\n(\t+)throughputColor \*= scatterRec\.color \/ scatterRec\.pdf;/, (m, tab) => `${m}${lpClassify(tab, 'lpScatterW')}`);
       // shadow catcher: ground reflection counted ahead / taken back, the ground, its mirror and bounce rays
       replaceN(/\n(\t+)resultColor -= vec4f\( scMirrorBg, 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, '${ __LP_MSRC }( lpB )', 'scMirrorBg', { sign: '-', mirror: true })}${lpT(tab, `- ${LP_MIRROR_T}`)}`);
-      replaceN(/(scMirrorBg = scBase \* scSurf\.x \* scScale;\n)(\t+)(resultColor \+= vec4f\( scMirrorBg, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}if ( lpOn ) {
+      replaceN(/(scMirrorBg = scBase \* scSurf\.x \* scScale;\n)(\t+)(resultColor \+= vec4f\( scMirrorBg, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}` + gate('passes', `if ( lpOn ) {
 
 ${tab}\t\${ __LP_SETMSRC }( lpB, select( ${LP.ENV}u, ${LP.BG}u, bounce == 0u ) );
 ${tab}\t\${ __LP_SET3 }( lpB, \${ __LP.SLOT.MT }u, select( vec3f( 0.0 ), scShadow * scSurf.z * scSurf.x * scScale, bounce == 0u ) );
@@ -962,175 +662,87 @@ ${tab}\t\t${lpSetW('MW', lpKind(1))}
 
 ${tab}\t}
 
-${tab}}
+${tab}}`) + `
 ${tab}${add}${lpAdd(tab, '${ __LP_MSRC }( lpB )', 'scMirrorBg', { mirror: true })}${lpT(tab, LP_MIRROR_T)}`);
-      replaceN(/(if \( scMirrorTaken \) \{\n\n)(\t+)(resultColor \+= vec4f\( scMirrorBg, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}${add}${lpAdd(tab, '${ __LP_MSRC }( lpB )', 'scMirrorBg', { mirror: true })}${lpT(tab, LP_MIRROR_T)}`, 2);   // volume walk + the box of traced Gaussians (rindr-gaussians)
+      // the volume walk passed a box only: the ground reflection counted again
+      replaceN(/(if \( scMirrorTaken \) \{\n\n)(\t+)(resultColor \+= vec4f\( scMirrorBg, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}${add}${lpAdd(tab, '${ __LP_MSRC }( lpB )', 'scMirrorBg', { mirror: true })}${lpT(tab, LP_MIRROR_T)}`);
       // camera ray on the ground: added to what lies in front (traced Gaussians, volumes – × throughput), the passes too
       replaceN(/\n(\t+)resultColor = vec4f\( resultColor\.rgb \+ scBase \* \( 1\.0 - scSurf\.x \), 1\.0 \);/, (m, tab) => `${m}${lpAdd(tab, `${LP.BG}u`, 'scBase * ( 1.0 - scSurf.x )', { direct: LP.DIRECT_BG })}
-${tab}if ( lpOn ) {
+${tab}` + gate('passes', `if ( lpOn ) {
 
 ${tab}\t\${ __LP_ADD }( lpB, ${LP.SHADOW}u, scBg.rgb * scSurf.z * ( 1.0 - scSurf.x ) * max( vec3f( 1.0 ) - scShadow, vec3f( 0.0 ) ) * throughputColor );
 
-${tab}}${lpT(tab, 'scShadow * scSurf.z * ( 1.0 - scSurf.x ) * throughputColor')}`);
+${tab}}`) + lpT(tab, 'scShadow * scSurf.z * ( 1.0 - scSurf.x ) * throughputColor'));
       replaceN(/\n(\t+)resultColor \+= vec4f\( scBase \* \( 1\.0 - scSurf\.x \), 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, `${LP.ENV}u`, 'scBase * ( 1.0 - scSurf.x )', { direct: LP.DIRECT_BG })}`);
       replaceN(/\n(\t+)throughputColor \*= scSurf\.x \* scScale;/, (m, tab) => `${m}${lpClassify(tab, lpKind(1))}`);
       replaceN(/\n(\t+)throughputColor \*= scAlbedo \* [^\n]*/, (m, tab) => `${m}${lpClassify(tab, lpKind(0))}`);
-      // volumes: a scattering event is a diffuse first scatter; baked splat colour and glow count as emission
+      // volumes: a scattering event is a diffuse first scatter (the subsurface walk: the path entered by refraction –
+      // only a camera inside the medium starts with it); baked splat colour and glow count as emission
       replaceN(/\n(\t+)vmScattered = true;/, (m, tab) => `${m}${lpClassify(tab, lpKind(0))}`);
+      replaceN(/\n(\t+)mediumScattered = true;/, (m, tab) => `${m}${lpClassify(tab, lpKind(2))}`);
       const wrap = (line, src, options) => replaceN(new RegExp(`\\n(\\t+)${line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), (m, tab) => {
         const value = line.slice('resultColor += vec4f( '.length, -', 0.0 );'.length);
         return `\n${tab}{\n\n${tab}\tlet lpV = ${value};\n${tab}\tresultColor += vec4f( lpV, 0.0 );${lpAdd(`${tab}\t`, src, 'lpV', options)}\n\n${tab}}`;
       });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * vmSc, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( vmDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );', lpLightSlot('vmLightIndex'), { direct: LP.DIFFUSE });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxSeg.rgb, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxCaught, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      // relit traced Gaussians: their glow is emission, their light sample a light slot, the scatter the path's first kind
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __GX.glow }, bounce, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIRECT_EMISSION });
-      // glowing meshes (rindr-emitters): their light sample counts as emission
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( emDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );', `${LP.EMISSION}u`, { direct: LP.DIFFUSE });
-      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( gxDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );', lpLightSlot('gxLightIndex'), { direct: LP.DIFFUSE });
-      replaceN(/\n(\t+)let gxScatter = true;/, (m, tab) => `${m}${lpClassify(tab, lpKind(0))}`);
-      // the background seen through traced Gaussians (rindr-gaussians)
-      replaceN(/\n(\t+)let gxBg = background \* throughputColor;\n/, (m, tab) => `${m}${lpAdd(tab, `${LP.BG}u`, 'gxBg', { direct: LP.DIRECT_BG })}${lpT(tab, 'vec3f( bg.a ) * throughputColor')}\n`);
-      // lights hit, emission
-      // (three-gpu-pathtracer 0.0.27 collects the hits in lightHits and adds them at the end – camera rays only see
-      // lights with visibleToCameraRays, which RINDR does not set, so a later background clear never drops one)
-      replaceN(/\n(\t+)lightHits \+= ([^\n]+);/, (m, tab, value) => `\n${tab}{\n\n${tab}\tlet lpV = ${value};\n${tab}\tlightHits += lpV;${lpAdd(`${tab}\t`, `min( li, ${LP.LAST_LIGHT}u )`, 'lpV', { direct: LP.DIRECT_EMISSION })}\n\n${tab}}`);
-      replaceN(/\n(\t+)resultColor \+= vec4f\( emission, 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, `${LP.EMISSION}u`, 'emission', { direct: LP.DIRECT_EMISSION })}`);
-      // direct light at a surface: kinds by its own evaluation (the lobes still hold it – the glass shadow ray evaluates
-      // no material); at the first surface the light lost to the shadow (light sampling alone, no MIS: an estimate of the
-      // occluded direct light by itself)
-      replaceN(/\n(\t+)if \( any\( gsShadow > vec3f\( 0\.0 \) \) \) \{(\n\n\t+let lightPdf = lightRec\.pdf \* selectionPdf;)/, (m, tab, rest) => `
-${tab}if ( lpOn && ! lpSplit ) {
+      const emission = { direct: LP.DIRECT_EMISSION };
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __VOL.gridEmit }( vmGs, vmPos ), bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * vmSc, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxSeg.rgb, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * gxCaught, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __GX.glow }, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * emission, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      // light samples of the walks, the relit Gaussians and the surfaces: the pass of the light sampleLight picked (read
+      // right away – nothing between calls it again); kinds: the medium's light sample as refraction (the path entered it
+      // through a surface), volumes and Gaussians diffuse, a surface by the lobes toward the light
+      const light = '${ __LP_LIGHT }()';
+      replaceN(/\n(\t+)resultColor \+= vec4f\( (\$\{ getDirectLightFn \}\(\n\t+mdLight\.pdf[\s\S]*?\n\t+\) \/ mdChance), 0\.0 \);/, (_, tab, value) => `
+${tab}{
 
-${tab}\t\${ __LP_ADD }( lpB, ${LP.SHADOW}u, \${ clampPathContributionFunc }( throughputColor * lightRec.emission * evalRec.color * max( vec3f( 1.0 ) - gsShadow, vec3f( 0.0 ) ) / ( lightRec.pdf * selectionPdf ), bounce + 1u, clampDirect, clampIndirect ) );
+${tab}\tlet lpV = ${value};
+${tab}\tresultColor += vec4f( lpV, 0.0 );${lpAdd(`${tab}\t`, light, 'lpV', { directW: lpKind(2) })}
 
-${tab}}
+${tab}}`);
+      replaceN(/\n(\t+)resultColor \+= vec4f\( (\$\{ getDirectLightFn \}\(\n\t+vmLight\.pdf[\s\S]*?\n\t+\)), 0\.0 \);/, (_, tab, value) => `
+${tab}{
+
+${tab}\tlet lpV = ${value};
+${tab}\tresultColor += vec4f( lpV, 0.0 );${lpAdd(`${tab}\t`, light, 'lpV', { direct: LP.DIFFUSE })}
+
+${tab}}`);
+      replaceN(/\n(\t+)resultColor \+= vec4f\( gxDirect, 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, light, 'gxDirect', { direct: LP.DIFFUSE })}`);
+      replaceN(/\n(\t+)let gxWo = - ray\.direction;/, (m, tab) => `${m}${lpClassify(tab, lpKind(0))}`);
+      replaceN(/\n(\t+)resultColor \+= vec4f\( directLight, 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, light, 'directLight', { directW: 'lpLightW' })}`);
+      // the light lost to the shadow at the first surface (light sampling alone, no MIS: an estimate of the occluded
+      // direct light by itself) – the kernel with the passes always takes the glass shadow test (rindr-glass-shadow)
+      replaceN(/(\t+)if \( any\( gsShadow > vec3f\( 0\.0 \) \) \) \{(\n\n\t+directLight = \$\{ getDirectLightFn \}\()/, (m, tab, rest) => `${tab}` + gate('passes', `if ( lpOn && ! lpSplit ) {
+
+${tab}\t\${ __LP_ADD }( lpB, ${LP.SHADOW}u, \${ clampPathContributionFunc }( throughputColor * lightRec.emission * lightEvalColor * max( vec3f( 1.0 ) - gsShadow, vec3f( 0.0 ) ) / lightRec.pdf, bounce + 1u ) );
+
+${tab}}`) + `
 ${tab}if ( any( gsShadow > vec3f( 0.0 ) ) ) {${rest}`);
-      replaceN(/(\( directLight, bounce \+ 1u, clampDirect, clampIndirect \);\n)(\t+)(resultColor \+= vec4f\( contribution, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}${add}${lpAdd(tab, lpLightSlot('lightIndex'), 'contribution', { directW: lpLobes('lightRec.direction') })}`);
-      // environment after a bounce, background (camera ray, through glass)
-      replaceN(/(\( environment, [^\n]*\n)(\t+)(resultColor \+= vec4f\( contribution, 0\.0 \);)/, (m, before, tab, add) => `${before}${tab}${add}${lpAdd(tab, `${LP.ENV}u`, 'contribution', { direct: LP.DIRECT_BG })}`);
-      replaceN(/\n(\t+)resultColor = vec4f\( background, bg\.a \);/, (m, tab) => `${lpClear(tab)}${m}${lpAdd(tab, `${LP.BG}u`, 'background', { direct: LP.DIRECT_BG })}${lpT(tab, 'vec3f( bg.a )')}`);
-      replaceN(/\n(\t+)resultColor = vec4f\(\n\t+resultColor\.rgb \+ background,\n[^\n]+\n\t+\);/, (m, tab) => `${m}${lpAdd(tab, `${LP.BG}u`, 'background', { direct: LP.DIRECT_BG })}${lpT(tab, 'select( bg.a, 0.0, transmissiveBackground == \${ TRANSMISSIVE_BACKGROUND_ENVIRONMENT }u ) * envMisWeight * throughputColor')}`, 3);
+      // lights hit (per light slot): the Gaussians' segments and each segment of the path – not where the glass shadows
+      // drop them (caustic paths)
+      replaceN(/\n(\t+)lightHitColor \+= ([^\n]+);/, (m, tab, value) => m + (value.startsWith('select(') ? lpHits(tab, '! ( gsCaustic && ${ __GS.mode } != 0u )') : lpHits(tab)), 3);
+      // environment after a bounce, background (camera ray, through glass, through traced Gaussians)
+      replaceN(/\n(\t+)resultColor \+= vec4f\( environmentLight, 0\.0 \);/, (m, tab) => `${m}${lpAdd(tab, `${LP.ENV}u`, 'environmentLight', { direct: LP.DIRECT_BG })}`);
+      replaceN('resultColor = vec4f( background, bg.a );', m => `${lpClear('')}${m}${lpAdd('', `${LP.BG}u`, 'background', { direct: LP.DIRECT_BG })}${lpT('', 'vec3f( bg.a )')}`, 2);
+      replaceN(/\n(\t+)let gxBg = background \* throughputColor;\n/, (m, tab) => `${m}${lpAdd(tab, `${LP.BG}u`, 'gxBg', { direct: LP.DIRECT_BG })}${lpT(tab, 'vec3f( bg.a ) * throughputColor')}\n`);
+      replaceN(/\n(\t+)resultColor = vec4f\(\n\t+resultColor\.rgb \+ background,\n[^\n]+\n\t+\);/, (m, tab) => `${m}${lpAdd(tab, `${LP.BG}u`, 'background', { direct: LP.DIRECT_BG })}${lpT(tab, 'select( bg.a, 0.0, transmissiveBackground == ${ TRANSMISSIVE_BACKGROUND_ENVIRONMENT }u ) * misWeight * throughputColor')}`, 3);
       // the sample into the sums (before the NaN guard replaces an invalid one)
       replaceN(/\n(\t+)\/\/ RINDR NaN guard /, (m, tab) => `
-${tab}// RINDR light passes (light-passes.js): this sample into the sums
+${tab}` + gate('passes', `// RINDR light passes (light-passes.js): this sample into the sums
 ${tab}if ( lpOn ) {
 
 ${tab}\t\${ __LP_END }( lpB, resultColor.a, f32( sampleCount ), any( ( bitcast<vec4u>( resultColor ) & vec4u( 0x7f800000u ) ) == vec4u( 0x7f800000u ) ) );
 
-${tab}}${m}`);
-      const passes = code;
-      // kernel features (kernel-features.js): both templates through featureTag – one shader per combination of the
-      // scene's features and the passes
-      code = module.slice(0, from) + 'const shader = features => __featureTag( features )/* wgsl */`' + module.slice(from + open.length, to) + `\`;
-		// RINDR light passes (astro.config.mjs, rindr-light-passes): the kernel variant with the passes
-		const shaderPasses = features => __featureTag( features )/* wgsl */\`${passes}\`;
-		const bsdfLobesFn = proxyFn( 'material.value.bsdfLobes', params );
-
-		super( shader( __kernelFeatures.current )( params ) );
-		this._rindrShaders = { make: ( features, passes ) => ( passes ? shaderPasses : shader )( features )( params ), passes: false, key: '',
-			fns: new Map(), nodes: new Map() };
-		this._rindrShaders.key = __kernelFeatures.key();
-		this._rindrShaders.fns.set( this._rindrShaders.key, this._fn );
-		this._rindrShaders.nodes.set( this._rindrShaders.key, this.kernel );` + module.slice(to + close.length);
-      const end = code.lastIndexOf('\n}');
-      code = code.slice(0, end) + `
-
-	// RINDR kernel variants: the scene's features (kernel-features.js) × light passes on/off. Each shader function is
-	// made once; its compute node is kept until a rebuild (scene data, material: setWorkgroupSize) makes the others
-	// outdated – switching back to a kept one does not compile again (that restart threw a finished picture away).
-	_rindrKey() {
-
-		return __kernelFeatures.key() + ( this._rindrShaders.passes ? '|passes' : '' );
-
-	}
-
-	_rindrFn( key ) {
-
-		const shaders = this._rindrShaders;
-		let fn = shaders.fns.get( key );
-		if ( ! fn ) {
-
-			fn = shaders.make( new Set( __kernelFeatures.current ), shaders.passes );
-			shaders.fns.set( key, fn );
-
-		}
-		return fn;
-
-	}
-
-	// the variant for the current features and passes – true if the kernel changed
-	_rindrSelect() {
-
-		const shaders = this._rindrShaders;
-		const key = this._rindrKey();
-		if ( key === shaders.key ) return false;
-		shaders.key = key;
-		this._fn = this._rindrFn( key );
-		const kept = shaders.nodes.get( key );
-		if ( kept ) {
-
-			this.kernel = kept;
-
-		} else {
-
-			super.setWorkgroupSize( ...this.workgroupSize );
-			shaders.nodes.set( key, this.kernel );
-
-		}
-		return true;
-
-	}
-
-	// RINDR light passes: the kernel with the passes or without – true if it changed
-	setLightPasses( on ) {
-
-		this._rindrShaders.passes = !! on;
-		return this._rindrSelect();
-
-	}
-
-	get lightPasses() {
-
-		return this._rindrShaders.passes;
-
-	}
-
-	// the scene's features changed (material data packed again) – true if the kernel changed
-	updateFeatures() {
-
-		return this._rindrSelect();
-
-	}
-
-	get featureKey() {
-
-		return this._rindrShaders.key;
-
-	}
-
-	setWorkgroupSize( x, y, z ) {
-
-		const shaders = this._rindrShaders;
-		if ( shaders ) {
-
-			// new scene data: every kept node is outdated – the variant for the features now
-			shaders.nodes = new Map();
-			shaders.key = this._rindrKey();
-			this._fn = this._rindrFn( shaders.key );
-
-		}
-		super.setWorkgroupSize( x, y, z );
-		if ( shaders ) shaders.nodes.set( shaders.key, this.kernel );
-		return this;
-
-	}
-` + code.slice(end);
-      return { code: head + `import { featureTag as __featureTag } from ${JSON.stringify(KERNEL_FEATURE_TAG_MODULE)};\nimport { kernelFeatures as __kernelFeatures } from ${JSON.stringify(KERNEL_FEATURES_MODULE)};\n` + code, map: null };
+${tab}}`) + m);
+      return {
+        code: head('LIGHT_PASSES as __LP, LOBE_RATIO_WGSL as __LP_RATIO, LP_ADD_WGSL as __LP_ADD, LP_ADD_KINDS_WGSL as __LP_KINDS, LP_GET_W_WGSL as __LP_GETW, LP_SET_W_WGSL as __LP_SETW, LP_CLEAR_WGSL as __LP_CLEAR, LP_END_WGSL as __LP_END, LP_MSRC_WGSL as __LP_MSRC, LP_SET_MSRC_WGSL as __LP_SETMSRC, LP_GET3_WGSL as __LP_GET3, LP_SET3_WGSL as __LP_SET3, LP_LOBES_WGSL as __LP_LOBES, LP_LIGHT_WGSL as __LP_LIGHT, LP_HITS_WGSL as __LP_HITS')
+          + withRindrFeature(code),
+        map: null,
+      };
     },
   };
 }
@@ -1268,7 +880,7 @@ function threeComputeDisposePatch() {
 }
 
 // Invalid samples (megakernel – fails loudly if the library changed, check on every update): the library rarely produces
-// inf/NaN (rough glass, independent of the glass split), such a sample would stay in the pixel's mean until the next
+// inf/NaN (rough glass), such a sample would stay in the pixel's mean until the next
 // restart. The sample is dropped instead – the pixel keeps its mean (first sample: black). Checked on the bits: a
 // compiler may fold x != x away.
 function nanGuardPatch() {
@@ -1310,7 +922,7 @@ const VOLUME_WALK_PATCH = fileURLToPath(new URL('./src/scripts/volume-walk.patch
 //   light the path (emission), the throughput keeps what passes; scans (primary off) not for camera rays
 // - the splats' box (ptVolume 6) is invisible to every ray test while they are traced (RINDR's shading model: its
 //   getHitOpacity is 0 – pt-shading.js), so camera, path and shadow rays pass it without a hit
-// - shadow rays: their transmittance (rindr-glass-shadow, or its stand-in while it is not ported, appends it)
+// - shadow rays: their transmittance (rindr-glass-shadow appends it)
 // (three-gpu-pathtracer 0.0.29+: the light sample of a relit Gaussian is the library's sampleLight – light, environment
 // or glowing triangles, selection pdf included – and its weight getDirectLight; a light passed before the scatter is
 // gathered like the library's segment light hits)
@@ -1881,17 +1493,17 @@ function progressPatch() {
   };
 }
 
-// the path tracer's patches in their order (later ones build on earlier ones); only those ported to three-gpu-pathtracer
-// 0.0.30 run (src/scripts/pt-ported.js – runtime code checks the same list). Dropped for good because the library does
-// it now: cameraRayPatch, atlasCapacityPatch, the emitters' next event estimation (its light tree of emissive triangles),
-// pathTracerPerfPatch (env table on the GPU, frame budget only with its adaptiveFrameBudget; its timing and size sync are
-// switched off from pathtracer.js – canMeasureFrameTime, synchronizeRenderSize).
+// the path tracer's patches in their order (later ones build on earlier ones). Dropped with three-gpu-pathtracer 0.0.30
+// because the library does it now (docs/pathtracer.md "Update auf three-gpu-pathtracer 0.0.30"): the camera ray from far
+// away, the atlas capacity, the emitters' next event estimation (its light tree of emissive triangles), the scattering
+// media (its random walk), the perf patch (env table on the GPU, frame budget only with its adaptiveFrameBudget; its
+// timing and size sync are switched off from pathtracer.js – canMeasureFrameTime, synchronizeRenderSize).
 const PT_PATCHES = [
-  ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['bucket', bucketPatch], ['ptStandIn', ptStandInPatch],
+  ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['bucket', bucketPatch], ['marble', marblePatch],
   ['openPbr', openPbrPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
-  ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['glassSplit', glassSplitPatch], ['nanGuard', nanGuardPatch],
-  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['lightPasses', lightPassesPatch], ['curves', curvesPatch],
+  ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch],
+  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch],
 ];
 
 export default defineConfig({
@@ -1909,9 +1521,7 @@ export default defineConfig({
     headers: isolationHeaders,
   },
   vite: {
-    // three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (update in progress – docs/pathtracer.md "Update 0.0.30"): only the
-    // patches ported to the new kernels run; the others follow one by one (PT_PATCHES_PENDING, in the old order)
-    plugins: [tailwindcss(), threeCompileStatePatch(), threeComputeDisposePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()] : []))],
+    plugins: [tailwindcss(), threeCompileStatePatch(), threeComputeDisposePatch(), ...PT_PATCHES.map(([, patch]) => patch())],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

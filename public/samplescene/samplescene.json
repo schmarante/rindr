@@ -283,8 +283,7 @@
    "fringe": 0.3,
    "range": 0.5
   },
-  "refractionBounces": 4,
-  "glassSplit": false
+  "refractionBounces": 4
  },
  "slicer": {
   "enabled": false,

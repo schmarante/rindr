@@ -41,10 +41,9 @@
 // half the light is gone, its shortest axis as normal, its colour as albedo.
 import { StorageTexture, FloatType, HalfFloatType, RGBAFormat, NearestFilter, Matrix4, Vector2 } from 'three/webgpu';
 import { uniform, globalId, textureStore } from 'three/tsl';
-import { proxy, proxyFn, wgslTagFn, wgslTagCode, rayStruct, ndcToCameraRay } from 'three-mesh-bvh/webgpu';
+import { proxy, proxyFn, wgslTagFn, rayStruct, ndcToCameraRay } from 'three-mesh-bvh/webgpu';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
 import { hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
-import { ported } from './pt-ported.js';
 import { FISHEYE_RAY } from './fisheye.js';
 import { EDGE_WGSL } from './materials/edges.js';
 import { WOOL_PT } from './materials/wool-pt.js';
@@ -483,7 +482,7 @@ export class GuideKernel {
                         // lies behind (the box's faces made the denoiser draw a bright rectangle)
                         // (as the megakernel passes them: the cloud box with rindr-cloud, the splat box with rindr-gaussians or
                         // rindr-cloud's volume walk)
-                        if ( ${ ported('cloud') ? 'materialInfo.fogVolume == 3' : 'false' } || ${ ported('cloud') || ported('gaussians') ? 'materialInfo.fogVolume == 6' : 'false' } ) {
+                        if ( materialInfo.fogVolume == 3 || materialInfo.fogVolume == 6 ) {
 
                             ray.origin = ${ offsetRayOriginFunc }( ray.origin + ray.direction * hit.dist, ray.direction, hit.normal );
                             continue;
@@ -491,21 +490,18 @@ export class GuideKernel {
                         }
 
                         var vertexData = ${ sampleTrianglePoint }( hit.barycoord, hit.indices.xyz, objectInfo.attributesOffset );
-                        // rounded edges (edges.js): the same bent normal as the megakernel (rindr-edges – its record fields
-                        // exist only with the patch)
-                        ${ ported('edges') ? wgslTagCode/* wgsl */`
+                        // rounded edges (edges.js): the same bent normal as the megakernel (rindr-edges)
                         if ( materialInfo.anisotropyRotation != 0.0 && materialInfo.anisotropy == 0.0 ) {
 
                             let edScale = ( length( objectInfo.matrixWorld[ 0 ].xyz ) + length( objectInfo.matrixWorld[ 1 ].xyz ) + length( objectInfo.matrixWorld[ 2 ].xyz ) ) / 3.0;
                             vertexData.normal = vec4f( ${ EDGE_WGSL }( vertexData.position.xyz, vertexData.normal.xyz, hit.indices.x, objectInfo._alignment0, materialInfo.anisotropyRotation / max( edScale, 1e-30 ) ), 0.0 );
 
                         }
-                        ` : '' }
                         vertexData.normal = normalize( transpose( objectInfo.inverseMatrixWorld ) * vec4f( vertexData.normal.xyz, 0.0 ) );
                         vertexData.tangent = vec4f( ( objectInfo.matrixWorld * vec4f( vertexData.tangent.xyz, 0.0 ) ).xyz, vertexData.tangent.w );
                         vertexData.position = ( objectInfo.matrixWorld * vec4f( vertexData.position, 1.0 ) ).xyz;
                         // hair (curves/): the hit lies on the cylinder (the triangle gives its axis point)
-                        if ( ${ ported('curves') ? 'objectInfo._alignment1 != 0u' : 'false' } ) {
+                        if ( objectInfo._alignment1 != 0u ) {
 
                             vertexData.position = ray.origin + ray.direction * hit.dist;
                             vertexData.normal = vec4f( hit.normal, 0.0 );
@@ -514,7 +510,6 @@ export class GuideKernel {
                         // wool (wool-pt.js): fibre hits at the fibre, coloured like the path tracer shades them (the factor
                         // goes to RINDR's surface record) – the denoiser keeps the fibres (with the surface's normal and
                         // colour it smeared them)
-                        ${ ported('wool') ? wgslTagCode/* wgsl */`
                         if ( materialInfo.fogVolume == 4 ) {
 
                             let woolHit = ray.origin + ray.direction * hit.dist;
@@ -528,7 +523,6 @@ export class GuideKernel {
                             ${ WOOL_PT.setTint }( woolShade.y );
 
                         }
-                        ` : '' }
                         var hitRecord = ${ hitRecordStruct }();
                         hitRecord.barycoord = hit.barycoord;
                         hitRecord.objectIndex = i32( hit.objectIndex );
@@ -684,8 +678,9 @@ export class GuideKernel {
         const p = this.params;
         const bvhData = pathTracer._bvhData, shadingModel = pathTracer.getShadingModel();
         // new scene data or shading model, its ray test built anew, or other kernel features (the library's and RINDR's –
-        // the ray test's fibres and hair, the surface record: in or out per kernel build, rindrFeature)
-        const features = shadingModel.features?.getUsedFeatures().sort().join() ?? '';
+        // the ray test's fibres and hair, the surface record: in or out per kernel build, rindrFeature); not the light
+        // passes (only the megakernel switches – in shared functions they record into private variables, harmless here)
+        const features = shadingModel.features?.getUsedFeatures().filter(f => f !== 'RINDR_PASSES').sort().join() ?? '';
         if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast || features !== this._features) {
             this._bvhData = bvhData;
             this._shadingModel = shadingModel;
