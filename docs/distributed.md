@@ -100,6 +100,23 @@ seine; der Manager rendert nicht.
   die der Szene und alles, was ein Paket enthielte – per Adresse geladene Modelle samt glTF-Puffern/-Bildern, das HDRI
   (die Knoten erreichen den Server der Seite nicht). Während des Auftrags meldet der Viewer dem Manager seinen
   Fortschritt (`progress`, für dessen Übersicht).
+- **Warteschlange:** ein Viewer, der Buckets rendert, meldet sich als wartend (`wait`, bis `progress -1`); ein Knoten,
+  der frei wird (`hand()` in `manager-page.js` bei jeder Suche und jedem Ende), geht an den Ersten in der Reihe – Viewer
+  und Animations-Aufträge zusammen nach Zeitpunkt. Ein Viewer bekommt ihn angeboten (`node`, 30 s für ihn reserviert)
+  und koppelt ihn wie oben; der Knoten steigt mitten im Bild ein (der Master schickt ihm die Szene, dann Buckets). Sind
+  beim Start alle belegt, rendert der Viewer erst allein.
+- **Ganze Bilder – Animationen** (Render-Fenster „Animation“, nur mit Manager und animierter Szene: Bereich Von–Bis in
+  Sekunden, Bilder/s, PNG/JPG): der Auftrag liegt beim Manager – Szene, Dateien (`jobFiles`), Clip, Zeitpunkte, Größe,
+  Samples gehen hin (`submitAnimation`, Stücke zu 4 MB); der Manager koppelt freie Knoten selbst
+  (`manager-frames.js`: eigenes WebRTC-Angebot über `farm.pair`), schickt ihnen die Szene und ein Bild nach dem anderen
+  (`frame`); der Knoten stellt seine Ansicht auf die Ansichtsgröße des Viewers (Element-Größe + `resize`, ohne
+  Transform – seine Statusseite deckt weiter ab), fährt die Animation an (`setClip`/`setTime`/`settleAnimation`),
+  rendert und entrauscht wie der Bild-Export (`exportImage` – die Bildschleife zeichnet dafür auch auf einer
+  Client-Seite, `frameRendering`) und schickt die Datei zurück. Fällt ein Knoten aus, geht sein Bild zurück in den Topf
+  (dreimal Fehler bei einem Bild: Auftrag Fehler). Fertig: eine Zip (`<Name>_0001.jpg` …), zurück zum Viewer, falls
+  er noch verbunden ist, und im Manager-Fenster zum Speichern (die letzten 20). Das Fenster zeigt Senden, Platz in der
+  Reihe, Bilder fertig; „Im Hintergrund weiter“ schließt es (der Auftrag läuft weiter, die Zip wartet beim Manager),
+  Abbrechen bricht ihn ab. Ein Auftrag nach dem anderen; ohne Auftrag gibt der Manager seine Knoten frei.
 - **Eingebetteter Player:** hat sonst kein verteiltes Rendern – der Master entsteht mit dem ersten Rendern über den
   Manager (`ensureRenderMaster`: Module nachladen, `createRenderMaster` – derselbe Code wie in der App, ohne Tabs und
   Knotensuche); das Render-Fenster bietet dann auch EXR/PSD an.
@@ -119,8 +136,9 @@ seine; der Manager rendert nicht.
   nicht, z.B. die öffentliche Adresse vor der Veröffentlichung; der Viewer sagt es so). Absicherung: Handshake mit
   Zeitlimit, Nachrichtenlänge ohne Überlauf geprüft, `close()` nur `shutdown` (Socket erst mit dem Objekt freigegeben).
 - **Manager-Seite** (`distributed/manager-page.js`, in viewer.js `initManager`; App ohne Oberfläche – `features: ''`, kein
-  Master): Übersicht über die ganze Seite – Render-Knoten (frei / „rendert für <Viewer>“ / belegt) und Viewer (Adresse,
-  Herkunft, Zahl seiner Knoten, Fortschritt).
+  Master): Übersicht über die ganze Seite – Render-Knoten (frei / „rendert für <Viewer>“ / „rendert Bild n“ / belegt),
+  Aufträge (empfängt, wartet, n / m Bilder, ✕; fertige mit „Speichern“) und Viewer (Adresse, Herkunft, Zahl seiner
+  Knoten, wartet, Fortschritt).
 - Protokoll: `manager-protocol.js` (Kopfkommentar). Prüfweg: `tests/render-split/manager-test.cjs [nonode]
   [formats=png,jpg,png:2] [nolocal] [embed]` (Manager 9571 + Knoten 9572 als Programm, Viewer = normaler Headless-Chrome
   9573 – App mit der Beispielszene oder `embed`: eine Seite mit `<rindr-player render-manager>` in `dist/`; Kopplung über
@@ -130,8 +148,13 @@ seine; der Manager rendert nicht.
 - Verworfen: der Manager rendert Aufträge selbst (Szene und Dateien zum Manager, Bild zurück) – er soll nur vermitteln,
   der Viewer den Zustand aller Knoten sehen; außerdem wartete das Entrauschen auf der Manager-Seite auf gezeichnete Bilder
   (ein minimiertes Manager-Fenster blieb bei 100 % stehen).
-- Offen: ganze Bilder je Knoten (Animation) statt Buckets; Warteschlange, wenn alle Knoten belegt sind (heute: der Viewer
-  nimmt die freien, sonst rendert er allein); Knoten, die den Manager über Subnetze hinweg finden (`--manager <Adresse>`
+- Prüfweg ganze Bilder/Warteschlange: `tests/render-split/manager-anim-test.cjs [anim] [queue]` (GLB=<animierte Szene>
+  – Scratchpad `anim-glb.py`: Würfel dreht, Kugel springt; Viewer je ein eigener Headless-Chrome mit einem Tab – ein
+  Tab hinter einem anderen bekommt keine Bilder und hängt im Warten): 0–1 s bei 4 Bildern/s = 5 Bilder in ~15 s, Zip
+  zurück, Bilder zeigen die Zeitpunkte; Viewer 1 mit Knoten, Viewer 2 wartet, rendert allein an, der Knoten steigt nach
+  Viewer 1 ein (7 + 8 Buckets).
+- Offen: andere ganze Bilder (alle Kameras/Ansichten) über denselben Auftragsweg; mehrere Animations-Aufträge zugleich
+  auf verschiedenen Knoten; Knoten, die den Manager über Subnetze hinweg finden (`--manager <Adresse>`
   am Knoten – heute sucht der Manager per Broadcast); Zertifikat/`wss://`; Schlüssel statt offener Tür (jede Seite, deren
   Nutzer den Zugriff erlaubt, bekommt Knoten); die Oberfläche eines entfernten 3D-Fensters bietet den Manager nicht an.
 

@@ -3359,7 +3359,24 @@
             "unavailable": "The render manager is starting – try again in a moment.",
             "noPage": "The render manager runs, but its manager page does not report. Does it load a RINDR version with the render manager? Start it on the manager computer with --base <address of this RINDR version>."
         },
-        "passesUnsupported": "EXR/PSD needs light passes – this browser cannot render them."
+        "passesUnsupported": "EXR/PSD needs light passes – this browser cannot render them.",
+        "kind": {
+            "label": "Render",
+            "image": "Picture",
+            "animation": "Animation"
+        },
+        "range": "Range",
+        "fps": "{fps} fps",
+        "frames": "{count} pictures",
+        "background": "Continue in the background",
+        "animSending": "Sending the scene to the render manager … {percent}",
+        "animQueued": "Waiting at the render manager (place {n}) …",
+        "animRendering": "The render nodes are rendering … {done} / {total} pictures",
+        "animDownloading": "Fetching the pictures … {percent}",
+        "animDone": "Done – fetching the pictures …",
+        "animCancelled": "The job was cancelled.",
+        "animLost": "Connection to the render manager lost. A job already sent goes on there – the pictures can be saved in the manager window.",
+        "animLostSending": "Connection to the render manager lost before the job arrived completely – please send it again."
     },
     "lightMix": {
         "light": "Light {n}",
@@ -3706,7 +3723,8 @@
             "pairFailed": "Pairing failed: {message}",
             "node": "Render node – waiting for a viewer in the network …",
             "timeout": "No connection to the master – are both computers in the same network?",
-            "badCode": "The link is invalid or incomplete."
+            "badCode": "The link is invalid or incomplete.",
+            "frame": "Rendering picture {frame}"
         }
     },
     "iesEditor": {
@@ -3775,6 +3793,18 @@
         "viewerIdle": "connected",
         "viewerRendering": "rendering {percent} %",
         "viewerNodes": "{count} render nodes",
-        "hint": "A viewer (RINDR in a browser, an embedded player with render-manager) gets the free render nodes when it renders, distributes the buckets itself and releases the nodes afterwards. The manager does not render."
+        "hint": "A viewer (RINDR in a browser, an embedded player with render-manager) gets the free render nodes when it renders a picture, distributes the buckets itself and releases the nodes afterwards; when all are busy it waits in line. It sends animations here as a job: the nodes render whole pictures, which come back as a zip and stay here to be saved. The manager does not render.",
+        "animationJobs": "animation jobs",
+        "nodeFrame": "renders picture {frame}",
+        "jobs": "Jobs",
+        "noJobs": "No jobs.",
+        "jobReceiving": "receiving {percent} %",
+        "jobQueued": "waiting (place {n})",
+        "jobRendering": "{done} / {total} pictures",
+        "jobDone": "done",
+        "download": "Save",
+        "cancel": "Cancel job",
+        "frames": "{count} pictures",
+        "viewerWaiting": "waiting for render nodes"
     }
 }

@@ -50,7 +50,11 @@ koppelt die freien Knoten, verteilt die Buckets selbst (Rahmen und Namen je Knot
 wahlweise) und gibt die Knoten danach wieder frei. Ein eingebetteter Player bekommt die Adresse als Attribut
 render-manager. Beim ersten Mal fragt der Browser, ob die Seite auf das lokale Netz zugreifen darf - "Zulassen". Die
 Windows-Firewall des Manager-Rechners fragt beim ersten Start nach Port 39841 - "Private Netzwerke" erlauben. Das
-Manager-Fenster zeigt die Render-Knoten (frei / rendert für ...) und die verbundenen Browser; es rendert selbst nicht.
+Manager-Fenster zeigt die Render-Knoten (frei / rendert für ...), die Aufträge und die verbundenen Browser; es rendert
+selbst nicht. Sind alle Knoten belegt, rendert der Browser erst allein und bekommt den nächsten freien Knoten dazu.
+Animationen: im Render-Fenster "Animation" (Bereich, Bilder/s) - der Auftrag geht an den Manager, die Knoten rendern
+ganze Bilder, die Bilder kommen als Zip zurück; "Im Hintergrund weiter" schließt das Fenster, die Zip lässt sich dann im
+Manager-Fenster speichern.
 Der Manager braucht eine RINDR-Version mit Render-Manager: ohne --base lädt er die öffentliche Adresse; eine andere Version
 mit --base <Adresse> (z.B. der eigene Server, von dem auch die Viewer RINDR laden). Meldet der Viewer "Manager-Seite meldet
 sich nicht", fehlt genau das.

@@ -4919,14 +4919,19 @@ export async function createPlayer(options = {}) {
         // onStatus({ state: 'pairing', count }); a cancel (signal) ends it at once (pairings still on their way close
         // themselves when they come)
         attach: async (onStatus, signal) => {
-            const master = await ensureRenderMaster();
+            await ensureRenderMaster();
             const { connectManager } = await import('./distributed/manager-client.js');
-            const session = await connectManager(managerAddress(), { signal });
-            const handle = { session, links: [], peers: new Set(), detached: false, poll: null };
+            const handle = { session: null, links: [], peers: new Set(), detached: false, rendering: false, poll: null };
+            // the queue: a node become free while this picture renders, offered by the manager – it joins the picture
+            const session = handle.session = await connectManager(managerAddress(), {
+                signal,
+                onMessage: m => { if (m.type === 'node' && handle.rendering && !handle.detached) pairNode(m.node); },
+            });
             const aborted = new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
             const free = session.nodes.filter(n => !n.busy);
             onStatus?.({ state: 'pairing', count: free.length });
-            const pairings = free.map(async node => {
+            const pairings = free.map(node => pairNode(node));
+            async function pairNode(node) {
                 let offer = null;
                 try {
                     offer = await dist.createOffer();
@@ -4943,7 +4948,7 @@ export async function createPlayer(options = {}) {
                     offer?.close();
                     if (!handle.detached) console.warn(`[Manager] ${node.name}: ${err?.message || err}`);
                 }
-            });
+            }
             await Promise.race([Promise.all(pairings), aborted]);
             // the paired nodes greet the master (their heartbeat) – the job waits for them a moment
             for (let i = 0; i < 40 && handle.peers.size < handle.links.length && !signal?.aborted; i++) await new Promise(r => setTimeout(r, 200));
@@ -4957,7 +4962,9 @@ export async function createPlayer(options = {}) {
             const master = renderMaster;
             const usable = master.list().some(c => c.online && !c.busyOther && !c.error);
             master.renderLocal = local || !usable;
-            // the job's progress for the manager's overview
+            // the job's progress for the manager's overview; more nodes welcome while it renders (the manager's queue)
+            handle.rendering = true;
+            handle.session.send({ type: 'wait' });
             handle.poll = setInterval(() => { const j = master.job; if (j?.total) handle.session.send({ type: 'progress', done: j.done, total: j.total }); }, 1000);
             try {
                 if (format === 'exr' || format === 'psd' || (format === 'png' && transparent && pathTracing.lightPassesSupported)) {
@@ -4969,10 +4976,31 @@ export async function createPlayer(options = {}) {
                 return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
                     format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
             } finally {
+                handle.rendering = false;
                 master.renderLocal = distSettings.renderLocal;   // (the setting – also when it was changed meanwhile)
                 clearInterval(handle.poll);
                 handle.session.send({ type: 'progress', done: -1 });
             }
+        },
+        // the scene's animation for an animation job: clips, the current one, its length and the time shown (null: none)
+        animation: () => {
+            const first = clipAnims()[0]?.anim;
+            return first ? { clips: first.clips.map(c => c.name), clip: first.clipIndex, duration: Math.max(...clipAnims().map(a => a.anim.duration)), time: first.time } : null;
+        },
+        // an animation job to the manager: frames from..to at fps, rendered as whole pictures on its nodes; resolves with
+        // the zip (null: detached – the job goes on at the manager)
+        submitAnimation: async ({ from, to, fps, scale, samples, format, transparent }, onStatus, signal, detach) => {
+            const { submitAnimation } = await import('./distributed/manager-client.js');
+            releaseExportScale();
+            stopAnimation();
+            const state = captureState(sceneStateContext);
+            const files = await jobFiles(state);
+            const count = Math.max(1, Math.floor((to - from) * fps + 1e-6) + 1);
+            const frames = Array.from({ length: count }, (_, i) => +(from + i / fps).toFixed(6));
+            const view = viewSize();
+            return submitAnimation(managerAddress(), { name: exportName(), state, clip: clipAnims()[0]?.anim.clipIndex ?? 0, frames,
+                viewWidth: view.width, viewHeight: view.height, width: Math.round(canvasEl.width * scale), height: Math.round(canvasEl.height * scale),
+                scale, samples, format, transparent }, files, { onStatus, signal, detach });
         },
         // this render's nodes released (free for other viewers – the hub drops their clients), connections and session
         // closed; once per handle
@@ -7278,6 +7306,7 @@ export async function createPlayer(options = {}) {
     let distFarm = null;   // render nodes in the network (distributed/farm.js – in a window of RINDR-Render.exe)
     let distPass = null;   // pass of a transparent distributed image { n, total } (status: "Pass 1/2 · in front of black")
     let clientPage = false;   // this page is a render client (its status page instead of the interface)
+    let frameRendering = false;   // a render client renders a whole picture (the render manager's frame): the loop draws
     const distSettings = (() => {
         const base = { renderLocal: true, samples: 128, bucket: 128, manager: '' };   // manager: the render manager's address
         try { return { ...base, ...JSON.parse(localStorage.getItem('rindr.distributed') || '{}') }; } catch { return base; }
@@ -7774,7 +7803,7 @@ export async function createPlayer(options = {}) {
         syncViewDependents();
         // distributed rendering: a render client draws nothing (its page is the status) – except while a model loads (the
         // import streams through the render loop); the master shows the assembled image with the labelled buckets
-        if ((clientPage && !loading) || distDisplay?.active) {
+        if ((clientPage && !loading && !frameRendering) || distDisplay?.active) {
             if (distDisplay?.active) { distDisplay.draw(); toUi.buckets(distBuckets()); updateDistStatus(); }
             if (!preloaderGone) { preloaderGone = true; hidePreloader(); }
             return;
@@ -8244,6 +8273,45 @@ export async function createPlayer(options = {}) {
                 return pathTracing.renderRegion(region, samples, options);
             },
             onStatus: status => { if (!disconnected) view.update(status); },
+            // a whole picture of the render manager's animation job: the view at the viewer's view size (same framing –
+            // the status page stays over it), the animation at the frame's time, rendered and denoised as an export
+            renderFrame: async (frame, { signal, onProgress }) => {
+                const aborted = () => { if (signal.aborted) throw new DOMException('Render cancelled', 'AbortError'); };
+                frameRendering = true;
+                try {
+                    if (playerEl && frame.viewWidth && frame.viewHeight) {
+                        const w = `${Math.round(frame.viewWidth)}px`, h = `${Math.round(frame.viewHeight)}px`;
+                        if (playerEl.style.width !== w || playerEl.style.height !== h) {
+                            Object.assign(playerEl.style, { position: 'fixed', inset: 'auto', left: '0', top: '0', width: w, height: h });
+                            window.dispatchEvent(new Event('resize'));   // (the app's view follows the window's resize event)
+                        }
+                        // buckets rendered meanwhile set the projection and background for their picture: this view's again
+                        camera.aspect = frame.viewWidth / frame.viewHeight;
+                        camera.updateProjectionMatrix();
+                        syncViewDependents();
+                        pathTracing.updateCamera();
+                    }
+                    setMatte(null);
+                    if (frame.time != null && clipAnims().length) {
+                        stopAnimation();
+                        if (frame.clip != null) clipAnims()[0]?.anim.setClip(frame.clip);
+                        clipAnims().forEach(a => a.anim.setTime(frame.time));
+                        settleAnimation();
+                    }
+                    await nextFrame(); await nextFrame();
+                    aborted();
+                    const transparent = frame.format === 'png' && !!frame.transparent;
+                    // the picture's pixels as the viewer asked (not this computer's display scaling): its width over this canvas
+                    const scale = frame.width ? frame.width / Math.max(1, canvasEl.width) : frame.scale || 1;
+                    const out = await exportImage(transparent, (text, p) => onProgress?.(p), () => !signal.aborted, scale, frame.samples || 0);
+                    aborted();
+                    if (out instanceof Blob) return out;
+                    return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
+                        frame.format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
+                } finally {
+                    frameRendering = false;
+                }
+            },
         };
         // a render node in a window of RINDR-Render.exe (--node): the viewers in the network pair through the programs –
         // offers from its program answered here; one viewer at a time (another one gets "busy" until it disconnects)

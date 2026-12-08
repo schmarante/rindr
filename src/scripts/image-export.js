@@ -12,6 +12,7 @@ import { t } from './i18n.js';
 import { dialogOpen } from './dialog.js';
 import { icon } from './icons.js';
 import { IMAGE_EXPORT } from './config.js';
+import { INPUT, SELECT, draggable, fmt } from './ui-controls.js';
 
 const BTN = 'rounded px-3 py-1 outline-none transition-colors';
 const ICON_CLOSE = icon('close', 'size-3.5');
@@ -21,20 +22,28 @@ const ICON_CLOSE = icon('close', 'size-3.5');
  *           getName(): string, getSize(): { width: number, height: number }, maxSize(): number, samples(): number,
  *           distributed?: { ready(): { clients: number, local: boolean }, render(scale, samples, transparent): Promise<HTMLCanvasElement|Blob>,
  *           manage(): void },
- *           manager?: { address(): string, attach(onStatus, signal): Promise<handle>, render(handle, settings): Promise<Blob>, detach(handle): void } }} ctx
+ *           manager?: { address(): string, attach(onStatus, signal): Promise<handle>, render(handle, settings): Promise<Blob>, detach(handle): void,
+ *             animation(): { clips, clip, duration, time } | null, submitAnimation(settings, onStatus, signal, detach): Promise<Blob|null> } }} ctx
  *   manager: the render manager (docs/distributed.md "Render-Manager") – its address (empty: none set); attach pairs its
  *   free render nodes with this viewer (a handle for this render), render renders distributed ({ scale, samples,
- *   format, transparent, local }), detach releases the nodes
+ *   format, transparent, local }), detach releases the nodes; animation/submitAnimation: an animation as whole pictures on
+ *   the manager's nodes ({ from, to, fps, … } – the zip back, null when sent to the background)
  *   exportImage(transparent, onProgress, isOpen, scale, samples)
  */
 export const SAMPLE_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048];
 
 export function createImageExport(ctx) {
-    const state = { format: 'png', transparent: true, scale: 1, samples: 0, distributed: false, onManager: true, managerLocal: true, busy: false };
+    const state = { format: 'png', transparent: true, scale: 1, samples: 0, distributed: false, onManager: true, managerLocal: true, busy: false,
+        kind: 'image', anim: { from: 0, to: null, fps: 25 } };   // kind: a picture or an animation (the manager's whole pictures)
+    const FPS = [12, 24, 25, 30, 50, 60];
     let managerJob = null;   // { abort: AbortController } while the manager's nodes are paired
     // on the render manager (address set, chosen): it renders every format there
     const managerOn = () => !!ctx.manager?.address() && state.onManager;
     const layered = () => (!!ctx.renderPasses || managerOn()) && (state.format === 'exr' || state.format === 'psd');
+    // an animation job: the manager set and the scene animated
+    const animation = () => (managerOn() ? ctx.manager.animation?.() ?? null : null);
+    const animating = () => state.kind === 'animation' && !!animation();
+    const frameCount = () => Math.max(1, Math.floor((state.anim.to - state.anim.from) * state.anim.fps + 1e-6) + 1);
     const SCALES = [1, 2, 3, 4];
     const root = document.createElement('div');
     root.className = 'pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-4 text-xs text-white/90';
@@ -72,11 +81,28 @@ export function createImageExport(ctx) {
 
         const body = document.createElement('div');
         body.className = 'flex flex-col gap-2.5 px-4 py-3';
+        // a picture or the animation (as whole pictures on the render manager's nodes)
+        const anim = animation();
+        if (anim) {
+            if (state.anim.to == null || state.anim.to > anim.duration) state.anim.to = anim.duration;
+            if (state.anim.from > state.anim.to) state.anim.from = 0;
+            const kinds = document.createElement('div');
+            kinds.className = 'flex gap-1';
+            for (const k of ['image', 'animation']) {
+                const b = document.createElement('button');
+                b.className = `${BTN} ${state.kind === k ? 'bg-sky-500/40 text-white' : 'bg-white/10 text-white/80 hover:bg-white/20'}`;
+                b.textContent = t(`imageExport.kind.${k}`);
+                b.disabled = state.busy;
+                b.onclick = () => { state.kind = k; if (k === 'animation' && (state.format === 'exr' || state.format === 'psd')) state.format = 'png'; render(); };
+                kinds.append(b);
+            }
+            body.append(row(t('imageExport.kind.label'), kinds));
+        } else state.kind = 'image';
         // format
         const formats = document.createElement('div');
         formats.className = 'flex gap-1';
         if (!ctx.renderPasses && !managerOn() && (state.format === 'exr' || state.format === 'psd')) state.format = 'png';
-        for (const f of ctx.renderPasses || managerOn() ? ['png', 'jpg', 'exr', 'psd'] : ['png', 'jpg']) {
+        for (const f of (ctx.renderPasses || managerOn()) && !animating() ? ['png', 'jpg', 'exr', 'psd'] : ['png', 'jpg']) {
             const b = document.createElement('button');
             b.className = `${BTN} ${state.format === f ? 'bg-sky-500/40 text-white' : 'bg-white/10 text-white/80 hover:bg-white/20'}`;
             b.textContent = f.toUpperCase();
@@ -144,6 +170,37 @@ export function createImageExport(ctx) {
         samples.disabled = state.busy;
         samples.onchange = () => { state.samples = Number(samples.value); };
         body.append(row(t('imageExport.samples'), samples));
+        // the animation's range: from – to (seconds) at fps
+        if (animating()) {
+            const time = (key, max) => {
+                const input = document.createElement('input');
+                input.className = `${INPUT} w-16`;
+                input.type = 'number';
+                input.step = '0.01';
+                input.min = '0';
+                input.max = String(anim.duration);
+                input.value = fmt(state.anim[key]);
+                input.disabled = state.busy;
+                const apply = v => { state.anim[key] = Math.min(max(), Math.max(0, Number(v) || 0)); if (state.anim.from > state.anim.to) state.anim[key === 'from' ? 'to' : 'from'] = state.anim[key]; count.textContent = t('imageExport.frames', { count: frameCount() }); };
+                input.onchange = () => { apply(input.value); render(); };
+                draggable(input, { perPixel: () => 0.01, min: 0, max: anim.duration, onDrag: apply });
+                return input;
+            };
+            const range = document.createElement('div');
+            range.className = 'flex items-center gap-1.5';
+            const fps = document.createElement('select');
+            fps.className = `${SELECT} w-auto`;
+            for (const n of FPS) fps.append(new Option(t('imageExport.fps', { fps: n }), String(n)));
+            for (const o of fps.options) o.className = 'bg-neutral-900';
+            fps.value = String(state.anim.fps);
+            fps.disabled = state.busy;
+            const count = document.createElement('span');
+            count.className = 'text-white/50';
+            count.textContent = t('imageExport.frames', { count: frameCount() });
+            fps.onchange = () => { state.anim.fps = Number(fps.value); count.textContent = t('imageExport.frames', { count: frameCount() }); };
+            range.append(time('from', () => anim.duration), document.createTextNode('–'), time('to', () => anim.duration), document.createTextNode('s'), fps);
+            body.append(row(t('imageExport.range'), range), count);
+        }
         // the render manager: the job goes there (its nodes render it), the picture comes back
         const managerAddress = ctx.manager?.address() || '';
         const onManager = managerOn();
@@ -164,7 +221,7 @@ export function createImageExport(ctx) {
             text.append(hint);
             label.append(box, text);
             body.append(label);
-            if (onManager) {
+            if (onManager && !animating()) {
                 const local = document.createElement('label');
                 local.className = 'ml-6 flex cursor-pointer items-center gap-2';
                 const lbox = document.createElement('input');
@@ -221,6 +278,14 @@ export function createImageExport(ctx) {
         go.textContent = t('imageExport.export');
         go.disabled = state.busy;
         go.onclick = run;
+        // an animation job on its way at the manager: the window may go, the job goes on (its zip waits there)
+        if (managerJob?.detach && (managerJob.phase === 'queued' || managerJob.phase === 'rendering')) {
+            const away = document.createElement('button');
+            away.className = `${BTN} bg-white/10 text-white/80 hover:bg-white/20`;
+            away.textContent = t('imageExport.background');
+            away.onclick = () => { const job = managerJob; managerJob = null; job.detach.abort(); close(); };
+            foot.append(away);
+        }
         foot.append(cancel, go);
 
         panel.append(head, body, foot);
@@ -241,7 +306,7 @@ export function createImageExport(ctx) {
     async function run() {
         const { format, scale, samples } = state;
         const transparent = format === 'png' && state.transparent;
-        if (ctx.manager?.address() && state.onManager) return runOnManager();
+        if (ctx.manager?.address() && state.onManager) return animating() ? runAnimation() : runOnManager();
         // transparent PNG: one render with the passes it needs (else two renders in front of black and grey)
         if (layered() || (transparent && ctx.renderPasses)) return runPasses();
         if (state.distributed) return runDistributed();
@@ -290,6 +355,44 @@ export function createImageExport(ctx) {
             if (err?.name !== 'AbortError') ctx.onError?.(err);
         } finally {
             ctx.manager.detach(handle);
+        }
+    }
+
+    // an animation on the render manager: sent there with the scene, rendered as whole pictures on its nodes; the window
+    // shows the job (queued, frames done) and saves the zip – or goes to the background (the job goes on, the zip waits
+    // at the manager); Cancel cancels the job there
+    async function runAnimation() {
+        const { format, scale } = state;
+        const job = managerJob = { abort: new AbortController(), detach: new AbortController(), phase: 'sending' };
+        state.busy = true;
+        render(t('imageExport.managerConnecting'));
+        const pct = (a, b) => `${Math.round(Math.max(0, Math.min(1, b ? a / b : 1)) * 100)} %`;
+        const show = s => {
+            // (the manager's "receiving" comes while bytes still leave here – the upload's own progress counts)
+            if (managerJob !== job || s.state === 'receiving') return;
+            job.phase = s.state;
+            render(s.state === 'sending' ? t('imageExport.animSending', { percent: pct(s.sent, s.total) })
+                : s.state === 'queued' ? t('imageExport.animQueued', { n: (s.position ?? 0) + 1 })
+                : s.state === 'rendering' ? t('imageExport.animRendering', { done: s.done ?? 0, total: s.total ?? frameCount() })
+                : s.state === 'downloading' ? t('imageExport.animDownloading', { percent: pct(s.received, s.total) })
+                : t('imageExport.animDone'));
+        };
+        try {
+            const zip = await ctx.manager.submitAnimation({ from: state.anim.from, to: state.anim.to, fps: state.anim.fps, scale,
+                samples: state.samples || ctx.samples(), format, transparent: format === 'png' && state.transparent }, show, job.abort.signal, job.detach.signal);
+            if (managerJob !== job) return;
+            managerJob = null;
+            close();
+            if (zip) await saveBlob(zip, `${ctx.getName() || 'rindr'}.zip`);
+        } catch (err) {
+            if (managerJob !== job || job.abort.signal.aborted) return;
+            managerJob = null;
+            state.busy = false;
+            if (err?.name === 'AbortError') { render(t('imageExport.animCancelled')); return; }
+            const known = ['unreachable', 'unavailable', 'noPage'].includes(err?.message);
+            render(known ? t(`imageExport.managerError.${err.message}`, { address: ctx.manager.address() })
+                : err?.message === 'lost' ? t(job.phase === 'sending' ? 'imageExport.animLostSending' : 'imageExport.animLost')
+                : t('imageExport.managerFailed', { message: err?.message || err }));
         }
     }
 

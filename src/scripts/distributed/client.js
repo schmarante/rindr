@@ -1,13 +1,16 @@
 // Render client (distributed rendering, docs/distributed.md): RINDR opened with ?render-client. Announces itself
 // every second, takes the scene of the first master that sends one, renders the buckets it is given and sends the
-// accumulated linear pixels back. One bucket at a time; a new job or cancel aborts the running one.
+// accumulated linear pixels back. One bucket at a time; a new job or cancel aborts the running one. Whole pictures too
+// (the render manager's animation jobs – `frame`): rendered, denoised and saved here, the file goes back.
 import { HEARTBEAT_MS, gpuName } from './protocol.js';
 
 export class RenderClient {
     /**
      * @param {{ send, onmessage, close }} transport
      * @param {{ id: string, name: string, renderer, loadScene: (state, files) => Promise<void>,
-     *   renderRegion: (region, samples, options) => Promise<Float32Array>, onStatus: (status) => void }} hooks
+     *   renderRegion: (region, samples, options) => Promise<Float32Array>, onStatus: (status) => void,
+     *   renderFrame?: (frame, { signal, onProgress }) => Promise<Blob> }} hooks
+     *   renderFrame: a whole picture – frame { time, clip, viewWidth, viewHeight, width, height, scale, samples, format, transparent }
      */
     constructor(transport, hooks) {
         this.transport = transport;
@@ -51,6 +54,7 @@ export class RenderClient {
             if (this.master && this.master !== msg.from && this.job) return;   // busy for another master
             this.master = msg.from;
             this.job?.abort.abort();
+            await this._running;   // (a whole picture notices the abort only at its next step – not two at once)
             this.sceneId = null;
             this.sceneFrom = null;
             this.loading = msg.sceneId;
@@ -77,6 +81,52 @@ export class RenderClient {
             return;
         }
         if (msg.type === 'job') this._render(msg);
+        if (msg.type === 'frame') this._frame(msg);
+    }
+
+    // a whole picture (the render manager: one frame of an animation) – rendered and denoised as an export, the file back
+    async _frame(msg) {
+        if (!this.master && msg.from === this.sceneFrom) this.master = msg.from;
+        if (msg.from !== this.master || msg.sceneId !== this.sceneId || !this.hooks.renderFrame) {
+            this.transport.send({ type: 'frame-error', from: this.id, to: msg.from, jobId: msg.jobId, index: msg.index, message: 'scene not loaded' });
+            return;
+        }
+        this.job?.abort.abort();
+        const abort = new AbortController();
+        const job = this.job = { jobId: msg.jobId, frame: msg.index, abort };
+        const previous = this._running;
+        let finished;
+        this._running = new Promise(resolve => { finished = resolve; });
+        this._status('frame', { frame: msg.index });
+        let last = 0;
+        try {
+            await previous;
+            if (abort.signal.aborted) return;
+            const blob = await this.hooks.renderFrame(msg.frame, {
+                signal: abort.signal,
+                onProgress: p => {
+                    this._status('frame', { frame: msg.index, progress: p });
+                    const now = performance.now();
+                    if (now - last < 500) return;
+                    last = now;
+                    this._send({ type: 'frame-progress', jobId: msg.jobId, index: msg.index, p });
+                },
+            });
+            if (abort.signal.aborted) return;
+            this.done++;
+            this._send({ type: 'frame-result', jobId: msg.jobId, index: msg.index, file: blob });
+        } catch (err) {
+            if (err?.name !== 'AbortError' && !abort.signal.aborted) {   // (an export cancelled says so its own way)
+                console.error('[Render client] frame:', err);
+                this._send({ type: 'frame-error', jobId: msg.jobId, index: msg.index, message: err?.message || String(err) });
+            }
+        } finally {
+            finished();
+            if (this.job === job) {
+                this.job = null;
+                this._status(this.sceneId ? 'ready' : 'waiting');
+            }
+        }
     }
 
     async _render(msg) {

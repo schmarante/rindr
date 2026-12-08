@@ -302,7 +302,9 @@ the models' origins, `img-src blob: data:`.
 **Render manager** (`render-manager`): a computer in the local network running `RINDR-Render.exe --manager` knows the
 render nodes there (`RINDR-Render.exe --node`) and lends the free ones to the player for a render: the player connects
 over `ws://<address>:39841`, pairs with the nodes (WebRTC, directly), distributes the picture's buckets itself – the
-view shows each node's buckets – and releases the nodes afterwards. Browsers ask their user once whether the page may
+view shows each node's buckets – and releases the nodes afterwards; when all nodes are busy it starts alone and gets the
+next free one. With an animated model the render window also offers "Animation": the job goes to
+the manager, its nodes render whole pictures, a zip comes back. Browsers ask their user once whether the page may
 access the local network – private IP addresses and `.local` names only. The page's CSP needs `connect-src ws:`; in an
 iframe the frame needs `allow="local-network-access"`.
 
