@@ -200,7 +200,10 @@ function atlasCapacityPatch() {
 }
 
 // Bucket rendering (distributed rendering): the megakernel seeds its sampler with the full image's pixel – every
-// bucket would otherwise repeat the same noise pattern (src/scripts/distributed/bucket.js)
+// bucket would otherwise repeat the same noise pattern (src/scripts/distributed/bucket.js). three-gpu-pathtracer 0.0.29+:
+// rngInit( globalSeed, pixel, sampleCount, 0 ) – the pixel still counts from the bottom (only the stored colour rows go
+// top down). Kept as a source patch rather than the library's setRandom: the HQ accelerator recognises the megakernel
+// by this patch's buffer (native/accelerator.js). Fails loudly if the library changed – check on every update.
 function bucketPatch() {
   return {
     name: 'rindr-bucket',
@@ -208,11 +211,11 @@ function bucketPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const from = '${ rngInit }( indexUV.xy, seed, 0 );';
+      const from = '${ rngInit }( globalSeed, indexUV.xy, sampleCount, 0 );';
       if (code.split(from).length !== 2) this.error('rindr-bucket: rngInit not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
       return {
         code: `import { BUCKET_PIXEL_WGSL as __BUCKET_PIXEL } from ${JSON.stringify(BUCKET_MODULE)};\n`
-          + code.replace(from, () => '${ rngInit }( ${ __BUCKET_PIXEL }( indexUV.xy ), seed, 0 );'),
+          + code.replace(from, () => '${ rngInit }( globalSeed, ${ __BUCKET_PIXEL }( indexUV.xy ), sampleCount, 0 );'),
         map: null,
       };
     },
@@ -530,7 +533,9 @@ ${OPENPBR_MAPS.map(k => `${tab}intArray[ index ++ ] = getTexture( m, '${k}' );\n
 
 // Refraction bounces (src/scripts/pt-motion.js): refractions up to PT_MOTION.glassBounces do not use up the bounce
 // budget of the megakernel – glass gets its own limit (setting "Bounces refraction"); with the 3 bounces of the motion
-// mode glass was black (fails loudly if the library changed, check on every update).
+// mode glass was black. three-gpu-pathtracer 0.0.29+ ends a path at newBounce >= maxBounces and lets the light sample
+// know maxBounces (MIS: past the limit the light sample takes the full weight) – both get the glass budget too, else
+// light past the plain limit would count twice (fails loudly if the library changed, check on every update).
 const PT_MOTION_MODULE = fileURLToPath(new URL('./src/scripts/pt-motion.js', import.meta.url));
 function glassBouncesPatch() {
   return {
@@ -539,16 +544,22 @@ function glassBouncesPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const loop = /\n(\t+)for \( var bounce = 0u; bounce < maxBounces; bounce \+\+ \) \{/;
-      const next = /\n(\t+)ray\.origin = \$\{ offsetRayOriginFunc \}\( vertexData\.position\.xyz, scatterRec\.direction, hitResult\.normal \);/;
-      for (const re of [loop, next]) if ((code.match(new RegExp(re.source, 'g')) || []).length !== 1) this.error(`rindr-glass-bounces: ${re} not found exactly once in PathTracerMegaKernel.js`);
+      const once = (from, to) => {
+        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
+        if (n !== 1) this.error(`rindr-glass-bounces: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, to);
+      };
       // the budget raises the loop's limit (instead of `bounce --`: a mirror reflection then restarted at bounce 0 and
       // the environment it hit was drawn as the directly seen background – chrome turned black)
-      code = code.replace(loop, (m, tab) => `\n${tab}var glassBounce = 0u;\n${tab}for ( var bounce = 0u; bounce < maxBounces + glassBounce; bounce ++ ) {`);
-      // end of the iteration (after Russian roulette): a refraction, any scatter at glass (also its reflections – total
-      // reflection inside counted as a bounce darkened glass with few bounces) or – while orbiting – a smooth mirror
-      // reflection (chrome: mirror in mirror) within the budget does not count
-      code = code.replace(next, (m, tab) => `\n${tab}if ( ( scatterRec.isTransmissive || surface.transmission > 0.5 || ( \${ __PT_MOTION.mirrors } != 0u && surface.metalness > 0.9 && surface.roughness < 0.1 ) ) && glassBounce < \${ __PT_MOTION.glassBounces } ) {\n\n${tab}\tglassBounce ++;\n\n${tab}}\n` + m);
+      once(/\n(\t+)for \( var bounce = 0u; bounce < maxBounces; bounce \+\+ \) \{/,
+        (m, tab) => `\n${tab}var glassBounce = 0u;\n${tab}for ( var bounce = 0u; bounce < maxBounces + glassBounce; bounce ++ ) {`);
+      // a refraction, any scatter at glass (also its reflections – total reflection inside counted as a bounce darkened
+      // glass with few bounces) or – while orbiting – a smooth mirror reflection (chrome: mirror in mirror) within the
+      // budget does not count; before the path's end test below
+      once(/\n(\t+)bounceOrigin = \$\{ offsetRayOriginFunc \}\( vertexData\.position\.xyz, scatterRec\.direction, hit\.normal \);/,
+        (m, tab) => `\n${tab}if ( ( scatterRec.isTransmissive || surface.transmission > 0.5 || ( \${ __PT_MOTION.mirrors } != 0u && surface.metalness > 0.9 && surface.roughness < 0.1 ) ) && glassBounce < \${ __PT_MOTION.glassBounces } ) {\n\n${tab}\tglassBounce ++;\n\n${tab}}\n` + m.slice(1));
+      once('isTerminated = isTerminated || newBounce >= maxBounces;', () => 'isTerminated = isTerminated || newBounce >= maxBounces + glassBounce;');
+      once('throughputColor, bounce, maxBounces );', () => 'throughputColor, bounce, maxBounces + glassBounce );');
       return { code: `import { PT_MOTION as __PT_MOTION } from ${JSON.stringify(PT_MOTION_MODULE)};\n` + code, map: null };
     },
   };
@@ -564,10 +575,11 @@ function motionJitterPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')
-        && !file.endsWith('three-gpu-pathtracer/src/webgpu/compute/wavefront/MaterialKernel.js')) return null;
-      const from = 'let jitteredUv = uv + ${ rand2 }( ${ RNG_INDEX_RAY_JITTER } ) / vec2f( targetDimensions );';
+        && !file.endsWith('three-gpu-pathtracer/src/webgpu/compute/wavefront/CameraRayKernel.js')) return null;
+      // (three-gpu-pathtracer 0.0.29+: the camera ray takes the pixel and the point within it, 0…1 per axis)
+      const from = '${ getCameraRayFn }( indexUV, ${ rand2 }( ${ RNG_INDEX_RAY_JITTER } ), vec2f( targetDimensions ), &ray )';
       if (code.split(from).length !== 2) this.error(`rindr-motion-jitter: ray jitter not found exactly once in ${file.split('/').pop()} (three-gpu-pathtracer changed?)`);
-      code = code.replace(from, 'let jitteredUv = uv + select( ${ rand2 }( ${ RNG_INDEX_RAY_JITTER } ), ${ __PT_JITTER.jitter }, ${ __PT_JITTER.fixedJitter } != 0u ) / vec2f( targetDimensions );');
+      code = code.replace(from, () => '${ getCameraRayFn }( indexUV, select( ${ rand2 }( ${ RNG_INDEX_RAY_JITTER } ), ${ __PT_JITTER.jitter }, ${ __PT_JITTER.fixedJitter } != 0u ), vec2f( targetDimensions ), &ray )');
       return { code: `import { PT_MOTION as __PT_JITTER } from ${JSON.stringify(PT_MOTION_MODULE)};\n` + code, map: null };
     },
   };

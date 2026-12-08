@@ -38,8 +38,15 @@
     dunkler – Glas-Bounces fehlen noch); Modell als `ptHidden` → im HQ nur der Boden (`pt-material-check.cjs`,
     `pt-hidden-check.cjs`). Nebenbei: `sss-sdf.js` wartet auf `BVHComputeData.update()` (jetzt asynchron – das
     Abstandsfeld des Raster-Subsurface brach ab). Der Glüh-Teil von Marmor kommt mit den Spezial-Materialien.
-  - **Offen (Reihenfolge):** kleine Patches (Buckets über `setRandom`, Bewegungs-Jitter,
-    Glas-Bounces, Konturen, Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
+  - **Schritt 3 (teilweise):** `rindr-glass-bounces` (Glas-Budget zusätzlich im neuen Pfad-Ende `newBounce >=
+    maxBounces` und in `getLightContributionFn` – sonst zählte Licht hinter der einfachen Grenze doppelt; Zähler vor
+    `bounceOrigin = …`), `rindr-bucket` (Anker `rngInit( globalSeed, indexUV.xy, sampleCount, 0 )` – das Pixel zählt
+    weiter von unten, nur die gespeicherten Zeilen gehen von oben; Quelltext-Patch statt `setRandom`, weil der
+    Beschleuniger den Megakernel an diesem Puffer erkennt), `rindr-motion-jitter` (Punkt im Pixel beim Aufruf
+    `getCameraRayFn( indexUV, … )`, Megakernel und Wavefront `CameraRayKernel.js`). Geprüft: Buckets mit 2 Samples ohne
+    Entrauschen – keine Korrelation des Rauschens im Abstand einer Bucket-Breite (128 px: 0,003, Nachbarabstände ±0,008);
+    Drehen in HQ (Bewegungsmodus, danach neu fertig, `pt-smoke.cjs` mit `ORBIT=1`).
+  - **Offen (Reihenfolge):** kleine Patches (Konturen, Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
     Sampling, OpenPBR), große (Glas-Schatten, Texturfilterung, Volumen, Wolle, Haar), Licht-Passes, Beschleuniger der Exe
     (`gpu.cpp` Speicherlayout, `kernel.cpp` `patchRt`, `accelerator.js` Ausgabe-Lagen). Bis dahin fehlen diese
     Funktionen im HQ; der Beschleuniger bleibt aus (er erkennt den Megakernel am Bucket-Patch).
