@@ -56,7 +56,48 @@
     selben Hook wie die Sichtbarkeit geschrieben (`EDGE_NONE` ohne Daten); der Vertex ist `hit.indices.x` (three-mesh-bvh
     0.10 zählt im Block der Geometrie – der BVH-Teil des alten Patches entfällt); nur noch die Normale im Megakernel nach
     `sampleTrianglePointFn`. Kanten im HQ sichtbar rund (`pt-material-check.cjs` mit `edgeRadius`).
-  - **Offen (Reihenfolge):** kleine Patches (Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
+  - **`rindr-soap` (portiert):** Filmdicke aus dem Wirbel-Rauschen über RINDRs Shading-Modell statt Quelltext-Patch –
+    `getSurfaceRecord` umhüllt (`rindrGetSurfaceRecord`, Kernel-Funktion `soap`; Weltposition/-normale aus
+    `vertexData`). Fallstrick: die Mitglieder von `fns` sind Proxys (`NodeProxyObject`), die zur Bauzeit auflösen, was
+    zugewiesen ist – `this.fns.getSurfaceRecord` lesen und umhüllen ergibt eine Endlos-Rekursion („Maximum call stack
+    size exceeded“ in `WGSLTagFnNode.setup`); deshalb baut `pt-shading.js` den Datensatz der Bibliothek selbst mit
+    `getSurfaceRecordFunc` (dieselben Argumente wie `GLTFShadingModel`). Im Kernel nur noch das Film-Budget: eigener
+    Zähler `filmBounce` neben `glassBounce` in allen drei Grenzen (Schleife, Pfad-Ende, MIS der Lichtabfrage). Geprüft
+    (`pt-material-check.cjs`, Seifenblase): Kernel `IRIDESCENCE, TRANSMISSION, RINDR_SOAP`, Wirbel-Farben wie A; das
+    Bild ist dunkler, weil die Blase ohne Glas-Schatten einen vollen Schatten wirft.
+  - **`rindr-shadow-catcher` (portiert, mit Hintergrund-Kuppel und Fisheye):** der Matte-Zweig steht nach
+    `getSurfaceRecord` (`isMatte`-Block, ersetzt für alle Bounces); Position aus `vertexData` (Welt); Lichter über
+    `randomLightSample`/`sampleDir`/`countNode` der Bibliothek, als Kontext-Proxys im Megakernel nachgezogen
+    (`__scRandomLightSample`, `__scSampleEnvDir`, `__scLightsCount`); Fortsetzungen setzen `maxDist`/`scatterPdf`;
+    „Fänger aus“ als Alpha-Durchgang der Bibliothek (Ursprung bleibt, `rayStart`, `alphaDepth`, kein Bounce).
+    Fisheye-Strahl an der neuen Basis-Zeile des Kamera-Shims (`ndcToCameraRay( ndc, cameraWorldMatrix,
+    inverseProjectionMatrix )`). `shadow-catcher.js` nimmt die Lichter in der Reihenfolge der Bibliothek
+    (`getLights`: sichtbare, nach uuid sortiert – vorher `traverseVisible`, die Anteile passten nicht zur Lichtnummer;
+    derselbe Fehler steckt noch in den Namen der Licht-Passes in viewer.js – beim Portieren der Licht-Passes prüfen).
+    Kaustik-Teile (`/*@if:caustics*/` in der .patch.wgsl) fallen weg, bis die Kaustiken portiert sind
+    (`featureRegions`). Geprüft: Beispielszene A/B, mittlere Abweichung 1,6–2,1 von 255, Schatten gleich,
+    39 statt 30 Samples/s.
+  - **`rindr-gaussians` (portiert):** Marsch nach jedem Strahltest (Anker `… didHitSurface );`); der Splat-Quader ist
+    für alle Strahltests unsichtbar, solange die Gaussians verfolgt werden – RINDRs Shading-Modell umhüllt
+    `getHitOpacity` (0 bei `fogVolume` 6 und `GAUSS.on`; Kernel-Funktion `gaussians`). Erst als Alpha-Durchgang im
+    Megakernel gebaut: Kamera-/Pfadstrahlen gingen durch, aber der Schattenstrahl der Bibliothek (`raycastShadow`)
+    blieb am Quader hängen – neu beleuchtete Gaussians bekamen kein direktes Licht (Oberfläche −5,4 %, Volumen −3,8 %
+    gegen A); mit der Deckkraft 0 gleich. Lichtabfrage
+    neu beleuchteter Gaussians mit `sampleLight` (Licht, Umgebung oder leuchtende Dreiecke, Auswahl in der pdf) und
+    `getDirectLight` (MIS; durch Glas volles Gewicht über `skippedOcclusion` 1), Lichter vor dem Streupunkt über
+    `getLightHits`; Hintergrund nach Gaussians als `gate('gaussians', …)` statt `/*@if*/`. `pt-guides.js` überspringt
+    den Splat-Quader wieder (die Abfrage hing am nie portierten `ptStandIn`). Geprüft (Splat-Datei vorübergehend nach
+    `dist/models`, Scratchpad `gx.cjs <base> <name> baked|surface|volume`, `GROUND=1` Bodenschatten an; Helligkeit im
+    Bereich des Splats B gegen A): eingebrannt ±0,0 %, Oberfläche +0,6 %, Volumen +0,4 %, Kernel `RINDR_GAUSSIANS`
+    (mit Boden `RINDR_GROUND`), keine Konsolenfehler. Mit Boden wirft das Hauptlicht in B den kräftigeren Schatten als
+    in A – A hatte die Licht-Anteile des Schattenfängers vertauscht (siehe oben, `getLights`; schon 0.0.28 sortierte
+    nach uuid).
+  - **Glas-Schatten bis zur Portierung (`glassShadowStubPatch`, an seiner Stelle in `PT_PATCHES`):** die
+    `//@glass-shadow`-Marker (Schattenfänger, Gaussians) werden zum Schattentest der Bibliothek (`getShadowRay` – Marker
+    nennt jetzt die Lichtentfernung, `LIGHT_EPSILON` gibt es nicht mehr –, `raycastShadow`, Durchlässigkeit aus
+    `occlusion`/`fogDepth`) + Durchlass der Gaussians; Glas blockiert, `gsGlass` bleibt false, `gsRough`/`gsCaustic`
+    deklariert. Folge bis dahin: Glas wirft volle Schatten (auch auf den Schattenfänger).
+  - **Offen (Reihenfolge):** mittlere Patches (Kaustiken, Glas-Aufteilung, adaptives
     Sampling, OpenPBR), große (Glas-Schatten, Texturfilterung, Volumen, Wolle, Haar), Licht-Passes, Beschleuniger der Exe
     (`gpu.cpp` Speicherlayout, `kernel.cpp` `patchRt`, `accelerator.js` Ausgabe-Lagen). Bis dahin fehlen diese
     Funktionen im HQ; der Beschleuniger bleibt aus (er erkennt den Megakernel am Bucket-Patch).

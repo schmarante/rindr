@@ -11,7 +11,7 @@
 //              the rejection sampling in the kernel, kept for debugging)
 //   params.z = strength (0 = no shadow, 1 = full)
 //   params.w = active (1) – otherwise the library's matte behaviour (transparent)
-//   lights, lights2 = probability per light, in the path tracer's light order (scene.traverseVisible), max. 8 –
+//   lights, lights2 = probability per light, in the path tracer's light order (its getLights), max. 8 –
 //              by the unshadowed irradiance at the centre of the ground (point/spot/area lights fall off with the
 //              distance: their share there; a light pool on the ground itself is not shown – the catcher shows the
 //              background × the share of light that arrives, at most 1)
@@ -20,6 +20,7 @@
 //              HDRI floor colour × y (≤ 0.9), so the model's light tints the ground, over all bounces
 import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
+import { getLights } from 'three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js';
 import { playerUniforms } from './player-slots.js';
 
 export const SHADOW_CATCHER = {
@@ -31,7 +32,6 @@ export const SHADOW_CATCHER = {
 playerUniforms(SHADOW_CATCHER);   // each player's own shadow catcher (player-slots.js)
 
 const luminance = c => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-const isPathTracerLight = c => c.isRectAreaLight || c.isSpotLight || c.isPointLight || c.isDirectionalLight;
 
 /**
  * Update the weights (after changes of HDRI, intensity, lights).
@@ -41,9 +41,8 @@ const isPathTracerLight = c => c.isRectAreaLight || c.isSpotLight || c.isPointLi
  */
 export function updateShadowCatcher(scene, envIrradiance, { enabled, strength = 1, bounce = 1, point = new THREE.Vector3() }) {
     const eEnv = scene.environment && envIrradiance ? luminance(envIrradiance) * scene.environmentIntensity : 0;
-    // lights in the same order as the path tracer collects them
-    const lights = [];
-    scene.traverseVisible(c => { if (isPathTracerLight(c)) lights.push(c); });
+    // lights in the same order as the path tracer collects them (the library's own function: visible ones, by uuid)
+    const lights = getLights(scene);
     const eLights = lights.slice(0, MAX_LIGHTS).map(light => irradianceAt(light, point) * luminance(light.color));
     const total = eEnv + eLights.reduce((s, e) => s + e, 0);
     const p = SHADOW_CATCHER.params.value, l = SHADOW_CATCHER.lights.value, l2 = SHADOW_CATCHER.lights2.value;

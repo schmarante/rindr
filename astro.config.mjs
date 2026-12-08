@@ -74,8 +74,16 @@ function cameraRayPatch() {
   };
 }
 
+// A patch's regions /*@if:feature*/ … /*@endif*/ (in a .patch.wgsl, for patches that are not ported yet): kept as a
+// rindrFeature region while the feature's patch is ported, else dropped (its names are not imported then)
+const featureRegions = (text, feature, keep) => text.replace(new RegExp(`/\\*@if:${feature}\\*/([\\s\\S]*?)/\\*@endif\\*/`, 'g'),
+  (_, inner) => (keep ? gate(feature, inner) : ''));
+
+// (three-gpu-pathtracer 0.0.29+: the matte test comes after the surface record – the shadow catcher reads the hit in
+// world space from vertexData; light samples of its own through the library's randomLightSample / environment sampleDir,
+// pulled into the kernel as context proxies like the library's own; "catcher off" is an alpha pass through)
 function shadowCatcherPatch() {
-  const anchor = /if \( materialInfo\.matte != 0 && bounce == 0u \) \{\s*resultColor = vec4f\( 0\.0 \);\s*break;\s*\}/;
+  const anchor = /\n(\t+)let isMatte = \$\{ isMatteFn \}\( surface \) && hit\.bounce == 0u;\n\t+if \( isMatte \) \{\s*resultColor = vec4f\( 0\.0 \);\s*break;\s*\}/;
   return {
     name: 'rindr-shadow-catcher',
     enforce: 'pre',
@@ -83,30 +91,35 @@ function shadowCatcherPatch() {
       const file = id.replace(/\\/g, '/').split('?')[0];
       // fisheye lens (src/scripts/fisheye.js): the base camera ray of the PhysicalCamera gets the fisheye direction
       if (file.endsWith('three-gpu-pathtracer/src/webgpu/shims/PhysicalCameraShim.js')) {
-        const base = '*ray = ${ ndcToCameraRay }( ndc, ${ invViewProjectionMatrix } );';
+        const base = '*ray = ${ ndcToCameraRay }( ndc, ${ cameraWorldMatrix }, ${ inverseProjectionMatrix } );';
         if (code.split(base).length !== 2) this.error('rindr-fisheye: base ray not found exactly once in PhysicalCameraShim.js (three-gpu-pathtracer changed?)');
         code = code.replace(base, () => base + FISHEYE_DOF);
         return { code: `import { FISHEYE_RAY as __FISHEYE } from ${JSON.stringify(FISHEYE_MODULE)};\n`
           + `import { BUCKET_UV_WGSL as __BUCKET_UV } from ${JSON.stringify(BUCKET_MODULE)};\n` + code, map: null };
       }
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      if (!anchor.test(code)) this.error('rindr-shadow-catcher: matte branch not found in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
-      code = code.replace(anchor, m => gate('ground', readFileSync(SHADOW_CATCHER_PATCH, 'utf8'), m));
-      // background dome: the three lookups by ray direction
+      const once = (from, to) => {
+        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
+        if (n !== 1) this.error(`rindr-shadow-catcher: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, to);
+      };
+      once(anchor, (m, tab) => `\n${tab}` + gate('ground', featureRegions(readFileSync(SHADOW_CATCHER_PATCH, 'utf8'), 'caustics', ported('caustics')), m.slice(1 + tab.length)));
+      // the light sampling of the catcher: a light by its index, a direction of the environment, the number of lights
+      once("const sampleLightFn = proxyFn( 'lightsInfo.value.sampleLight', params );", m => m
+        + "\n\t\tconst __scRandomLightSample = proxyFn( 'lightsInfo.value.randomLightSample', params );"
+        + "\n\t\tconst __scSampleEnvDir = proxy( 'envInfo.value.sampleDir', params );"
+        + "\n\t\tconst __scLightsCount = proxy( 'lightsInfo.value.countNode', params );");
       // ground reflection, model only (shadow-catcher.patch.wgsl): the reflection ray's next segment decides –
       // a miss ends the path (the ground was already counted), a hit takes the counted ground back
-      const mirrorVars = /\n(\t+)for \( var bounce = 0u; bounce < maxBounces; bounce \+\+ \) \{/;
-      const mirrorCheck = /let surfaceDist = select\( \$\{ LIGHT_FAR_DISTANCE \}, hitResult\.dist, didHit \);\n/;
-      for (const re of [mirrorVars, mirrorCheck]) if ((code.match(new RegExp(re.source, 'g')) || []).length !== 1) this.error(`rindr-shadow-catcher: ${re} not found exactly once in PathTracerMegaKernel.js`);
-      // scMirrorTaken: the take-back happened in this segment – a volume box passed without scattering (volume-walk.patch.wgsl)
-      // arms the check again (the ray went on to the HDRI inside a splat box with the background hidden)
-      code = code.replace(mirrorVars, m => '\n\t\t\t\tvar scMirrorBg = vec3f( 0.0 );\n\t\t\t\tvar scMirrorPending = false;\n\t\t\t\tvar scMirrorTaken = false;' + m);
-      code = code.replace(mirrorCheck, m => m + `
+      // scMirrorTaken: the take-back happened in this segment – a volume box passed without scattering (volume walk,
+      // rindr-cloud) arms the check again (the ray went on to the HDRI with the background hidden)
+      once(/\n(\t+)for \( var bounce = 0u; bounce < maxBounces; bounce \+\+ \) \{/, m => '\n\t\t\t\tvar scMirrorBg = vec3f( 0.0 );\n\t\t\t\tvar scMirrorPending = false;\n\t\t\t\tvar scMirrorTaken = false;' + m);
+      once(/let surfaceDist = select\( \$\{ LIGHT_FAR_DISTANCE \}, hitResult\.dist, didHitSurface \);\n/, m => m + `
 					scMirrorTaken = false;
 					if ( scMirrorPending ) {
 
 						scMirrorPending = false;
-						if ( ! didHit ) {
+						if ( ! didHitSurface ) {
 
 							break;
 
@@ -116,18 +129,16 @@ function shadowCatcherPatch() {
 
 					}
 `);
+      // background dome: the three lookups by ray direction
       for (const [from, to] of [
         ['${ sampleBackground }( ray.direction, rng )', '${ sampleBackground }( ${ __DOME }( ray.origin, ray.direction, ${ rand1 }( 130u ) ), rng )'],
         ['${ sampleEnvColor }( ray.direction ).rgb * throughputColor * misWeight', '${ sampleEnvColor }( ${ __DOME }( ray.origin, ray.direction, ${ rand1 }( 130u ) ) ).rgb * throughputColor * misWeight'],
         ['let env = ${ sampleEnvColor }( ray.direction );', 'let env = ${ sampleEnvColor }( ${ __DOME }( ray.origin, ray.direction, ${ rand1 }( 130u ) ) );'],
-      ]) {
-        if (code.split(from).length !== 2) this.error(`rindr-shadow-catcher: "${from}" not found exactly once in PathTracerMegaKernel.js`);
-        code = code.replace(from, () => to);
-      }
+      ]) once(from, () => to);
       return {
-        code: `import { SHADOW_CATCHER as __SC } from ${JSON.stringify(SHADOW_CATCHER_MODULE)};\n` +
+        code: withRindrFeature(`import { SHADOW_CATCHER as __SC } from ${JSON.stringify(SHADOW_CATCHER_MODULE)};\n` +
           `import { DOME_DIRECTION as __DOME } from ${JSON.stringify(DOME_MODULE)};\n` +
-          `import { GROUND_SURFACE_WGSL as __GROUND } from ${JSON.stringify(GROUND_MODULE)};\n` + code,
+          `import { GROUND_SURFACE_WGSL as __GROUND } from ${JSON.stringify(GROUND_MODULE)};\n` + code),
         map: null,
       };
     },
@@ -773,6 +784,55 @@ function glassShadowPatch() {
         () => `lightHits += select( \${ clampPathContributionFunc }( lightRec.emission * throughputColor * misWeight, bounce, clampDirect, clampIndirect ), vec3f( 0.0 ), ${drop} );`);
       // __GX (traced Gaussians) is imported by rindr-gaussians, which runs before
       return { code: `import { GLASS_SHADOW as __GS } from ${JSON.stringify(GLASS_SHADOW_MODULE)};\nimport { CAUSTICS_IRRADIANCE as __CA_IRR, CAUSTICS_COVERS as __CA_COV, CAUSTICS_MIRROR as __CA_MIR, CAUSTICS_EMITTER as __CA_EMI, CAUSTICS_ACTIVE as __CA_ON } from ${JSON.stringify(CAUSTICS_MODULE)};\n` + code, map: null };
+    },
+  };
+}
+
+// Until rindr-glass-shadow is ported (update to three-gpu-pathtracer 0.0.30, docs/pathtracer.md): its markers in the
+// shadow catcher and the traced Gaussians (//@glass-shadow origin | direction | light distance | normal | primary) become
+// the library's own shadow test – getShadowRay (stops short of the light) and raycastShadow (partially transparent
+// surfaces and fog let light through; glass blocks) – plus the traced Gaussians' transmittance; gsGlass stays false. The
+// path flags the glass shadows keep (gsRough, gsCaustic: rough bounce, caustic path) are declared and unused.
+function glassShadowStubPatch() {
+  return {
+    name: 'rindr-glass-shadow-stub',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      const markers = /\n(\t*)\/\/@glass-shadow ([^\n]+)/g;
+      const expected = (ported('shadowCatcher') ? 1 : 0) + (ported('gaussians') ? 1 : 0);
+      if ((code.match(markers) || []).length !== expected) this.error(`rindr-glass-shadow-stub: expected ${expected} //@glass-shadow markers in PathTracerMegaKernel.js (shadow catcher, traced Gaussians)`);
+      code = code.replace(markers, (_, tab, args) => {
+        const [origin, dir, maxDist, normal] = args.split('|').map(a => a.trim());
+        return `
+${tab}var gsShadow = vec3f( 1.0 );
+${tab}let gsGlass = false;
+${tab}var gsRay: \${ rayStruct };
+${tab}\${ getShadowRayFn }( ${origin}, ${normal}, ${dir}, ${maxDist}, &gsRay );
+${tab}var gsHit: \${ raycastOutput };
+${tab}if ( \${ raycastShadowFn }( gsRay, &gsHit ) ) {
+
+${tab}	gsShadow = vec3f( 0.0 );
+
+${tab}} else {
+
+${tab}	gsShadow = \${ getShadowTransmittanceFn }( gsHit.fogDepth, gsHit.occlusion );
+
+${tab}}
+` + (ported('gaussians') ? `${tab}` + gate('gaussians', `
+${tab}// traced Gaussian splats (gaussian-pt.js): the light passing them on the way
+${tab}if ( \${ __GX.on } > 0.5 && any( gsShadow > vec3f( 0.0 ) ) ) {
+
+${tab}	gsShadow *= \${ __GX.transmittance }( gsRay.origin, gsRay.direction, gsRay.maxDist, u32( \${ rand1 }( 214u ) * 4294967040.0 ) );
+
+${tab}}
+`) : '');
+      });
+      const decl = /\n(\t+)var alphaDepth = 0u;/;
+      if ((code.match(new RegExp(decl.source, 'g')) || []).length !== 1) this.error(`rindr-glass-shadow-stub: ${decl} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
+      code = code.replace(decl, (m, tab) => `${m}\n${tab}var gsRough = false;\n${tab}var gsCaustic = false;`);
+      return { code: withRindrFeature(code), map: null };
     },
   };
 }
@@ -1489,9 +1549,12 @@ const VOLUME_WALK_PATCH = fileURLToPath(new URL('./src/scripts/volume-walk.patch
 // 'gaussians', fails loudly if the library changed – check on every update):
 // - after each ray test: the Gaussians on the stretch up to the hit (or into the distance), front to back – baked colours
 //   light the path (emission), the throughput keeps what passes; scans (primary off) not for camera rays
-// - a hit on the splats' box (ptVolume 6) only marks them: stepped over like a transparent pass (before the volume walk,
-//   rindr-cloud – its splat medium is off then, SPLAT_UNIFORMS.active)
-// - shadow rays: their transmittance (rindr-glass-shadow appends it)
+// - the splats' box (ptVolume 6) is invisible to every ray test while they are traced (RINDR's shading model: its
+//   getHitOpacity is 0 – pt-shading.js), so camera, path and shadow rays pass it without a hit
+// - shadow rays: their transmittance (rindr-glass-shadow, or its stand-in while it is not ported, appends it)
+// (three-gpu-pathtracer 0.0.29+: the light sample of a relit Gaussian is the library's sampleLight – light, environment
+// or glowing triangles, selection pdf included – and its weight getDirectLight; a light passed before the scatter is
+// gathered like the library's segment light hits)
 const GAUSSIAN_PT_MODULE = fileURLToPath(new URL('./src/scripts/splat/gaussian-pt.js', import.meta.url));
 function gaussianPatch() {
   return {
@@ -1505,7 +1568,7 @@ function gaussianPatch() {
         if (n !== 1) this.error(`rindr-gaussians: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
         code = code.replace(from, to);
       };
-      replaceOnce(/\n(\t+)let surfaceDist = select\( \$\{ LIGHT_FAR_DISTANCE \}, hitResult\.dist, didHit \);\n/, (m, tab) => m + gate('gaussians', `
+      replaceOnce(/\n(\t+)let surfaceDist = select\( \$\{ LIGHT_FAR_DISTANCE \}, hitResult\.dist, didHitSurface \);\n/, (m, tab) => m + gate('gaussians', `
 ${tab}// RINDR traced Gaussian splats (gaussian-pt.js): the ones on this stretch
 ${tab}if ( \${ __GX.on } > 0.5 && ( bounce > 0u || \${ __GX.primary } > 0.5 ) ) {
 
@@ -1516,8 +1579,9 @@ ${tab}\t\t// the blending, one traversal instead of every Gaussian on the way �
 ${tab}\t\tlet gxC = \${ __GX.march }( traceOrigin, ray.direction, surfaceDist, 2u, 1.0, u32( \${ rand1 }( 215u ) * 4294967040.0 ) );
 ${tab}\t\tif ( gxC.x >= 0.0 ) {
 
+${tab}\t\t\tlightHitColor += \${ getLightHitsFn }( ray.origin, ray.direction, rayStart, rayStart + gxC.x, throughputColor, scatterPdf, misEnabled != 0u && ! mediumScattered, bounce ).rgb;
 ${tab}\t\t\tlet gxCaught = \${ __GX.light }( gxC.y, ray.direction );
-${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * gxCaught, bounce, clampDirect, clampIndirect ), 0.0 );
+${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * gxCaught, bounce ), 0.0 );
 ${tab}\t\t\tbreak;
 
 ${tab}\t\t}
@@ -1528,7 +1592,7 @@ ${tab}\t\t// baked, camera ray: their light front to back (no noise), the throug
 ${tab}\t\tlet gxSeg = \${ __GX.march }( traceOrigin, ray.direction, surfaceDist, 0u, 1.0, u32( \${ rand1 }( 216u ) * 4294967040.0 ) );
 ${tab}\t\tif ( gxSeg.a < 1.0 ) {
 
-${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * gxSeg.rgb, bounce, clampDirect, clampIndirect ), 0.0 );
+${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * gxSeg.rgb, bounce ), 0.0 );
 ${tab}\t\t\tthroughputColor *= gxSeg.a;
 
 ${tab}\t\t}
@@ -1537,14 +1601,16 @@ ${tab}\t} else {
 
 ${tab}\t\t// relit: scattered at the Gaussian that catches the ray (probability = its response) – surface: diffuse + GGX
 ${tab}\t\t// around its shortest axis (gaussian-pt.js, like the raster), volume: in every direction; a light sample like the
-${tab}\t\t// volume walk's
+${tab}\t\t// library's at a surface
 ${tab}\t\tlet gxE = \${ __GX.march }( traceOrigin, ray.direction, surfaceDist, 2u, 1.0, u32( \${ rand1 }( 211u ) * 4294967040.0 ) );
 ${tab}\t\tif ( gxE.x >= 0.0 ) {
 
+${tab}\t\t\t// the lights passed on the way to the scatter (the library gathers them per segment, after this)
+${tab}\t\t\tlightHitColor += \${ getLightHitsFn }( ray.origin, ray.direction, rayStart, rayStart + gxE.x, throughputColor, scatterPdf, misEnabled != 0u && bounce > 0u && ! mediumScattered, bounce ).rgb;
 ${tab}\t\t\tlet gxPos = traceOrigin + ray.direction * gxE.x;
 ${tab}\t\t\tlet gxSurface = \${ __GX.mode } == 1u;
 ${tab}\t\t\tlet gxN = \${ __GX.normal }( gxE.y, ray.direction );
-${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * \${ __GX.glow }, bounce, clampDirect, clampIndirect ), 0.0 );
+${tab}\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( throughputColor * \${ __GX.glow }, bounce ), 0.0 );
 ${tab}\t\t\tlet gxAlbedo = min( \${ __GX.albedo }( gxE.y, ray.direction ), vec3f( 0.98 ) );
 ${tab}\t\t\tlet gxWo = - ray.direction;
 ${tab}\t\t\tif ( ! gxSurface ) {
@@ -1552,31 +1618,13 @@ ${tab}\t\t\tif ( ! gxSurface ) {
 ${tab}\t\t\t\tthroughputColor *= gxAlbedo;   // surface: the albedo is in its BSDF
 
 ${tab}\t\t\t}
-${tab}\t\t\tlet gxScatter = true;
 ${tab}\t\t\tisFullyTransmissive = false;
 ${tab}\t\t\tgsRough = true;
 ${tab}\t\t\tgsCaustic = false;
 ${tab}\t\t\tif ( misEnabled != 0u ) {
 
-${tab}\t\t\t\tlet gxL = \${ rand3 }( 212u );
-${tab}\t\t\t\t// the light chosen by its estimated contribution (three-gpu-pathtracer 0.0.27's selection)
-${tab}\t\t\t\tvar gxSel = 0.0;
-${tab}\t\t\t\tlet gxLightIndex = \${ selectLightFn }( gxPos, envWeight, gxL.x, &gxSel );
-${tab}\t\t\t\tvar gxLight: \${ lightRecordStruct };
-${tab}\t\t\t\tif ( envActive && gxLightIndex == lightsCount ) {
-
-${tab}\t\t\t\t\tlet gxEnv = \${ sampleEnvDir }( gxL.yz );
-${tab}\t\t\t\t\tgxLight.direction = gxEnv.direction;
-${tab}\t\t\t\t\tgxLight.emission = gxEnv.color;
-${tab}\t\t\t\t\tgxLight.pdf = gxEnv.pdf;
-${tab}\t\t\t\t\tgxLight.dist = \${ LIGHT_FAR_DISTANCE };
-${tab}\t\t\t\t\tgxLight.lightType = \${ ENVIRONMENT_LIGHT_TYPE };
-
-${tab}\t\t\t\t} else {
-
-${tab}\t\t\t\t\tgxLight = \${ randomLightSampleFn }( gxLightIndex, gxPos, gxL.yz );
-
-${tab}\t\t\t\t}
+${tab}\t\t\t\t// one light, the environment or the glowing triangles by their estimated contribution (pdf × selection)
+${tab}\t\t\t\tlet gxLight = \${ sampleLightFn }( gxPos, \${ rand4 }( 212u ) );
 ${tab}\t\t\t\t// f · cos and the sampling pdf: isotropic phase (volume) or the surface BSDF
 ${tab}\t\t\t\tvar gxF = vec3f( 0.0795774715 );
 ${tab}\t\t\t\tvar gxPhase = 0.0795774715;
@@ -1587,23 +1635,22 @@ ${tab}\t\t\t\t\tgxF = gxEv.rgb;
 ${tab}\t\t\t\t\tgxPhase = gxEv.a;
 
 ${tab}\t\t\t\t}
-${tab}\t\t\t\tif ( gxSel > 0.0 && gxLight.pdf > 0.0 && gxPhase > 0.0 ) {
+${tab}\t\t\t\tif ( gxLight.pdf > 0.0 && gxPhase > 0.0 ) {
 
-${tab}\t\t\t\t\tlet gxShadowMax = gxLight.dist * ( 1.0 - \${ LIGHT_EPSILON } );
+${tab}\t\t\t\t\tlet gxShadowMax = gxLight.dist;
 ${tab}\t\t\t\t\t//@glass-shadow gxPos | gxLight.direction | gxShadowMax | gxLight.direction | false
 ${tab}\t\t\t\t\tif ( any( gsShadow > vec3f( 0.0 ) ) ) {
 
-${tab}\t\t\t\t\t\tlet gxLightPdf = gxLight.pdf * gxSel;
-${tab}\t\t\t\t\t\tlet gxMis = select( 1.0, \${ misHeuristicFn }( gxLightPdf, gxPhase ), \${ isMISWeightLightFn }( gxLight.lightType ) && ! gsGlass );
-${tab}\t\t\t\t\t\tlet gxDirect = throughputColor * gxLight.emission * gxF * gxMis * gsShadow / gxLightPdf;
-${tab}\t\t\t\t\t\tresultColor += vec4f( \${ clampPathContributionFunc }( gxDirect, bounce + 1u, clampDirect, clampIndirect ), 0.0 );
+${tab}\t\t\t\t\t\t// through glass the full weight (skipped occlusion 1: its bsdf-sampled counterpart is a caustic path)
+${tab}\t\t\t\t\t\tlet gxDirect = \${ getDirectLightFn }( gxLight.pdf, gxLight.emission, gxLight.lightType, gxF, gxPhase, gsShadow, select( 0.0, 1.0, gsGlass ), throughputColor, bounce + 1u, maxBounces + glassBounce );
+${tab}\t\t\t\t\t\tresultColor += vec4f( gxDirect, 0.0 );
 
 ${tab}\t\t\t\t\t}
 
 ${tab}\t\t\t\t}
 
 ${tab}\t\t\t}
-${tab}\t\t\tlet gxU = \${ rand3 }( 213u );
+${tab}\t\t\tlet gxU = \${ rand4 }( 213u ).xyz;
 ${tab}\t\t\tvar gxDir = \${ __GX.sphere }( gxU.xy );
 ${tab}\t\t\tvar gxPdf = 0.0795774715;
 ${tab}\t\t\tif ( gxSurface ) {
@@ -1619,8 +1666,9 @@ ${tab}\t\t\t\tgxPdf = gxEv.a;
 ${tab}\t\t\t\tthroughputColor *= gxEv.rgb / gxPdf;
 
 ${tab}\t\t\t}
-${tab}\t\t\tbsdfPdf = gxPdf;
+${tab}\t\t\tscatterPdf = gxPdf;
 ${tab}\t\t\tminPdf = min( minPdf, gxPdf );
+${tab}\t\t\tmediumScattered = false;
 ${tab}\t\t\t// russian roulette from the 3rd bounce (the albedo only ever lowers the throughput; the library's own one
 ${tab}\t\t\t// comes after a surface, which this event skips)
 ${tab}\t\t\tif ( bounce >= 2u ) {
@@ -1638,7 +1686,7 @@ ${tab}\t\t\tray.origin = gxPos;
 ${tab}\t\t\ttraceOrigin = ray.origin;
 ${tab}\t\t\trayStart = 0.0;
 ${tab}\t\t\tray.direction = gxDir;
-${tab}\t\t\tray.maxDist = 0.0;
+${tab}\t\t\tmaxDist = 0.0;
 ${tab}\t\t\t\${ rngNextBounce }();
 ${tab}\t\t\tcontinue;
 
@@ -1648,48 +1696,21 @@ ${tab}\t}
 
 ${tab}}
 `));
-      replaceOnce(/\n(\t+)materialInfo\.opacity \*= objectInfo\.color\.a;\n/, (m, tab) => m + gate('gaussians', `
-${tab}// RINDR traced Gaussian splats: their box only marks them – stepped over like a transparent pass
-${tab}if ( materialInfo.fogVolume == 6 && \${ __GX.on } > 0.5 ) {
-
-${tab}	ray.origin = \${ offsetRayOriginFunc }( traceOrigin + ray.direction * hitResult.dist, ray.direction, hitResult.normal );
-${tab}	traceOrigin = ray.origin;   // 0.0.28: hits are measured from the traversal start
-${tab}	rayStart = 0.0;
-${tab}	if ( transparentBounce >= maxTransparentBounces ) {
-
-${tab}		break;
-
-${tab}	}
-${tab}	transparentBounce ++;
-${tab}	bounce --;
-${tab}	if ( scMirrorTaken ) {
-
-${tab}		resultColor += vec4f( scMirrorBg, 0.0 );
-${tab}		scMirrorPending = true;
-
-${tab}	}
-${tab}	\${ rngNextBounce }();
-${tab}	continue;
-
-${tab}}
-`));
       // the camera ray missing everything: the library assigns the background – after Gaussians on the way their light
       // stays and the background shows through what they let pass (alpha: their opacity over the background's)
-      replaceOnce(/\n(\t+)resultColor = vec4f\( background, bg\.a \);\n/, (m, tab) => `
-${tab}/*@if:gaussians*/
+      replaceOnce(/\n(\t+)resultColor = vec4f\( background, bg\.a \);\n/, (m, tab) => `\n${tab}` + gate('gaussians', `
 ${tab}if ( any( throughputColor < vec3f( 1.0 ) ) || any( resultColor.rgb > vec3f( 0.0 ) ) ) {
 
 ${tab}\tlet gxBg = background * throughputColor;
 ${tab}\tresultColor = vec4f( resultColor.rgb + gxBg, 1.0 - ( throughputColor.r + throughputColor.g + throughputColor.b ) / 3.0 * ( 1.0 - bg.a ) );
 
 ${tab}} else {
-${tab}/*@endif*/
-${tab}resultColor = vec4f( background, bg.a );
-${tab}/*@if:gaussians*/
+
+${tab}\tresultColor = vec4f( background, bg.a );
+
 ${tab}}
-${tab}/*@endif*/
-`);
-      return { code: `import { GAUSS_PT as __GX } from ${JSON.stringify(GAUSSIAN_PT_MODULE)};\n` + code, map: null };
+`, `resultColor = vec4f( background, bg.a );`) + '\n');
+      return { code: withRindrFeature(`import { GAUSS_PT as __GX } from ${JSON.stringify(GAUSSIAN_PT_MODULE)};\n` + code), map: null };
     },
   };
 }
@@ -1782,19 +1803,12 @@ function woolPatch() {
 }
 
 // Soap film (src/scripts/materials/soap.js, soap-pt.js – fails loudly if the library changed, check on every update):
-// megakernel, before the surface record: a hit on a soap material (ptVolume 5) gets its film thickness from the noise
-// (mean film and swirl cell in iridescenceThicknessRange, swirl in sheenRoughness – RindrMaterial.setSoap); the
-// interference is the library's own thin film on a matched-IOR (ior 1) transmissive surface; passing a film does not
-// count as a bounce (two per bubble – bubbles behind bubbles)
+// the film thickness from the noise is RINDR's shading model's (pt-shading.js wraps getSurfaceRecord – no source patch);
+// the interference is the library's own thin film on a matched-IOR (ior 1) transmissive surface. Here only: passing a
+// film does not count as a bounce (two per bubble – bubbles behind bubbles), a budget of its own next to the glass
+// bounces (rindr-glass-bounces runs before: its counter is in every bounce limit – loop, path end, light sample MIS –
+// and the film counter joins it there)
 const SOAP_PT_MODULE = fileURLToPath(new URL('./src/scripts/materials/soap-pt.js', import.meta.url));
-const SOAP_FILM = `
-						// RINDR soap film (soap.js, soap-pt.js): film thickness from the swirl noise (world space)
-						if ( materialInfo.fogVolume == 5 ) {
-
-							materialInfo.iridescenceThicknessMaximum = \${ __SOAP.thickness }( vertexData.position.xyz, vertexData.normal.xyz, materialInfo.iridescenceThicknessMinimum, materialInfo.sheenRoughness, max( materialInfo.iridescenceThicknessMaximum, 1e-9 ) );
-
-						}
-`;
 function soapPatch() {
   return {
     name: 'rindr-soap',
@@ -1802,17 +1816,16 @@ function soapPatch() {
     transform(code, id) {
       const file = id.replace(/\\/g, '/').split('?')[0];
       if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
-      const from = /\n\t+vertexData\.position = objectInfo\.matrixWorld \* vertexData\.position;\n/;
-      if ((code.match(new RegExp(from.source, 'g')) || []).length !== 1) this.error(`rindr-soap: ${from} not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)`);
-      code = code.replace(from, m => m + gate('soap', SOAP_FILM));
-      // a ray crosses two films per bubble – passing a soap film does not use up the bounce budget (up to
-      // SOAP_PT.filmBounces; the loop limit comes from rindr-glass-bounces, which runs before)
-      const loop = /\n(\t+)for \( var bounce = 0u; bounce < maxBounces \+ glassBounce; bounce \+\+ \) \{/;
+      const decl = /\n(\t+)var glassBounce = 0u;/;
       const next = /\n(\t+)if \( \( scatterRec\.isTransmissive \|\| /;
-      for (const re of [loop, next]) if ((code.match(new RegExp(re.source, 'g')) || []).length !== 1) this.error(`rindr-soap: ${re} not found exactly once in PathTracerMegaKernel.js`);
-      code = code.replace(loop, (m, tab) => `\n${tab}var filmBounce = 0u;\n${tab}for ( var bounce = 0u; bounce < maxBounces + glassBounce + filmBounce; bounce ++ ) {`);
-      code = code.replace(next, (m, tab) => `\n${tab}if ( scatterRec.isTransmissive && materialInfo.fogVolume == 5 && filmBounce < \${ __SOAP.filmBounces } ) {\n\n${tab}\tfilmBounce ++;\n\n${tab}} else` + m.replace(/^\n\t+/, ' '));
-      return { code: `import { SOAP_PT as __SOAP } from ${JSON.stringify(SOAP_PT_MODULE)};\n` + code, map: null };
+      for (const re of [decl, next]) if ((code.match(new RegExp(re.source, 'g')) || []).length !== 1) this.error(`rindr-soap: ${re} not found exactly once in PathTracerMegaKernel.js (rindr-glass-bounces / three-gpu-pathtracer changed?)`);
+      const limit = 'maxBounces + glassBounce';
+      if (code.split(limit).length - 1 < 3) this.error(`rindr-soap: "${limit}" not found in the loop, the path end and the light sample of PathTracerMegaKernel.js (rindr-glass-bounces changed?)`);
+      code = code.replace(decl, (m, tab) => `${m}\n${tab}var filmBounce = 0u;`);
+      code = code.split(limit).join(`${limit} + filmBounce`);
+      // a refraction through a soap film within its budget: the film counter, not the glass one
+      code = code.replace(next, (m, tab) => `\n${tab}` + gate('soap', `if ( scatterRec.isTransmissive && materialInfo.fogVolume == 5 && filmBounce < \${ __SOAP.filmBounces } ) {\n\n${tab}\tfilmBounce ++;\n\n${tab}} else `) + m.slice(1 + tab.length));
+      return { code: withRindrFeature(`import { SOAP_PT as __SOAP } from ${JSON.stringify(SOAP_PT_MODULE)};\n` + code), map: null };
     },
   };
 }
@@ -2324,7 +2337,9 @@ export default defineConfig({
   vite: {
     // three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (update in progress – docs/pathtracer.md "Update 0.0.30"): only the
     // patches ported to the new kernels run; the others follow one by one (PT_PATCHES_PENDING, in the old order)
-    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.filter(([name]) => ported(name)).map(([, patch]) => patch())],
+    // (the glass shadows' stand-in in their place until they are ported)
+    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.flatMap(([name, patch]) => (ported(name) ? [patch()]
+      : name === 'glassShadow' ? [glassShadowStubPatch()] : []))],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

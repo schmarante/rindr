@@ -8,17 +8,26 @@
 //   only through getMaterialMedium – there only 1 counts as its fog volume
 // - the library's path tracing of TSL node graphs is off for now: its own step of the update with an A/B comparison
 //   (docs/pathtracer.md "Update auf three-gpu-pathtracer 0.0.30")
+// - soap film (soap.js, soap-pt.js): the film thickness of a hit on a soap material (ptVolume 5) from the swirl noise –
+//   getSurfaceRecord wrapped (world position and normal; mean film, swirl and cell size in the stand-in's thin-film
+//   range and sheen roughness), the interference is the library's thin film; kernel feature 'soap'
+// - traced Gaussian splats (gaussian-pt.js): the box marking them (ptVolume 6) is fully transparent to every ray test
+//   while they are traced – getHitOpacity wrapped; camera, path and shadow rays pass it (the Gaussians are marched along
+//   every stretch); kernel feature 'gaussians'
 // - meshes of the raster view only are hidden in the path tracer: cloud meshes (their volume is traced), splats,
 //   helper meshes with userData.ptHidden (wool fibre shells, fading grass) – their object record's visible word set to 0
 //   after the library wrote it (hook on PathtracerBVHComputeData.writeMaterialData, no source patch)
 import { GLTFShadingModel } from 'three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js';
-import { materialMediumStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { materialMediumStruct, hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
 import { getMaterialExtinctionFn } from 'three-gpu-pathtracer/src/webgpu/nodes/medium.wgsl.js';
-import { contextProxy, wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { contextProxy, contextProxyFn, wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { getSurfaceRecordFunc, getHitOpacityFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
 import { PathtracerBVHComputeData } from 'three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js';
 import { ptStandIn } from './pt-stand-in.js';
 import { kernelFeatures } from './kernel-features.js';
-import { rindrFeatureName } from './kernel-feature-tag.js';
+import { rindrFeature, rindrFeatureName } from './kernel-feature-tag.js';
+import { SOAP_PT } from './materials/soap-pt.js';
+import { GAUSS_PT } from './splat/gaussian-pt.js';
 import { edgeBase } from './materials/edges.js';
 import { ported } from './pt-ported.js';
 
@@ -62,6 +71,57 @@ export class RindrShadingModel extends GLTFShadingModel {
                 medium.scatterAnisotropy = material.scatterAnisotropy;
                 medium.volume = medium.fogVolume || ( material.transmission > 0.0 && material.thinWall == 0 );
                 return medium;
+
+            }
+        `;
+        // fully transparent: the splats' box while the Gaussians are traced (else the box of the grid medium)
+        this.fns.getHitOpacity = wgslTagFn/* wgsl */`
+            fn rindrGetHitOpacity( materialIndex: u32, objectAlpha: f32, indices: vec3u, attributesOffset: u32, barycoord: vec3f, side: f32 ) -> f32 {
+
+                ${ rindrFeature('gaussians')/* wgsl */`
+                if ( ${ materials }[ materialIndex ].fogVolume == 6 && ${ GAUSS_PT.on } > 0.5 ) {
+
+                    return 0.0;
+
+                }
+                ` }
+                return ${ getHitOpacityFunc }( materialIndex, objectAlpha, indices, attributesOffset, barycoord, side );
+
+            }
+        `;
+        // the library's surface record (built as GLTFShadingModel.updateFunctions does – its members are proxies that
+        // resolve to whatever is assigned, so the assigned one cannot be wrapped), then RINDR's changes to it
+        const surfaceRecord = getSurfaceRecordFunc({
+            materialStruct: this.structs.material,
+            surfaceRecordStruct: this.structs.surfaceRecord,
+            attributesStruct: contextProxy('bvhData.structs.attributes'),
+            getVertex: contextProxyFn('bvhData.fns.getVertex'),
+            objectsStorage: contextProxy('bvhData.storage.objects'),
+            sampleTexel: this.fns.sampleTexel,
+            getTextureSize: this.fns.getTextureSize,
+            getUvFromChannel: contextProxyFn('bvhData.fns.getUvFromChannel'),
+            getColor: contextProxyFn('bvhData.fns.getColor'),
+        });
+        this.fns.getSurfaceRecord = wgslTagFn/* wgsl */`
+            fn rindrGetSurfaceRecord(
+                material: ${ this.structs.material },
+                objectColor: vec4f,
+                vertexData: ${ contextProxy('bvhData.structs.attributes') },
+                hit: ${ hitRecordStruct },
+                view: vec3f,
+                blurRoughness: f32,
+            ) -> ${ this.structs.surfaceRecord } {
+
+                var surf = ${ surfaceRecord }( material, objectColor, vertexData, hit, view, blurRoughness );
+                ${ rindrFeature('soap')/* wgsl */`
+                // soap film: thickness (nm) from the swirl noise in world space
+                if ( material.fogVolume == 5 ) {
+
+                    surf.iridescenceThickness = ${ SOAP_PT.thickness }( vertexData.position.xyz, vertexData.normal.xyz, material.iridescenceThicknessMinimum, material.sheenRoughness, max( material.iridescenceThicknessMaximum, 1e-9 ) );
+
+                }
+                ` }
+                return surf;
 
             }
         `;

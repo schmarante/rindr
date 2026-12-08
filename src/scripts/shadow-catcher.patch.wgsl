@@ -1,5 +1,5 @@
 						// RINDR shadow catcher – inserted by the Vite plugin in astro.config.mjs (see shadow-catcher.js).
-						// Replaces the library's matte branch. A matte surface (the ground) hit by the camera ray
+						// Replaces the library's matte branch (after the surface record: vertexData is in world space). A matte surface (the ground) hit by the camera ray
 						// shows the background multiplied by the share of light that reaches it: one light
 						// direction per sample (environment ∝ luminance · cos via rejection, or one of the lights,
 						// chosen by its share of the unshadowed irradiance), one shadow ray, result 0 or 1 – the
@@ -10,8 +10,7 @@
 						// light from below comes only through these hits.
 						if ( materialInfo.matte != 0 ) {
 
-							let scVertex = ${ sampleTrianglePointFn }( hitResult.barycoord, hitResult.indices.xyz );
-							let scPos = ( objectInfo.matrixWorld * scVertex.position ).xyz;
+							let scPos = vertexData.position.xyz;
 
 							if ( ${ __SC.params }.w > 0.5 ) {
 
@@ -19,7 +18,7 @@
 								let scLights = ${ __SC.lights };
 								let scLights2 = ${ __SC.lights2 };
 								let scUp = vec3f( 0.0, 1.0, 0.0 );
-								let scRand = ${ rand3 }( ${ RNG_INDEX_DIRECT_LIGHT_SAMPLE } );
+								let scRand = ${ rand4 }( ${ RNG_INDEX_DIRECT_LIGHT_SAMPLE } ).xyz;
 								var scDir = vec3f( 0.0, 1.0, 0.0 );
 								var scDist = ${ LIGHT_FAR_DISTANCE };
 								var scWeight = 0.0;
@@ -33,8 +32,8 @@
 									scWeight = 1.0;
 									for ( var scTry = 0u; scTry < 16u; scTry ++ ) {
 
-										let scR = ${ rand3 }( 100u + scTry );
-										let scEnv = ${ sampleEnvDir }( scR.yz );
+										let scR = ${ rand4 }( 100u + scTry ).xyz;
+										let scEnv = ${ __scSampleEnvDir }( scR.yz );
 										if ( scEnv.pdf > 0.0 && scR.x < dot( scEnv.direction, scUp ) ) {
 
 											scDir = scEnv.direction;
@@ -68,11 +67,11 @@
 
 									}
 
-									scIndex = min( scIndex, max( lightsCount, 1u ) - 1u );   // rounding past the last share
-									let scLight = ${ randomLightSampleFn }( scIndex, scPos, scRand.yz );
+									scIndex = min( scIndex, max( ${ __scLightsCount }, 1u ) - 1u );   // rounding past the last share
+									let scLight = ${ __scRandomLightSample }( scIndex, scPos, scRand.yz );
 									scDir = scLight.direction;
 									scDirectional = scLight.lightType != 5;
-									scDist = scLight.dist - ${ LIGHT_EPSILON };
+									scDist = scLight.dist;   // the shadow ray stops short of the light (getShadowRay)
 									scWeight = select( 0.0, 1.0, scLight.pdf > 0.0 );
 
 								}
@@ -80,7 +79,8 @@
 								var scLit = vec3f( select( 0.0, 1.0, scWeight < 0.0 ) );
 								if ( scWeight > 0.0 ) {
 
-									// shadow ray – through glass when glass shadows are transparent (glass-shadow.js)
+									// shadow ray – through glass when glass shadows are transparent (glass-shadow.js); the marker's
+									// distance is the light's (the shadow ray stops short of it, as the library's getShadowRay)
 									//@glass-shadow scPos | scDir | scDist | scUp | bounce == 0u
 									scLit = gsShadow * scWeight;
 									/*@if:caustics*/
@@ -116,7 +116,7 @@
 
 								} else {
 
-									scBase = ${ clampPathContributionFunc }( ${ sampleEnvColor }( scLookup ).rgb * scShadow * scSurf.z * throughputColor, bounce, clampDirect, clampIndirect );
+									scBase = ${ clampPathContributionFunc }( ${ sampleEnvColor }( scLookup ).rgb * scShadow * scSurf.z * throughputColor, bounce );
 									resultColor += vec4f( scBase * ( 1.0 - scSurf.x ), 0.0 );
 
 								}
@@ -158,11 +158,11 @@
 									}
 									throughputColor *= scSurf.x * scScale;
 									ray.origin = ${ offsetRayOriginFunc }( scPos, scRefl, scUp );
-									traceOrigin = ray.origin;   // 0.0.28: the traversal starts there (alpha passes move only it)
+									traceOrigin = ray.origin;   // the traversal starts there (alpha passes move only it)
 									rayStart = 0.0;
 									ray.direction = scRefl;
-									ray.maxDist = 0.0;
-									bsdfPdf = 1e6;   // like a mirror: no next event estimation here, environment hits count fully
+									maxDist = 0.0;
+									scatterPdf = 1e6;   // like a mirror: no next event estimation here, environment hits count fully
 									isFullyTransmissive = false;
 									${ rngNextBounce }();
 									continue;
@@ -186,9 +186,9 @@
 									scRayB.direction = scDirB;
 									scRayB.maxDist = 0.0;
 									var scHitB: ${ raycastOutput };
-									if ( ${ raycastFirstHitFn }( scRayB, &scHitB ) && ${ materialsStorage }[ ${ transformsStorage }[ scHitB.objectIndex ].materialIndex ].matte == 0
-										&& ${ materialsStorage }[ ${ transformsStorage }[ scHitB.objectIndex ].materialIndex ].fogVolume != 3
-										&& ${ materialsStorage }[ ${ transformsStorage }[ scHitB.objectIndex ].materialIndex ].fogVolume != 6 ) {
+									if ( ${ raycastFirstHitFn }( scRayB, &scHitB ) && ${ materialsStorage }[ ${ objectsStorage }[ scHitB.objectIndex ].materialIndex ].matte == 0
+										&& ${ materialsStorage }[ ${ objectsStorage }[ scHitB.objectIndex ].materialIndex ].fogVolume != 3
+										&& ${ materialsStorage }[ ${ objectsStorage }[ scHitB.objectIndex ].materialIndex ].fogVolume != 6 ) {
 
 										let scAlbedo = min( ${ sampleEnvColor }( scLookup ).rgb * ${ __SC.bounce }.y, vec3f( 0.9 ) );
 										let scGain = select( 1.0, ${ __SC.bounce }.x, bounce == 0u );
@@ -197,11 +197,11 @@
 										gsRough = true;
 										gsCaustic = false;
 										ray.origin = scRayB.origin;
-										traceOrigin = ray.origin;   // 0.0.28: the traversal starts there (alpha passes move only it)
+										traceOrigin = ray.origin;   // the traversal starts there (alpha passes move only it)
 										rayStart = 0.0;
 										ray.direction = scDirB;
-										ray.maxDist = 0.0;
-										bsdfPdf = max( scDirB.y, 1e-4 ) / 3.14159265;
+										maxDist = 0.0;
+										scatterPdf = max( scDirB.y, 1e-4 ) / 3.14159265;
 										isFullyTransmissive = false;
 										${ rngNextBounce }();
 										continue;
@@ -213,10 +213,19 @@
 
 							}
 
-							// catcher inactive: invisible – continue behind it
-							ray.origin = ${ offsetRayOriginFunc }( scPos, ray.direction, hitResult.normal );
-							traceOrigin = ray.origin;   // 0.0.28: the traversal starts there (alpha passes move only it)
-							rayStart = 0.0;
+							// catcher inactive: invisible – passed like the library's alpha pass through (the ray keeps its
+							// origin, the traversal starts behind the ground; no bounce used)
+							if ( alphaDepth >= maxTransparentBounces ) {
+
+								break;
+
+							}
+							traceOrigin = ${ offsetRayOriginFunc }( scPos, ray.direction, hit.normal );
+							maxDist = max( maxDist - hit.dist, 0.0 );
+							rayStart += hit.dist;
+							alphaDepth ++;
+							${ rngNextBounce }();
+							bounce --;
 							continue;
 
 						}

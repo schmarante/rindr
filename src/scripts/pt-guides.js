@@ -481,7 +481,9 @@ export class GuideKernel {
 
                         // cloud volume box (clouds.js) / splat volume (splat-volume.js): no surface – the guides show what
                         // lies behind (the box's faces made the denoiser draw a bright rectangle)
-                        if ( ${ ported('ptStandIn') ? '' : 'false && ' }( materialInfo.fogVolume == 3 || materialInfo.fogVolume == 6 ) ) {
+                        // (as the megakernel passes them: the cloud box with rindr-cloud, the splat box with rindr-gaussians or
+                        // rindr-cloud's volume walk)
+                        if ( ${ ported('cloud') ? 'materialInfo.fogVolume == 3' : 'false' } || ${ ported('cloud') || ported('gaussians') ? 'materialInfo.fogVolume == 6' : 'false' } ) {
 
                             ray.origin = ${ offsetRayOriginFunc }( ray.origin + ray.direction * hit.dist, ray.direction, hit.normal );
                             continue;
