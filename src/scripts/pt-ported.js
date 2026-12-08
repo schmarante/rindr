@@ -1,0 +1,5 @@
+// Update to three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (docs/pathtracer.md "Update 0.0.30"): the Vite patches of
+// astro.config.mjs already ported to the new kernels. astro.config.mjs runs only these; runtime code that relies on a
+// patch's struct fields or functions (pt-guides.js …) asks here. Once every patch is ported this file goes again.
+export const PT_PORTED = new Set(['progress', 'nanGuard']);
+export const ported = name => PT_PORTED.has(name);

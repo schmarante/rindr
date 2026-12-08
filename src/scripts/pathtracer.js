@@ -9,11 +9,10 @@
 // The path tracer, OIDN and the upscaler (~120 KB) are not in the start bundle: load() imports them – the
 // viewer calls it when idle after the start (preload), setScene() waits for it at the latest. Until then
 // the settings (samples, resolution, …) are only stored.
-// Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile), the
-// environment's importance-sampling table is computed in a worker (env-cdf.js).
+// Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile); the environment's
+// importance-sampling table the library builds on the GPU.
 import { Matrix4, Vector2, Vector3 } from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
-import { isEnvCdfReady, prepareEnvCdf } from './env-cdf.js';
 import { KuwaharaFilter } from './kuwahara.js';
 import { MotionDenoiser } from './motion-denoise.js';
 import { MotionUpscaler } from './motion-upscale.js';
@@ -31,12 +30,11 @@ import { debugLog } from './log.js';
 import { setBucketRegion } from './distributed/bucket.js';
 import { preparePassBuffer, setPassesEnabled, readPasses } from './light-passes.js';
 import { kernelFeatures } from './kernel-features.js';
+import { SAMPLE_DISPATCHED_FLAG } from 'three-gpu-pathtracer/src/webgpu/constants.js';
 import { AdaptiveSampler, ADAPTIVE, setAdaptiveHandler } from './adaptive-sampling.js';
 import { getAccelerator } from './runtime.js';
 
 
-// environments up to this size get their importance-sampling table from the library directly (updateEnvironment)
-const SMALL_ENV_PIXELS = 512 * 512;
 const GLASS_FRINGE_SPREAD = 0.3;   // glass shadow colour fringe 1 = IOR ±15 % from red to blue (real glass ~1 %)
 // paths per dispatch while orbiting: the whole image in one tile (the GPU time is kept by the resolution, _adapt)
 const MOTION_FRAME_BUDGET = 2 ** 30;
@@ -125,7 +123,6 @@ export class PathTracingView {
                                         // it is injected – no kernel compiled when this computer does not render along
         this.yieldTo = null;            // () => true: other GPU work waits (material previews, node graph bakes – viewer):
                                         // the frame shows the picture without a sample (_renderPathTraced)
-        this._envToken = 0;
         if (this.supported && !engine.hooked) { engine.hooked = true; this._installAsyncCompile(); this._installTimestamps(); }
 
         // engine: _denoisePrep = OIDN guide kernel compiled for this scene data: { key, done } (_prepareDenoiser),
@@ -367,10 +364,10 @@ export class PathTracingView {
         Promise.resolve(promise).catch(() => {}).finally(() => this._compileJobs.delete(job));
     }
 
-    /** Compute the environment's importance-sampling table in advance (worker), e.g. when idle after the start
-     *  or for a newly loaded HDRI. Resolves when ready (never rejects). */
-    prepareEnvironment(texture) {
-        return this.supported ? prepareEnvCdf(texture) : Promise.resolve();
+    /** Prepare a new environment in advance – nothing to do any more: the library builds its importance-sampling
+     *  table on the GPU (three-gpu-pathtracer 0.0.29+); kept for its callers (resolves at once) */
+    prepareEnvironment() {
+        return Promise.resolve();
     }
 
     /** Load and create the path tracer (once; later calls return the same promise). false = not supported */
@@ -408,7 +405,6 @@ export class PathTracingView {
         // frame budget and preview size are RINDR's own (_adapt from the GPU time of the dispatches – the library's
         // timing is off, Vite patch rindr-pathtracer-perf); 0.0.28 would otherwise adapt both itself
         pt.adaptiveFrameBudget = false;
-        pt.adaptiveDynamicRes = false;
 
         const denoiser = engine.denoiser = new OIDNDenoiser({
             initUNetFromURL: (url, backend, options) => owner()._initUNet(url, backend, options),
@@ -434,18 +430,22 @@ export class PathTracingView {
         // the path tracer's "upscaler" slot: image filter while orbiting and while the image refines (Kuwahara or
         // denoiser, see _filter), then the upscale (_upscale: with history while orbiting, else FSR if switched on),
         // then the soft transition to the shown image (_fade)
+        // (the library calls upscale(texture, camera, width, height) – the size to draw at – and draws `texture` afterwards)
+        let chainOutput = null;
         engine._imageChain = {
             init: r => fsr.init(r),
+            get texture() { return chainOutput; },
             dispose: () => { fsr.dispose?.(); engine.adaptiveSampler.dispose(); engine.kuwahara.dispose(); engine.motionDenoiser.dispose(); engine.motionUpscaler.dispose(); engine.guides.dispose(); engine.denoiseGuides.dispose(); engine._helpers?.dispose(); engine.imageFade.dispose(); engine._emitters?.dispose(); },
-            upscale: (texture, camera) => {
+            upscale: (texture, camera, width, height) => {
                 const view = owner();
                 // light mix of a render with light passes (light-mix.js): its picture instead of the path tracer's
                 if (view.lightMix) texture = view.lightMix.texture() ?? texture;
                 texture = view._filter(texture);
-                texture = view._upscale(texture, camera);
+                texture = view._upscale(texture, camera, width, height);
                 texture = view._fade(texture, camera);
                 // noise map of adaptive sampling over the picture (not while orbiting: no map of that image)
-                return view.noiseMap && engine.adaptiveSampler.hasHeat && !view._motion ? engine.adaptiveSampler.overlay(texture) : texture;
+                chainOutput = view.noiseMap && engine.adaptiveSampler.hasHeat && !view._motion ? engine.adaptiveSampler.overlay(texture) : texture;
+                return chainOutput;
             },
         };
         // the denoise waits until the guide kernel is compiled (_prepareDenoiser)
@@ -460,7 +460,7 @@ export class PathTracingView {
             if (denoiser.complete || denoiser.running || denoiser._failed) return denoiser.texture;
             // OIDN's guides, traced like the image (the library's update would take them from the megakernel)
             const guides = engine.denoiseGuides;
-            guides.trace(renderer, pt._bvhData, target.width, target.height, pt.camera);
+            guides.trace(renderer, pt, target.width, target.height, pt.camera);
             denoiser.denoise(target, guides.albedo, guides.normal).catch(err => {
                 denoiser._failed = true;   // reported once – no new pass until a reset (as the library's update)
                 console.warn('[Pathtracer] denoise failed:', err?.message || err);
@@ -680,14 +680,15 @@ export class PathTracingView {
             // the page's engine for this view (another player's HQ stops; not while that one holds it – stays not ready)
             if (!this.claim()) return;
             // path tracer usually preloaded already; the environment table comes from a worker
-            await Promise.all([this.load(), prepareEnvCdf(scene.environment)]);
+            await this.load();
             // wait one frame so the status display becomes visible (hidden tab – render client: no frames, no display)
             if (!document.hidden) await new Promise(resolve => requestAnimationFrame(resolve));
             if (!this.owner) return;   // another player took the engine meanwhile
             const t0 = performance.now();
-            this.pathTracer.setScene(scene, camera);
+            // (async since 0.0.29: the scene data are written once its BVHs are built – the steps below need the new scene)
+            await this.pathTracer.setScene(scene, camera);
+            if (!this.owner) return;
             this._causticsVersion++;
-            this._atlasCapacity = this._atlasInfoLength();   // texture slots the pipeline was built with (atlasCapacityPatch)
             this._motionReady = false;   // new scene data: Kuwahara until the denoiser's shaders are compiled for it
             // switch only now: useMegakernel() needs the camera and BVH data of the scene
             if (PATHTRACING.megakernel && !this._megakernel) {
@@ -829,32 +830,20 @@ export class PathTracingView {
         this._applyClamp({ lamps: true });
     }
 
-    // scene.environment / background changed. A new environment first gets its importance-sampling table
-    // in a worker (the path tracer keeps the previous one until then); otherwise applied at once.
-    // Small textures (HDRI editor while dragging a pin: 512 × 256, several per second) at once – the library
-    // computes their table in a few ms; through the worker every new one dropped the previous preparation, the
-    // path tracer only showed the change once the mouse stood still.
+    // scene.environment / background changed: the library builds the importance-sampling table on the GPU (fast also
+    // for a 4K HDRI – the worker of 0.0.28 times is gone)
     updateEnvironment() {
         if (!this.ready) return;
-        const token = ++this._envToken;
-        const env = this.pathTracer.scene.environment;
-        const small = env?.image?.width * env?.image?.height <= SMALL_ENV_PIXELS;
-        if (small || isEnvCdfReady(env)) { this.pathTracer.updateEnvironment(); this._applyClamp(); return; }
-        prepareEnvCdf(env).then(() => {
-            if (token === this._envToken && this.ready) { this.pathTracer.updateEnvironment(); this._applyClamp(); }
-        });
+        this.pathTracer.updateEnvironment();
+        this._applyClamp();
     }
 
-    // Only intensity/rotation of environment and background changed: apply the parameters without
-    // updateEnvironment() – that clones the textures and rebuilds the importance sampling table
-    // (4k HDRI: 8 million pixels on the CPU -> stutter while dragging the sliders)
+    // Only intensity/rotation of environment and background changed: the library's updateEnvironment() rebuilds a
+    // texture only when it changed (its importance table on the GPU), the parameters always – cheap while dragging
     updateEnvironmentParams() {
         if (!this.ready) return;
-        const pt = this.pathTracer, scene = pt.scene;
-        pt._pathTracer.setEnvironmentParams(scene.environmentIntensity, scene.environmentRotation);
-        pt._pathTracer.setBackgroundParams(scene.backgroundIntensity, scene.backgroundRotation, scene.backgroundBlurriness);
         this._applyClamp();
-        pt.reset();
+        this.pathTracer.updateEnvironment();   // (restarts the picture)
     }
 
     updateMaterials() {
@@ -863,12 +852,6 @@ export class PathTracingView {
         this.pathTracer.updateMaterials();
         this._applyClamp({ lamps: true });   // glowing materials
         this._updateFeatures();
-        // more textures than the pipeline has slots for (atlasCapacityPatch, astro.config.mjs): the placements of the
-        // new ones would never reach the shader – rebuild the scene instead of drawing the wrong part of the atlas
-        if (this._atlasInfoLength() > (this._atlasCapacity ?? Infinity)) {
-            debugLog('[Pathtracer] texture atlas grew beyond its slots – rebuilding the scene');
-            this.setScene(this.pathTracer.scene, this.pathTracer.camera);
-        }
     }
 
     // the kernel for the features the materials need now (kernel-features.js – collected while updateMaterials packed
@@ -890,10 +873,6 @@ export class PathTracingView {
         }
         debugLog(`[Pathtracer] kernel features: ${kernelFeatures.key()}`);
         pt.reset();
-    }
-
-    _atlasInfoLength() {
-        return this.pathTracer._bvhData?.textureAtlas?.textureInfo.length ?? 0;
     }
 
     reset() {
@@ -926,7 +905,7 @@ export class PathTracingView {
         try {
             // renderSample() initialises the material on its first call – a region may come first (kernel nodes)
             this.onUse?.();
-            if (!pt.material.initialized) { pt.material.init(this.renderer); pt.material.initialized = true; }
+            { const shading = pt.getShadingModel(); if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; } }
             camera.aspect = fullW / fullH;
             camera.setViewOffset(fullW, fullH, x, y, w, h);
             setTextureLodCamera(camera, this.textureLod, h / fullH);   // a pixel of the full picture
@@ -994,14 +973,19 @@ export class PathTracingView {
             const bytes = await there.accel.readTexture(there.gpu, w, h);
             return new Float32Array(bytes.slice().buffer);
         }
-        const raw = await this.renderer.backend.copyTextureToBuffer(texture, 0, 0, w, h, 0);
-        // three r187 already drops the row padding (copyTextureToBuffer); r186 returned the padded rows – removing it
-        // again shifted every row for widths that are no multiple of 16 (buckets at the image edge, snapshots)
-        if (raw.length === w * h * 4) return raw;
-        const row = Math.ceil(w * 16 / 256) * 64;   // floats per padded row
-        if (row === w * 4) return raw.slice(0, w * h * 4);
+        // the library's output: one float layer per channel (r, g, b, a – three-gpu-pathtracer 0.0.29+) – read each
+        // layer and interleave them to RGBA
+        const backend = this.renderer.backend;
+        const layers = await Promise.all([0, 1, 2, 3].map(l => backend.copyTextureToBuffer(texture, 0, 0, w, h, l)));
         const out = new Float32Array(w * h * 4);
-        for (let r = 0; r < h; r++) out.set(raw.subarray(r * row, r * row + w * 4), r * w * 4);
+        const row = Math.ceil(w * 4 / 256) * 64;   // floats per padded row (should three return the row padding)
+        layers.forEach((raw, c) => {
+            const padded = raw.length !== w * h;
+            for (let y = 0; y < h; y++) {
+                const from = padded ? y * row : y * w;
+                for (let x = 0; x < w; x++) out[(y * w + x) * 4 + c] = raw[from + x];
+            }
+        });
         return out;
     }
 
@@ -1018,7 +1002,8 @@ export class PathTracingView {
         if (!this.ready) throw new Error('path tracer not ready');
         this.onUse?.();
         const pt = this.pathTracer, backend = pt._pathTracer, gpu = this.renderer.backend;
-        if (!pt.material.initialized) { pt.material.init(this.renderer); pt.material.initialized = true; }
+        const shading = pt.getShadingModel();
+        if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; }
         // what the next frame would take over and restart with (the view traced nothing yet – holdKernel): the kernel
         // variant render() picks (a pass job's – holdPassKernel), the camera, the size
         backend.kernel?.setLightPasses?.(this._passHold === true);
@@ -1027,11 +1012,16 @@ export class PathTracingView {
         pt.setSize(w, h);
         backend.setSize(w, h);
         pt.reset();   // clears the targets (creates them on the GPU) and the denoiser
-        const write = (texture, array, bytesPerTexel) => gpu.device.queue.writeTexture({ texture: gpu.get(texture).texture }, array,
+        const write = (texture, array, bytesPerTexel, layer = 0) => gpu.device.queue.writeTexture({ texture: gpu.get(texture).texture, origin: { x: 0, y: 0, z: layer } }, array,
             { bytesPerRow: w * bytesPerTexel, rowsPerImage: h }, { width: w, height: h });
-        write(backend.outputTarget, data, 16);
-        write(backend.prevOutputTarget, data, 16);
-        write(backend.sampleCountTarget, new Uint32Array(w * h).fill(samples), 4);
+        // the output: one float layer per channel (three-gpu-pathtracer 0.0.29+)
+        const channel = new Float32Array(w * h);
+        for (let c = 0; c < 4; c++) {
+            for (let i = 0; i < w * h; i++) channel[i] = data[i * 4 + c];
+            write(backend.outputTarget, channel, 4, c);
+        }
+        // every pixel dispatched and at the sample count (the library's tally counts it finished – denoiser, complete)
+        write(backend.sampleCountTarget, new Uint32Array(w * h).fill((SAMPLE_DISPATCHED_FLAG | samples) >>> 0), 4);
         const budget = backend.frameBudget;
         backend.frameBudget = w * h;
         this.renderer.compute = () => {};   // the rounds' only dispatch is the kernel's
@@ -1043,7 +1033,7 @@ export class PathTracingView {
             this._injecting = false;
             backend.frameBudget = budget;
         }
-        pt._lastSampleCounts = { min: samples, max: samples, avg: samples, samplesPerSecond: 0 };
+        pt._lastSampleCounts = { min: samples, max: samples, avg: samples, finished: 1, samplesPerSecond: 0, renderTime: 0, elapsedTime: 0 };
         this._injected = this._restarts;
         this._restarted = false;   // no first sample (it would build the kernel)
         this._holdShown = false;
@@ -1085,7 +1075,7 @@ export class PathTracingView {
         (async () => {
             const pt = this.pathTracer;
             const guides = this.denoiseGuides;
-            guides.trace(this.renderer, pt._bvhData, mix.width, mix.height, pt.camera);
+            guides.trace(this.renderer, pt, mix.width, mix.height, pt.camera);
             const unet = await d._initUNet(true);
             if (abort.signal.aborted) return;
             await mix.denoise(unet, guides.albedo, guides.normal, {
@@ -1121,7 +1111,7 @@ export class PathTracingView {
         this.onUse?.();
         const pt = this.pathTracer, backend = pt._pathTracer;
         if (!backend.kernel?.setLightPasses) return;
-        if (!pt.material.initialized) { pt.material.init(this.renderer); pt.material.initialized = true; }
+        { const shading = pt.getShadingModel(); if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; } }
         this.regionBusy = true;
         try {
             if (!backend.kernel.setLightPasses(true)) return;   // already the variant (its node compiled)
@@ -1321,7 +1311,7 @@ export class PathTracingView {
         try {
             const own = this._ownCompile = [];
             const size = pt._pathTracer.getSize(new Vector2());
-            const { kernel, dispatch } = this.denoiseGuides.update(key, Math.max(size.x, 1), Math.max(size.y, 1), pt.camera);
+            const { kernel, dispatch } = this.denoiseGuides.update(pt, Math.max(size.x, 1), Math.max(size.y, 1), pt.camera);
             this.renderer.compute(kernel, dispatch);
             job = Promise.all(own);
             this._trackCompile('denoiseGuides', job);
@@ -1358,7 +1348,7 @@ export class PathTracingView {
             // field …); while orbiting every frame
             if (this._motion || spp < s.spp || s.w !== w || s.h !== h || s.k !== lens.k || s.jx !== jitter.x || s.jy !== jitter.y
                 || !s.view.equals(camera.matrixWorld) || !s.proj.equals(camera.projectionMatrix)) {
-                this.guides.trace(this.renderer, pt._bvhData, w, h, camera);
+                this.guides.trace(this.renderer, pt, w, h, camera);
                 s.view.copy(camera.matrixWorld);
                 s.proj.copy(camera.projectionMatrix);
                 Object.assign(s, { w, h, k: lens.k, jx: jitter.x, jy: jitter.y });
@@ -1380,13 +1370,13 @@ export class PathTracingView {
     // frames instead of FSR's upscale of the reduced image. Otherwise FSR (if switched on), and as long as the image
     // that refines (or accumulates while the mouse is held still) has few samples, the history fades over it
     // (_seedWeight) – the samples of orbiting are not thrown away at the release.
-    _upscale(texture, camera) {
+    _upscale(texture, camera, width, height) {
         const up = this.motionUpscaler;
         if (this._taauActive() && this._taauFresh()) {
             return up.accumulate(texture, { guides: this.guides, camera: this.pathTracer.camera, lens: fisheyeParams(),
                 jitter: PT_MOTION.jitter.value });
         }
-        if (this.upscaleEnabled) texture = this.upscaler.upscale(texture, camera);
+        if (this.upscaleEnabled) texture = this.upscaler.upscale(texture, camera, width, height);
         const seed = this._seedWeight(camera);
         return seed > 0 ? up.blend(texture, seed) : texture;
     }
@@ -1505,7 +1495,7 @@ export class PathTracingView {
             const w = Math.max(source.image?.width ?? source.width ?? 1, 1), h = Math.max(source.image?.height ?? source.height ?? 1, 1);
             // the guide kernel: its first dispatch creates the pipeline – asynchronously (_ownCompile), skipped meanwhile
             const own = this._ownCompile = [];
-            const { kernel, dispatch } = this.guides.update(key, w, h, pt.camera);
+            const { kernel, dispatch } = this.guides.update(pt, w, h, pt.camera);
             this.renderer.compute(kernel, dispatch);
             this._ownCompile = null;
             this._filterState.w = 0;   // trace the guides again at the first use
@@ -1637,9 +1627,9 @@ export class PathTracingView {
             for (let i = 1; i < this.motion.samples; i++) pt._pathTracer.update();
         }
         // restart in the render loop, right before the next sample
-        if (this._applyCamera() && this._fullFirst && pt.material?.initialized) { this._renderFirstSample(); this._restarted = false; }
+        if (this._applyCamera() && this._fullFirst && pt.getShadingModel()?.initialized) { this._renderFirstSample(); this._restarted = false; }
         // (not before the library's first renderSample(): it initialises the material the kernel is built from)
-        if (this._restarted && !this._motion && pt.material?.initialized) {
+        if (this._restarted && !this._motion && pt.getShadingModel()?.initialized) {
             this._restarted = false;
             if (!this._fullFirst) {
                 this._fullFirst = true;
@@ -1783,11 +1773,8 @@ export class PathTracingView {
         if (!this._pendingCameraUpdate) return false;
         this._pendingCameraUpdate = false;
         const pt = this.pathTracer;
-        // only the parameters: updateEnvironment() would rebuild the environment (importance sampling)
-        if (this.backgroundFollowsCamera) {
-            const { scene } = pt;
-            pt._pathTracer.setBackgroundParams(scene.backgroundIntensity, scene.backgroundRotation, scene.backgroundBlurriness);
-        }
+        // the background's rotation follows the camera (updateEnvironment: only the parameters, the textures stayed)
+        if (this.backgroundFollowsCamera) pt.updateEnvironment();
         pt.updateCamera();
         return true;
     }

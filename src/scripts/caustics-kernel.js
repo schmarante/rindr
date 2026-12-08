@@ -18,13 +18,21 @@
 // Anything else ends the photon: after at least one caster face it is deposited – flux as fixed point (× FIXED) into the
 // cell's slot (key claimed by compare-exchange, linear probing, CAUSTICS_PROBES slots; a full table drops the photon).
 import { Vector3, Vector4, Matrix3, Matrix4, Quaternion, StorageBufferAttribute, Box3, Sphere, DataUtils, HalfFloatType } from 'three/webgpu';
-import { uniform, globalId, storage } from 'three/tsl';
+import { uniform, globalId, storage, wgslFn } from 'three/tsl';
 import { proxy, proxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
-import { applyDispersionFunc, dispersionColorWeightFunc, transmissionAttenuationFunc, DISPERSION_MIN_WAVELENGTH, DISPERSION_MAX_WAVELENGTH } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
+import { applyDispersionFunc, dispersionColorWeightFunc, DISPERSION_MIN_WAVELENGTH, DISPERSION_MAX_WAVELENGTH } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
 import { CAUSTICS, CAUSTICS_HASH, CAUSTICS_PROBES, CAUSTICS_MIRROR } from './caustics.js';
 import { isMirror } from './kernel-features.js';
 import { EMITTERS, EMITTER_TABLE, MAX_EMITTERS } from './emitters.js';
+
+// Beer–Lambert absorption through glass for the photons (the library absorbs on its medium stack since 0.0.29 and no
+// longer offers this helper)
+const transmissionAttenuationFunc = wgslFn( /* wgsl */ `
+	fn transmissionAttenuation( dist: f32, attColor: vec3f, attDist: f32 ) -> vec3f {
+		return pow( attColor, vec3f( dist / attDist ) );
+	}
+` );
 
 const FIXED = 32;          // grid units per photon of weight 1 (stochastic rounding – a cell overflows after ~1e8 photons)
 const WORKGROUP = 64;

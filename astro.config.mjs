@@ -1,4 +1,5 @@
 // @ts-check
+import { ported } from './src/scripts/pt-ported.js';
 import { defineConfig } from 'astro/config';
 import { loadEnv } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
@@ -2277,6 +2278,39 @@ ${m}${tab}rindrTexLod = vec3f( 0.0 );   // rindr-texture-lod: shadow rays and al
 // .env is not loaded into process.env for the config itself (prefix '' = all keys, read here only)
 const fileEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
 
+// Megakernel progress (three-gpu-pathtracer 0.0.29+ counts it only in a local variable of its render task): the
+// samples every pixel has completed and the share of the current sample's tiles – RINDR reads both (_completedSamples,
+// _tileProgress: first sample in one go, regions, injected pictures, motion samples). Fails loudly if the library
+// changed – check on every update.
+function progressPatch() {
+  return {
+    name: 'rindr-progress',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/MegaKernelPathTracer.js')) return null;
+      const once = (from, to) => {
+        if (code.split(from).length !== 2) this.error(`rindr-progress: "${from}" not found exactly once in MegaKernelPathTracer.js (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, () => to);
+      };
+      once('let completedSamples = 0;', 'let completedSamples = 0;\n\t\tthis._completedSamples = 0;\n\t\tthis._tileProgress = 0;');
+      once('updateDispatches ++;', 'updateDispatches ++;\n\t\t\t\t\tthis._tileProgress = ( x * tiles.y + y + 1 ) / tileCount;');
+      once('completedSamples ++;', 'completedSamples ++;\n\t\t\tthis._completedSamples = completedSamples;\n\t\t\tthis._tileProgress = 0;');
+      return { code, map: null };
+    },
+  };
+}
+
+// the path tracer's patches in their order (later ones build on earlier ones); only those ported to three-gpu-pathtracer
+// 0.0.30 run (src/scripts/pt-ported.js – runtime code checks the same list). Dropped for good because the library does
+// it now: cameraRayPatch, atlasCapacityPatch, emittersPatch, the env-CDF and frame-budget parts of pathTracerPerfPatch.
+const PT_PATCHES = [
+  ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['pathTracerPerf', pathTracerPerfPatch], ['bucket', bucketPatch], ['ptStandIn', ptStandInPatch],
+  ['openPbr', openPbrPatch], ['medium', mediumPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
+  ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
+  ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['glassSplit', glassSplitPatch], ['nanGuard', nanGuardPatch],
+  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['lightPasses', lightPassesPatch], ['curves', curvesPatch],
+];
+
 export default defineConfig({
   // Sub directory on the server: BASE_PATH=/rindr/ npm run build (default: domain root).
   // All runtime paths use import.meta.env.BASE_URL or are relative.
@@ -2292,12 +2326,16 @@ export default defineConfig({
     headers: isolationHeaders,
   },
   vite: {
-    plugins: [tailwindcss(), threeCompileStatePatch(), cameraRayPatch(), shadowCatcherPatch(), pathTracerPerfPatch(), atlasCapacityPatch(), bucketPatch(), ptStandInPatch(), openPbrPatch(), mediumPatch(), glassBouncesPatch(), motionJitterPatch(), cloudPatch(), gaussianPatch(), woolPatch(), soapPatch(), edgesPatch(), emittersPatch(), glassShadowPatch(), causticsPatch(), glassSplitPatch(), nanGuardPatch(), adaptivePatch(), textureLodPatch(), lightPassesPatch(), curvesPatch()],
+    // three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10.0 (update in progress – docs/pathtracer.md "Update 0.0.30"): only the
+    // patches ported to the new kernels run; the others follow one by one (PT_PATCHES_PENDING, in the old order)
+    plugins: [tailwindcss(), threeCompileStatePatch(), ...PT_PATCHES.filter(([name]) => ported(name)).map(([, patch]) => patch())],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },
     // bundle analysis: SOURCEMAP=1 npm run build → bytes per source module from the maps (CLAUDE.md "Bundle")
     build: {
+      // NOMINIFY=1: readable names in stack traces and profiles (debugging only)
+      ...(process.env.NOMINIFY ? { minify: false } : {}),
       sourcemap: !!process.env.SOURCEMAP,
       rolldownOptions: {
         onLog(level, log, handler) {

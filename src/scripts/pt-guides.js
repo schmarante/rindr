@@ -41,8 +41,10 @@
 // half the light is gone, its shortest axis as normal, its colour as albedo.
 import { StorageTexture, FloatType, HalfFloatType, RGBAFormat, NearestFilter, Matrix4, Vector2 } from 'three/webgpu';
 import { uniform, globalId, textureStore } from 'three/tsl';
-import { proxy, proxyFn, wgslTagFn, rayStruct, ndcToCameraRay } from 'three-mesh-bvh/webgpu';
+import { proxy, proxyFn, wgslTagFn, wgslTagCode, rayStruct, ndcToCameraRay } from 'three-mesh-bvh/webgpu';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
+import { hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { ported } from './pt-ported.js';
 import { FISHEYE_RAY } from './fisheye.js';
 import { EDGE_WGSL } from './materials/edges.js';
 import { WOOL_PT } from './materials/wool-pt.js';
@@ -52,7 +54,6 @@ import { GRID_MEDIA, GRID_SLOTS } from './volumes/grid-volumes.js';
 import { GRID_PT } from './volumes/grid-pt.js';
 
 const S = SPLAT_PT;
-const _rotation = new Matrix4();   // camera rotation without its position (camera rays, see the guide kernel)
 
 // splat volume along a stretch of the ray (o + d·t, t < segment), optical depth `tau` so far: x = distance where it
 // reaches ln 2 (−1: not on this stretch), y = optical depth at the end of the stretch. Steps of 1/256 of the box.
@@ -259,6 +260,7 @@ export class GuideKernel {
 
         const p = this.params = {
             bvhData: { value: null },
+            shadingModel: { value: null },   // the path tracer's (materials, surface record)
             globalIdBand: globalId,
             positionTarget: textureStore(this.position).toWriteOnly(),
             idsTarget: textureStore(this.ids).toWriteOnly(),
@@ -266,7 +268,7 @@ export class GuideKernel {
             albedoTarget: textureStore(this.albedo).toWriteOnly(),
             size: uniform(new Vector2()),
             rowOffset: uniform(0, 'uint'),   // first row of this band (dispatches in bands, see update())
-            invViewProj: uniform(new Matrix4()),
+            projInverse: uniform(new Matrix4()),
             cameraWorld: uniform(new Matrix4()),
             cocScale: uniform(0),           // aperture radius · focal length in pixels (0 = no depth of field)
             invFocus: uniform(0),           // 1 / focus distance
@@ -284,7 +286,7 @@ export class GuideKernel {
         const raycastOutput = proxy('bvhData.value.fns.raycastFirstHit.outputType', p);
         const raycastFirstHit = proxyFn('bvhData.value.fns.raycastFirstHit', p);
         const sampleTrianglePoint = proxyFn('bvhData.value.fns.sampleTrianglePoint', p);
-        const getSurfaceRecord = proxyFn('bvhData.value.fns.getSurfaceRecord', p);
+        const getSurfaceRecord = proxyFn('shadingModel.value.fns.getSurfaceRecord', p);
 
         // same vertex/surface setup as the megakernel (PathTracerMegaKernel.js)
         const shader = wgslTagFn/* wgsl */`
@@ -297,8 +299,8 @@ export class GuideKernel {
 
                 }
 
-                let transforms = &${ proxy('bvhData.value.storage.transforms', p) };
-                let materials = &${ proxy('bvhData.value.storage.materials', p) };
+                let transforms = &${ proxy('bvhData.value.storage.objects', p) };
+                let materials = &${ proxy('shadingModel.value.storage.materials', p) };
 
                 let camPos = ( ${ p.cameraWorld } * vec4f( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
                 let forward = normalize( ( ${ p.cameraWorld } * vec4f( 0.0, 0.0, - 1.0, 0.0 ) ).xyz );
@@ -330,9 +332,8 @@ export class GuideKernel {
                     let isFisheye = ${ FISHEYE_RAY }( ndc, ${ p.cameraWorld }, &ray );
                     if ( ! isFisheye ) {
 
-                        // relative to the camera, its position added afterwards (precision far away – rindr-camera-ray)
-                        ray = ${ ndcToCameraRay }( ndc, ${ p.invViewProj } );
-                        ray.origin += ( ${ p.cameraWorld } * vec4f( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+                        // (precise far from the origin – three-mesh-bvh works in camera space)
+                        ray = ${ ndcToCameraRay }( ndc, ${ p.cameraWorld }, ${ p.projInverse } );
 
                     }
                     ray.direction = normalize( ray.direction );
@@ -480,18 +481,17 @@ export class GuideKernel {
 
                         // cloud volume box (clouds.js) / splat volume (splat-volume.js): no surface – the guides show what
                         // lies behind (the box's faces made the denoiser draw a bright rectangle)
-                        if ( materialInfo.fogVolume == 3 || materialInfo.fogVolume == 6 ) {
+                        if ( ${ ported('ptStandIn') ? '' : 'false && ' }( materialInfo.fogVolume == 3 || materialInfo.fogVolume == 6 ) ) {
 
                             ray.origin = ${ offsetRayOriginFunc }( ray.origin + ray.direction * hit.dist, ray.direction, hit.normal );
                             continue;
 
                         }
 
-                        materialInfo.color *= objectInfo.color.rgb;
-                        materialInfo.opacity *= objectInfo.color.a;
-
-                        var vertexData = ${ sampleTrianglePoint }( hit.barycoord, hit.indices.xyz );
-                        // rounded edges (edges.js): the same bent normal as the megakernel (rindr-edges)
+                        var vertexData = ${ sampleTrianglePoint }( hit.barycoord, hit.indices.xyz, objectInfo.attributesOffset );
+                        // rounded edges (edges.js): the same bent normal as the megakernel (rindr-edges – its record fields
+                        // exist only with the patch)
+                        ${ ported('edges') ? wgslTagCode/* wgsl */`
                         if ( materialInfo.anisotropyRotation != 0.0 && materialInfo.anisotropy == 0.0 ) {
 
                             let edScale = ( length( objectInfo.matrixWorld[ 0 ].xyz ) + length( objectInfo.matrixWorld[ 1 ].xyz ) + length( objectInfo.matrixWorld[ 2 ].xyz ) ) / 3.0;
@@ -499,32 +499,41 @@ export class GuideKernel {
                             materialInfo.anisotropyRotation = 0.0;
 
                         }
-                        vertexData.normal = normalize( transpose( objectInfo.inverseMatrixWorld ) * vertexData.normal );
+                        ` : '' }
+                        vertexData.normal = normalize( transpose( objectInfo.inverseMatrixWorld ) * vec4f( vertexData.normal.xyz, 0.0 ) );
                         vertexData.tangent = vec4f( ( objectInfo.matrixWorld * vec4f( vertexData.tangent.xyz, 0.0 ) ).xyz, vertexData.tangent.w );
-                        vertexData.position = objectInfo.matrixWorld * vertexData.position;
+                        vertexData.position = ( objectInfo.matrixWorld * vec4f( vertexData.position, 1.0 ) ).xyz;
                         // hair (curves/): the hit lies on the cylinder (the triangle gives its axis point)
-                        if ( objectInfo.rindrCurve != 0u ) {
+                        if ( ${ ported('curves') ? 'objectInfo.rindrCurve != 0u' : 'false' } ) {
 
-                            vertexData.position = vec4f( ray.origin + ray.direction * hit.dist, 1.0 );
+                            vertexData.position = ray.origin + ray.direction * hit.dist;
                             vertexData.normal = vec4f( hit.normal, 0.0 );
 
                         }
                         // wool (wool-pt.js): fibre hits at the fibre, coloured like the path tracer shades them – the
                         // denoiser keeps the fibres (with the surface's normal and colour it smeared them)
-                        if ( materialInfo.fogVolume == 4 ) {
+                        if ( ${ ported('wool') ? '' : 'false && ' }materialInfo.fogVolume == 4 ) {
 
                             let woolHit = ray.origin + ray.direction * hit.dist;
                             let woolShade = ${ WOOL_PT.shade }( woolHit, vertexData.position.xyz, objectInfo.inverseMatrixWorld, ray.direction, max( materialInfo.iridescenceThicknessMinimum, 1e-9 ) );
                             if ( woolShade.x > 0.0 ) {
 
-                                vertexData.position = vec4f( woolHit, 1.0 );
+                                vertexData.position = woolHit;
                                 vertexData.normal = vec4f( hit.normal, 0.0 );
 
                             }
                             materialInfo.color *= woolShade.y;
 
                         }
-                        let surface = ${ getSurfaceRecord }( materialInfo, vertexData, hit.side, hit.normal, - ray.direction, 0.0 );
+                        var hitRecord = ${ hitRecordStruct }();
+                        hitRecord.barycoord = hit.barycoord;
+                        hitRecord.objectIndex = i32( hit.objectIndex );
+                        hitRecord.normal = hit.normal;
+                        hitRecord.side = hit.side;
+                        hitRecord.indices = hit.indices.xyz;
+                        hitRecord.dist = hit.dist;
+                        hitRecord.bounce = chain;
+                        let surface = ${ getSurfaceRecord }( materialInfo, objectInfo.color, vertexData, hitRecord, - ray.direction, 0.0 );
 
                         if ( firstDepth < 0.0 ) {
 
@@ -640,7 +649,9 @@ export class GuideKernel {
 
     /** Shader source changes (new scene data): build a new compute node */
     _build() {
-        const node = this._fn.context({});
+        // the build context of the path tracer's kernels: the shading model's functions take their parts from it
+        // (contextProxy – bvhData, shadingModel, random …)
+        const node = this._fn.context({ ...this._context });
         node.parameters = this._fn.parameters;
         this.kernel = node.computeKernel([8, 8, 1]);
     }
@@ -650,8 +661,8 @@ export class GuideKernel {
      * scene (rays through mirrors/glass) could take longer than the GPU watchdog allows (Windows TDR ~2 s:
      * DXGI_ERROR_DEVICE_HUNG, the WebGPU device is lost). Each band is its own dispatch.
      */
-    trace(renderer, bvhData, width, height, camera, bandPixels = 262_144) {
-        const { kernel } = this.update(bvhData, width, height, camera);
+    trace(renderer, pathTracer, width, height, camera, bandPixels = 262_144) {
+        const { kernel } = this.update(pathTracer, width, height, camera);
         bandPixels /= Math.max(this.samples / 4, 1);   // OIDN guides: several rays per pixel (cheap first hits)
         const rows = Math.max(8, Math.floor(bandPixels / Math.max(width, 1) / 8) * 8);
         for (let y = 0; y < height; y += rows) {
@@ -663,15 +674,19 @@ export class GuideKernel {
     /**
      * Prepare the kernel for the path tracer's current scene data + size + camera. Returns the compute node to
      * dispatch and its dispatch size (one band from row 0 – trace() covers the whole image).
-     * @param {object} bvhData path tracer scene data (megakernel's bvhData)
+     * @param {object} pathTracer the WebGPUPathTracer (its scene data and shading model)
      */
-    update(bvhData, width, height, camera) {
+    update(pathTracer, width, height, camera) {
         const p = this.params;
-        // new scene data, or its ray test built anew (kernel features: wool added or removed – pathtracer.js)
-        if (bvhData !== this._bvhData || bvhData.fns.raycastFirstHit !== this._raycast) {
+        const bvhData = pathTracer._bvhData, shadingModel = pathTracer.getShadingModel();
+        // new scene data or shading model, or its ray test built anew (kernel features: wool added or removed – pathtracer.js)
+        if (bvhData !== this._bvhData || shadingModel !== this._shadingModel || bvhData.fns.raycastFirstHit !== this._raycast) {
             this._bvhData = bvhData;
+            this._shadingModel = shadingModel;
             this._raycast = bvhData.fns.raycastFirstHit;
             p.bvhData.value = bvhData;
+            p.shadingModel.value = shadingModel;
+            this._context = pathTracer._pathTracer?.kernel?.context ?? { bvhData, shadingModel };
             this._build();
         }
         if (this._size.x !== width || this._size.y !== height) {
@@ -686,7 +701,7 @@ export class GuideKernel {
         }
         p.size.value.set(width, height);
         camera.updateMatrixWorld();
-        p.invViewProj.value.multiplyMatrices(_rotation.copy(camera.matrixWorld).setPosition(0, 0, 0), camera.projectionMatrixInverse);
+        p.projInverse.value.copy(camera.projectionMatrixInverse);
         p.cameraWorld.value.copy(camera.matrixWorld);
         // depth of field (PhysicalCamera: aperture radius bokehSize · 0.5e-3, as in the library's camera shim)
         const radius = (camera.bokehSize ?? 0) * 0.5e-3;
