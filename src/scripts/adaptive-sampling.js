@@ -12,20 +12,24 @@
 // Decision per block of 8 × 8 pixels, after every full sample from `minSamples` on (two small kernels):
 //   1. per block the largest error of its pixels (pixels below minSamples: always active)
 //   2. a block stays active while it or one of its 8 neighbours is above the threshold (no hard seams between
-//      finished and refined blocks); a finished block marks its pixels as done – the top bit of the sample count, the
-//      megakernel returns for them at once (a whole workgroup of done pixels costs next to nothing)
-// Counters (active blocks, sum of samples) come back asynchronously – no active block left: the image is finished
-// (pathtracer.js _adaptiveCycle). Noise map: per pixel finished blocks blue → green by their share of the maximum
+//      finished and refined blocks); a finished block sets its pixels' sample count to the maximum – as the library
+//      does for pixels its camera declines: the megakernel returns for them at once (a whole workgroup of done pixels
+//      costs next to nothing), and the library's tally counts them finished (its denoiser and 'complete' follow without
+//      a patch). The block keeps the true count (`doneAt`) for the noise map and the mean shown in the status.
+// Counters (active blocks, sum of samples, pixels) come back asynchronously – no active block left: the image is
+// finished (pathtracer.js _adaptiveCycle). Noise map: per pixel finished blocks blue → green by their share of the maximum
 // samples, active ones orange; shown over the picture (overlay()). With the map on it is computed from the second sample
 // on (nothing marked done before minSamples – the early estimate is coarse, but shows at once where it is noisy).
 import * as THREE from 'three/webgpu';
 import { uniform, globalId, textureStore, storage, texture, screenUV, mix, vec3, vec4, dot, float } from 'three/tsl';
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
+import { SAMPLE_DISPATCHED_FLAG, SAMPLE_COUNT_MASK } from 'three-gpu-pathtracer/src/webgpu/constants.js';
 import { BUCKET_DATA, BUCKET_FLOATS, bucketBuffer } from './distributed/bucket.js';
 import { LIGHT_PASSES } from './light-passes.js';
 import { compileAsync } from './shader-compile.js';
 
-export const DONE_FLAG = 0x80000000;
+// the library's sample count target (three-gpu-pathtracer 0.0.29+): flags in the top bits – a pixel without
+// SAMPLE_DISPATCHED_FLAG never took a camera ray (its camera declines it: stored as the maximum without the flag)
 const BLOCK = 8;
 
 export const ADAPTIVE = {
@@ -73,14 +77,16 @@ export class AdaptiveSampler {
         this._blocks = new THREE.Vector2();
         this._blockErr = new THREE.StorageBufferAttribute(new Float32Array(1), 1);
         this._blockErrNode = storage(this._blockErr, 'float');
-        this._counters = new THREE.StorageBufferAttribute(new Uint32Array(2), 1);
-        this._countersNode = storage(this._counters, 'uint', 2).toAtomic();
+        this._doneAt = new THREE.StorageBufferAttribute(new Uint32Array(1), 1);   // per block: samples when it finished, 0 active
+        this._doneAtNode = storage(this._doneAt, 'uint');
+        this._counters = new THREE.StorageBufferAttribute(new Uint32Array(3), 1);
+        this._countersNode = storage(this._counters, 'uint', 3).toAtomic();
         this.heat = new THREE.StorageTexture(1, 1);
         this.heat.type = THREE.HalfFloatType;
         this.heat.name = 'Adaptive noise map';
         this.hasHeat = false;   // the map shows the current image (set by run, cleared on a restart)
 
-        const E = this._blockErrNode, C = this._countersNode;
+        const E = this._blockErrNode, C = this._countersNode, D = this._doneAtNode;
         const common = {
             globalId,
             blocks: uniform(new THREE.Vector2()),
@@ -88,19 +94,26 @@ export class AdaptiveSampler {
             maxSamples: uniform(32, 'uint'),
         };
         // 1. largest error per block
-        const pe = this._errParams = { ...common, sampleCountTarget: textureStore(new THREE.StorageTexture(1, 1)).toReadOnly() };
+        // (fresh: the first pass of a render – the blocks' done state of the previous one goes)
+        const pe = this._errParams = { ...common, fresh: uniform(0, 'uint'), sampleCountTarget: textureStore(new THREE.StorageTexture(1, 1)).toReadOnly() };
         this._errKernel = kernelOf(wgslTagFn/* wgsl */`
-            fn compute( globalId: vec3u, blocks: vec2u, minSamples: u32, maxSamples: u32 ) -> void {
+            fn compute( globalId: vec3u, blocks: vec2u, minSamples: u32, maxSamples: u32, fresh: u32 ) -> void {
 
                 if ( globalId.x == 0u && globalId.y == 0u ) {
 
                     atomicStore( &${ C }[ 0 ], 0u );
                     atomicStore( &${ C }[ 1 ], 0u );
+                    atomicStore( &${ C }[ 2 ], 0u );
 
                 }
                 if ( globalId.x >= blocks.x || globalId.y >= blocks.y ) {
 
                     return;
+
+                }
+                if ( fresh != 0u ) {
+
+                    ${ D }[ globalId.y * blocks.x + globalId.x ] = 0u;
 
                 }
                 let dims = textureDimensions( ${ pe.sampleCountTarget } );
@@ -115,8 +128,9 @@ export class AdaptiveSampler {
                             continue;
 
                         }
-                        let c = textureLoad( ${ pe.sampleCountTarget }, p ).r;
-                        if ( ( c & ${ DONE_FLAG }u ) != 0u || c >= maxSamples ) {
+                        // finished (also declined by the camera, or declared done: both at the maximum)
+                        let c = textureLoad( ${ pe.sampleCountTarget }, p ).r & ${ SAMPLE_COUNT_MASK }u;
+                        if ( c >= maxSamples ) {
 
                             continue;
 
@@ -172,10 +186,15 @@ export class AdaptiveSampler {
                     }
 
                 }
-                let own = ${ E }[ globalId.y * blocks.x + globalId.x ];
+                let block = globalId.y * blocks.x + globalId.x;
+                let own = ${ E }[ block ];
                 let refine = worst > threshold;
                 let dims = textureDimensions( ${ pa.sampleCountTarget } );
+                // finishing now: the samples its pixels have (all active pixels of a render have the same count)
+                var doneAt = ${ D }[ block ];
+                let finish = mark != 0u && ! refine && doneAt == 0u;
                 var sum = 0u;
+                var pixels = 0u;
                 for ( var y = 0u; y < ${ BLOCK }u; y ++ ) {
 
                     for ( var x = 0u; x < ${ BLOCK }u; x ++ ) {
@@ -186,15 +205,23 @@ export class AdaptiveSampler {
                             continue;
 
                         }
-                        var c = textureLoad( ${ pa.sampleCountTarget }, p ).r;
-                        if ( mark != 0u && ! refine && ( c & ${ DONE_FLAG }u ) == 0u && c < maxSamples ) {
+                        let raw = textureLoad( ${ pa.sampleCountTarget }, p ).r;
+                        if ( ( raw & ${ SAMPLE_DISPATCHED_FLAG }u ) == 0u ) {
 
-                            c = c | ${ DONE_FLAG }u;
-                            textureStore( ${ pa.sampleCountTarget }, p, vec4u( c ) );
+                            continue;   // declined by the camera (fisheye corners): no samples, not counted
 
                         }
-                        let n = c & ${ DONE_FLAG - 1 >>> 0 }u;
+                        let c = raw & ${ SAMPLE_COUNT_MASK }u;
+                        if ( finish && c < maxSamples ) {
+
+                            doneAt = max( doneAt, c );
+                            textureStore( ${ pa.sampleCountTarget }, p, vec4u( ${ SAMPLE_DISPATCHED_FLAG }u | maxSamples ) );
+
+                        }
+                        // the true count of a finished block's pixels
+                        let n = select( c, min( doneAt, c ), doneAt > 0u );
                         sum += n;
+                        pixels += 1u;
                         // finished: blue (few samples) → green (the maximum); still refining: orange, brighter the
                         // noisier the block itself
                         let share = saturate( f32( n ) / f32( max( maxSamples, 1u ) ) );
@@ -210,12 +237,18 @@ export class AdaptiveSampler {
                     }
 
                 }
+                if ( finish && doneAt > 0u ) {
+
+                    ${ D }[ block ] = doneAt;
+
+                }
                 if ( refine ) {
 
                     atomicAdd( &${ C }[ 0 ], 1u );
 
                 }
                 atomicAdd( &${ C }[ 1 ], sum );
+                atomicAdd( &${ C }[ 2 ], pixels );
 
             }
         `(pa));
@@ -245,17 +278,20 @@ export class AdaptiveSampler {
 
     /**
      * After a full sample: blocks below the threshold are marked done. `sampleCount` = the backend's sample count
-     * target, `size` its size.
+     * target, `size` its size; `fresh`: the first pass of a render (forgets which blocks finished before).
      */
-    run(sampleCount, size, { threshold, minSamples, maxSamples, mark = true }) {
+    run(sampleCount, size, { threshold, minSamples, maxSamples, mark = true, fresh = false }) {
         const r = this.renderer;
         const bx = Math.ceil(size.x / BLOCK), by = Math.ceil(size.y / BLOCK);
         if (this._blocks.x !== bx || this._blocks.y !== by) {
             this._blocks.set(bx, by);
-            const old = this._blockErr;
+            const old = [this._blockErr, this._doneAt];
             this._blockErr = new THREE.StorageBufferAttribute(new Float32Array(bx * by), 1);
             this._blockErrNode.value = this._blockErr;
-            old.dispose();   // its GPU buffer (three.js r187 frees attributes on 'dispose')
+            this._doneAt = new THREE.StorageBufferAttribute(new Uint32Array(bx * by), 1);
+            this._doneAtNode.value = this._doneAt;
+            for (const a of old) a.dispose();   // their GPU buffers (three.js r187 frees attributes on 'dispose')
+            fresh = true;
         }
         if (this.heat.image.width !== size.x || this.heat.image.height !== size.y) {
             const old = this.heat;
@@ -271,6 +307,7 @@ export class AdaptiveSampler {
             p.maxSamples.value = maxSamples;
             p.sampleCountTarget.value = sampleCount;
         }
+        this._errParams.fresh.value = fresh ? 1 : 0;
         this._markParams.threshold.value = threshold;
         this._markParams.mark.value = mark ? 1 : 0;
         const dispatch = [Math.ceil(bx / 8), Math.ceil(by / 8), 1];
@@ -279,10 +316,10 @@ export class AdaptiveSampler {
         this.hasHeat = true;
     }
 
-    /** counters of the last run: { active blocks, blocks, samples (sum over the pixels) } */
+    /** counters of the last run: { active blocks, blocks, samples (sum over the pixels), pixels (with camera rays) } */
     async readCounts() {
         const raw = new Uint32Array(await this.renderer.getArrayBufferAsync(this._counters));
-        return { active: raw[0], blocks: this._blocks.x * this._blocks.y, samples: raw[1] };
+        return { active: raw[0], blocks: this._blocks.x * this._blocks.y, samples: raw[1], pixels: raw[2] };
     }
 
     /** the noise map over `source` (any size) */
@@ -323,6 +360,7 @@ export class AdaptiveSampler {
 
     dispose() {
         this._blockErr.dispose();
+        this._doneAt.dispose();
         this._counters.dispose();
         this.heat.dispose();
         this._overlayTarget.dispose();

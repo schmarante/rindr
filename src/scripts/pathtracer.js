@@ -36,7 +36,8 @@ import { getAccelerator } from './runtime.js';
 
 
 const GLASS_FRINGE_SPREAD = 0.3;   // glass shadow colour fringe 1 = IOR ±15 % from red to blue (real glass ~1 %)
-// paths per dispatch while orbiting: the whole image in one tile (the GPU time is kept by the resolution, _adapt)
+// paths per dispatch while orbiting: the whole image in one tile (the GPU time is kept by the resolution, _adapt);
+// _renderPathTraced lowers it to the image's pixels – one sample per update
 const MOTION_FRAME_BUDGET = 2 ** 30;
 const _size = new Vector2();
 const _adaptiveSize = new Vector2();
@@ -396,8 +397,9 @@ export class PathTracingView {
         pt.setShadingModel(new RindrShadingModel());   // stand-ins, RINDR's kernel features, our special materials (pt-shading.js)
         engine.minSamples = pt.minSamples;
         pt.renderScale = s.renderScale;
-        // read by the library's own size sync (Vite patch in astro.config.mjs) – the same size as _syncSize
-        Object.defineProperty(pt, 'sizeFactor', { get: () => owner().sizeFactor });
+        // the traced size is RINDR's (_syncSize before every sample: renderScale × the HiDPI reduction sizeFactor,
+        // buckets/injected pictures their own) – the library's sync from the canvas knows only renderScale
+        pt.synchronizeRenderSize = false;
         pt.maxSamples = s.maxSamples;
         pt.maxBounces = this.bounces;
         pt.filterGlossyFactor = s.filterGlossyFactor;
@@ -406,9 +408,15 @@ export class PathTracingView {
         pt.dynamicLowRes = false;
         pt.renderDelay = 0;
         pt.fadeDuration = 0;
-        // frame budget and preview size are RINDR's own (_adapt from the GPU time of the dispatches – the library's
-        // timing is off, Vite patch rindr-pathtracer-perf); 0.0.28 would otherwise adapt both itself
+        // frame budget and preview size are RINDR's own (_adapt from the GPU time of the dispatches, _readTimestamps);
+        // the library would otherwise adapt both itself. Its timing is off too: it resolves the compute timestamps
+        // itself when the renderer tracks them – the two readers would take each other's queries (every backend it
+        // creates – useMegakernel makes a new one)
         pt.adaptiveFrameBudget = false;
+        const untimed = () => { pt._pathTracer.canMeasureFrameTime = () => false; };
+        untimed();
+        const useMegakernel = pt.useMegakernel.bind(pt);
+        pt.useMegakernel = value => { useMegakernel(value); untimed(); };
 
         const denoiser = engine.denoiser = new OIDNDenoiser({
             initUNetFromURL: (url, backend, options) => owner()._initUNet(url, backend, options),
@@ -914,7 +922,7 @@ export class PathTracingView {
             { const shading = pt.getShadingModel(); if (!shading.initialized) { shading.init(this.renderer); shading.initialized = true; } }
             camera.aspect = fullW / fullH;
             camera.setViewOffset(fullW, fullH, x, y, w, h);
-            setTextureLodCamera(camera, this.textureLod, h / fullH);   // a pixel of the full picture
+            setTextureLodCamera(camera, this.textureLod, fullH);   // a pixel of the full picture
             setBucketRegion(region);
             backend.setSize(w, h);
             backend.maxSamples = samples;
@@ -1611,7 +1619,6 @@ export class PathTracingView {
     }
 
     _renderPathTraced(pt) {
-        setTextureLodCamera(pt.camera, this.textureLod);   // ray cones of the texture filtering (texture-lod.js)
         // motion over (hold time elapsed): back to full quality, restart
         if (this._motion?.end && performance.now() - this._motion.end > this.motion.holdMs) this._exitMotion();
         // camera (or dragged slider) still while the mouse stays pressed: full quality already – every sample from now
@@ -1630,7 +1637,15 @@ export class PathTracingView {
             console.warn(`[Pathtracer] resolution ${pt.renderScale} left behind, back to ${this._settings.renderScale}`);
             pt.renderScale = this._settings.renderScale;
         }
-        this._syncSize();
+        const traced = this._syncSize();
+        setTextureLodCamera(pt.camera, this.textureLod, traced.h);   // ray cones of the texture filtering (texture-lod.js)
+        // three-gpu-pathtracer 0.0.29+: an image within the frame budget takes budget ÷ pixels samples per update – RINDR
+        // sets the samples per frame itself (orbiting: motion.samples; refining: the extra updates from the GPU time of a
+        // dispatch), so one each. Without this the orbit budget (the whole image in one tile) ran every sample up to the
+        // maximum in each orbit frame, and the timing saw a finished picture (no GPU time read while orbiting). Again
+        // before the sample below: a camera change may start orbiting in between (_applyCamera → _enterMotion)
+        const oneSample = () => { if (pt.frameBudget > traced.w * traced.h) pt.frameBudget = Math.max(traced.w * traced.h, 1); };
+        oneSample();
         // upscaling with history: one known offset within the pixel per frame (motion-upscale.js)
         const fixed = this._taauActive();
         PT_MOTION.fixedJitter.value = fixed ? 1 : 0;
@@ -1663,6 +1678,7 @@ export class PathTracingView {
         // caustics behind the samples: a frame with photons only (the picture is shown, no sample)
         const photonsOnly = !yielding && this._traceCaustics(pt);
         if (photonsOnly || yielding) pt.pause = true;
+        oneSample();
         pt.renderSample();
         pt.pause = false;
         // cheap samples (adaptive sampling with most pixels finished, small images): several per frame up to the GPU time
@@ -1893,9 +1909,10 @@ export class PathTracingView {
     }
 
     // After every full sample of the megakernel's render task (Vite patch rindr-adaptive): from minSamples on the blocks
-    // below the threshold are marked done (adaptive-sampling.js); once the counters come back without an active block,
-    // the next full sample returns the maximum – the image counts as finished (denoiser, status). Not while orbiting,
-    // for buckets (their light passes divide by one sample count) or while an image is injected.
+    // below the threshold are marked done (adaptive-sampling.js: their pixels at the maximum – the library skips them
+    // and its tally counts them finished: denoiser, 'complete'); once the counters come back without an active block,
+    // the next full sample returns the maximum – the render task stops dispatching. Not while orbiting, for buckets
+    // (their light passes divide by one sample count) or while an image is injected.
     _adaptiveCycle(backend, completed, task) {
         const max = backend.maxSamples, a = this.adaptive;
         if (task.done) return Math.max(completed, max);
@@ -1905,16 +1922,18 @@ export class PathTracingView {
         if (ADAPTIVE.capacity.value < pixels) return completed;   // its moments were not recorded
         // noise map before minSamples: from the second sample on, only shown (the estimate is coarse – nothing finishes)
         if (completed < min) {
-            if (this._noiseMap && completed >= 2) this.adaptiveSampler.run(backend.sampleCountTarget, size, { threshold: a.threshold, minSamples: 2, maxSamples: max, mark: false });
+            if (this._noiseMap && completed >= 2) this.adaptiveSampler.run(backend.sampleCountTarget, size, { threshold: a.threshold, minSamples: 2, maxSamples: max, mark: false, fresh: !task.ran });
+            task.ran ||= this._noiseMap && completed >= 2;
             return completed;
         }
-        this.adaptiveSampler.run(backend.sampleCountTarget, size, { threshold: a.threshold, minSamples: min, maxSamples: max });
+        this.adaptiveSampler.run(backend.sampleCountTarget, size, { threshold: a.threshold, minSamples: min, maxSamples: max, fresh: !task.ran });
+        task.ran = true;
         this._adaptiveTask = task;
         if (!task.pending) {
             task.pending = true;
             this.adaptiveSampler.readCounts().then(c => {
                 task.pending = false;
-                task.stats = { active: c.active / Math.max(c.blocks, 1), samples: c.samples / Math.max(pixels, 1) };
+                task.stats = { active: c.active / Math.max(c.blocks, 1), samples: c.samples / Math.max(c.pixels, 1) };
                 if (c.active === 0 && c.samples > 0) task.done = true;   // (no samples: the pass did not run)
             }).catch(err => { task.pending = false; console.warn('[Adaptive] reading the counters failed:', err); });
         }

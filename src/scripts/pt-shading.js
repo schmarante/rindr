@@ -28,6 +28,9 @@
 //   extinction per material (getMaterialMedium) – the value at the point a path last hit such a material from the
 //   front (where it enters) stands in for the material's constants until the next such hit (one slot per invocation,
 //   private variables; shadow rays crossing the material use it too, so entry and exit of the medium bookkeeping match)
+// - texture filtering by ray cones (texture-lod.js, pt-texture-lod.js): RINDR's atlas with the mip tiles and its
+//   sampleTexel; the cone of the path and the footprint of the hit set before the surface is read, cleared after (every
+//   other read – shadow rays, alpha tests, emissive triangles – at full resolution)
 import { GLTFShadingModel } from 'three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js';
 import { StructTypeNode } from 'three/webgpu';
 import { wgsl } from 'three/tsl';
@@ -45,6 +48,8 @@ import { GAUSS_PT } from './splat/gaussian-pt.js';
 import { edgeBase } from './materials/edges.js';
 import { ported } from './pt-ported.js';
 import { emits } from './emitters.js';
+import { RindrAtlasTexture, TEX_LOD_CONE } from './pt-texture-lod.js';
+import { TEX_LOD, uvScaleLod } from './texture-lod.js';
 
 // the struct's fogVolume field (an int, after "transparent"): word 65 of a material (GLTFShadingModel.writeMaterialsBuffer)
 const FOG_VOLUME_WORD = 65;
@@ -116,6 +121,8 @@ export class RindrShadingModel extends GLTFShadingModel {
     constructor(options) {
         super({ conductorFresnel: f82ConductorFresnelFunc, ...options });
         this.materialGraphOutputs = [];   // the library's node graph tracing – off for now (see above)
+        this.textureAtlas.dispose();
+        this.textureAtlas = new RindrAtlasTexture();   // with mip tiles (texture filtering)
     }
 
     updateFunctions() {
@@ -167,7 +174,7 @@ export class RindrShadingModel extends GLTFShadingModel {
         const sampleMap = wgslTagFn/* wgsl */`
             fn rindrSampleMap( map: i32, transform: mat3x3f, vertexData: ${ attributes } ) -> vec4f {
 
-                return ${ this.fns.sampleTexel }( ( transform * vec3f( ${ contextProxyFn('bvhData.fns.getUvFromChannel') }( vertexData, map ), 1.0 ) ).xy, map, 0 );
+                return ${ this.fns.sampleTexel }( ( transform * vec3f( ${ contextProxyFn('bvhData.fns.getUvFromChannel') }( vertexData, map ), 1.0 ) ).xy, map, ${ uvScaleLod('transform') } );
 
             }
         `;
@@ -193,6 +200,16 @@ export class RindrShadingModel extends GLTFShadingModel {
             ) -> ${ this.structs.surfaceRecord } {
 
                 ${ [MEDIUM_MAP] }
+                ${ [TEX_LOD.decl] }
+                // texture filtering: the footprint of this hit (uv channel of the first map the material has)
+                var uvMap = material.map;
+                uvMap = select( uvMap, material.normalMap, uvMap == -1 );
+                uvMap = select( uvMap, material.roughnessMap, uvMap == -1 );
+                uvMap = select( uvMap, material.metalnessMap, uvMap == -1 );
+                uvMap = select( uvMap, material.alphaMap, uvMap == -1 );
+                uvMap = select( uvMap, material.emissiveMap, uvMap == -1 );
+                uvMap = select( uvMap, material.bumpMap, uvMap == -1 );
+                ${ TEX_LOD_CONE }( hit, vertexData.position.xyz, uvMap );
                 var surf = ${ surfaceRecord }( material, objectColor, vertexData, hit, view, blurRoughness );
 
                 // OpenPBR (rindr-openpbr): base_diffuse_roughness per pixel × the map's red channel (three.js r187 raster: the same)
@@ -289,6 +306,7 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 ` }
+                rindrTexLod = vec3f( 0.0 );   // every later read at full resolution (shadow rays, alpha tests …)
                 return surf;
 
             }

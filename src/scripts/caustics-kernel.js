@@ -28,6 +28,7 @@ import { hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.w
 import { CAUSTICS, CAUSTICS_HASH, CAUSTICS_PROBES, CAUSTICS_MIRROR } from './caustics.js';
 import { isMirror } from './kernel-features.js';
 import { EMITTERS, EMITTER_TABLE, MAX_EMITTERS } from './emitters.js';
+import { TEX_LOD } from './texture-lod.js';
 
 // Beer–Lambert absorption through glass for the photons (the library absorbs on its medium stack since 0.0.29 and no
 // longer offers this helper)
@@ -219,6 +220,8 @@ export class CausticsKernel {
                     return;
 
                 }
+                ${ [TEX_LOD.decl] }
+                rindrTexLodOff = true;   // texture filtering (texture-lod.js) is the camera's – photons read full resolution
                 let objects = &${ proxy('bvhData.value.storage.objects', p) };
                 let materials = &${ proxy('shadingModel.value.storage.materials', p) };
                 var rng = ( globalId.x * 1973u ) ^ ( seed * 9277u + 26699u );
