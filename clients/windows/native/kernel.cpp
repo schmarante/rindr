@@ -215,7 +215,7 @@ static std::vector<Register> reflect(const std::string& h) {
 // DXC: seconds), later starts load it. Key: SHA-256 of the WGSL, the ray tracing patch, this cache format and the tools
 // (size + date of tint.exe / dxc.exe – an update compiles anew). At most CACHE_FILES kernels, the oldest go. ---
 static const int CACHE_FILES = 64;
-static const char CACHE_VERSION[] = "rindr-kernel-cache-1";
+static const char CACHE_VERSION[] = "rindr-kernel-cache-2";   // 2: shader model 6.5
 
 static std::string cacheDir() {
     wchar_t p[MAX_PATH];
@@ -318,7 +318,9 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
     if (!writeFile(base + ".wgsl", wgsl)) { c.error = "cannot write " + base + ".wgsl"; return c; }
     std::string out;
     auto t0 = clock::now();
-    int code = run("\"" + toolDir + "\\tint.exe\" --format hlsl --hlsl-shader-model 6.6 --disable-robustness true -o \"" + base + ".hlsl\" \"" + base + ".wgsl\"", out);
+    // shader model 6.5 (ray query – DXR 1.1): Windows 10's D3D12 knows it, 6.6 only Windows 11's. Tint offers 6.4 or 6.6
+    // – the pathtracer's HLSL is the same for both (checked: all kernels), 6.4 keeps it from using anything newer
+    int code = run("\"" + toolDir + "\\tint.exe\" --format hlsl --hlsl-shader-model 6.4 --disable-robustness true -o \"" + base + ".hlsl\" \"" + base + ".wgsl\"", out);
     c.tintMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     if (code != 0) { c.error = "tint: " + out; return c; }
     std::string h = readText(base + ".hlsl");
@@ -336,7 +338,7 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
     }
     writeFile(base + "-final.hlsl", h);
     t0 = clock::now();
-    code = run("\"" + toolDir + "\\dxc.exe\" -T cs_6_6 -E " + entry + " -HV 2018 -O3 -Fo \"" + base + ".dxil\" \"" + base + "-final.hlsl\"", out);
+    code = run("\"" + toolDir + "\\dxc.exe\" -T cs_6_5 -E " + entry + " -HV 2018 -O3 -Fo \"" + base + ".dxil\" \"" + base + "-final.hlsl\"", out);
     c.dxcMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     if (code != 0) { c.error = "dxc: " + out.substr(0, 4000); return c; }
     std::string bin = readText(base + ".dxil");

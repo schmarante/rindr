@@ -248,18 +248,18 @@ bool Device::init(std::string& error) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5 = {};
     if (SUCCEEDED(p->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof o5)))
         rayTracing = o5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
-    // shader model 6.6: the driver must offer it and Windows' own D3D12 runtime must know it – Windows 10 knows up to
-    // 6.5 (asked for 6.6 it answers E_INVALIDARG), 6.6 comes with Windows 11
-    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_6 };
+    // shader model 6.5 (the kernels' target – kernel.cpp): the driver must offer it and Windows' own D3D12 runtime must
+    // know it (Windows 10 from 2004 on; a runtime that does not know the model asked for answers E_INVALIDARG)
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_5 };
     const HRESULT smr = p->device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm);
     if (smr == E_INVALIDARG) {
-        error = "shader model 6.6 unknown to this Windows' D3D12 (Windows 10 - the accelerator needs Windows 11); " + adapter + " itself could";
+        error = "shader model 6.5 unknown to this Windows' D3D12 (Windows 10 2004 or newer needed); " + adapter + " itself could";
         return false;
     }
-    if (FAILED(smr) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_6) {
+    if (FAILED(smr) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_5) {
         char have[16];
         snprintf(have, sizeof have, "%d.%d", (sm.HighestShaderModel >> 4) & 15, sm.HighestShaderModel & 15);
-        error = "shader model 6.6 not supported on " + adapter + " (the driver offers " + have + " - update the graphics driver)";
+        error = "shader model 6.5 not supported on " + adapter + " (the driver offers " + have + " - update the graphics driver)";
         return false;
     }
     D3D12_COMMAND_QUEUE_DESC qd = {};
