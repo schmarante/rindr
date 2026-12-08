@@ -968,13 +968,15 @@ export class PathTracingView {
 
     /** float RGBA of a storage texture (rows top to bottom; the copy pads rows to 256 bytes) */
     async _readOutput(texture, w, h) {
-        const there = this._acceleratedOutput(texture);
-        if (there) {
-            const bytes = await there.accel.readTexture(there.gpu, w, h);
-            return new Float32Array(bytes.slice().buffer);
-        }
         // the library's output: one float layer per channel (r, g, b, a – three-gpu-pathtracer 0.0.29+) – read each
         // layer and interleave them to RGBA
+        const there = this._acceleratedOutput(texture);
+        if (there) {
+            const layers = new Float32Array((await there.accel.readTexture(there.gpu, w, h, false, 4)).slice().buffer);
+            const out = new Float32Array(w * h * 4);
+            for (let c = 0; c < 4; c++) for (let i = 0; i < w * h; i++) out[i * 4 + c] = layers[c * w * h + i];
+            return out;
+        }
         const backend = this.renderer.backend;
         const layers = await Promise.all([0, 1, 2, 3].map(l => backend.copyTextureToBuffer(texture, 0, 0, w, h, l)));
         const out = new Float32Array(w * h * 4);
@@ -1587,6 +1589,14 @@ export class PathTracingView {
                 accel.scope = !!this._accelScope;
                 try { return update.apply(backend, a); } finally { accel.scope = false; }
             };
+            // the sample counts (progress, done): since 0.0.29 a kernel tallies the per-pixel counts on the GPU – where
+            // the program holds them, it tallies there (in scope: a kernel reading its data runs there; the read-back
+            // is filled from there). Its dispatches are submitted before the first await
+            const measure = backend._measureSampleCounts;
+            if (measure) backend._measureSampleCounts = (...a) => {
+                accel.scope = true;
+                try { return measure.apply(backend, a); } finally { accel.scope = false; }
+            };
         }
         return accel;
     }
@@ -1649,7 +1659,7 @@ export class PathTracingView {
         PT_MOTION.fixedJitter.value = fixed ? 1 : 0;
         if (fixed) PT_MOTION.jitter.value.copy(this.motionUpscaler.nextJitter());
         // while orbiting possibly several samples per frame (the whole image is one tile then)
-        if (this._motion && !this._pendingCameraUpdate) {
+        if (this._motion && !this._pendingCameraUpdate && !pt._pathTracer.compiling) {
             for (let i = 1; i < this.motion.samples; i++) pt._pathTracer.update();
         }
         // restart in the render loop, right before the next sample
@@ -1683,7 +1693,7 @@ export class PathTracingView {
         // target – with one per frame the GPU idled most of the frame (60 samples/s at most, a finished-looking image
         // at 2 ms per sample still took as long as before). The last measured dispatch sets the count; a restart
         // forgets it (the new picture may cost far more per sample – one frame must stay below the GPU watchdog)
-        if (!photonsOnly && !yielding && !this._motion && !this._compiling && this._frameMs > 0 && !this._isDone()) {
+        if (!photonsOnly && !yielding && !this._motion && !this._compiling && !pt._pathTracer.compiling && this._frameMs > 0 && !this._isDone()) {
             const target = PATHTRACING.frameTargetMs * (this.gpuCautious ? 0.5 : 1);
             // (not ahead of the caustics' photons, _traceCaustics)
             const extra = Math.min(Math.floor(target / Math.max(this._frameMs, 0.5)) - 1, PATHTRACING.maxDispatchesPerFrame - 1,
@@ -1859,6 +1869,11 @@ export class PathTracingView {
     _renderFirstSample() {
         const pt = this.pathTracer, inner = pt._pathTracer;
         if (!('_tileProgress' in inner)) { this._fullFirst = false; pt.minSamples = this._fullFirstMin; return; }   // wavefront
+        // the library compiles its kernel (0.0.29+: compileKernels in renderSample): no sample of our own meanwhile – an
+        // update() now starts its render task, and with one running it never checks the compile again (stage stays
+        // "compiling", nothing traces: HQ hung after a restart during a long compile, e.g. a material change while the
+        // accelerator compiled too). The first sample then comes from renderSample once the kernel is ready
+        if (inner.compiling) return;
         // the inner size change otherwise happens only in renderSample()
         const { w, h } = this._syncSize();
         const current = inner.getSize(new Vector2());

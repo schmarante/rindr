@@ -1,7 +1,8 @@
 // The path tracer's kernel for D3D12: WGSL (as RINDR's browser built it for the scene) → Tint (tint.exe next to this
-// program) → HLSL → locals named like HLSL intrinsics renamed → hardware ray tracing patched in (raycastFirstHit →
-// inline RayQuery on a TLAS at t40, first triangle per object at t41) → DXC (dxc.exe next to this program). Tint keeps
-// the WGSL names and puts every binding at register = @binding, space = @group – the bindings come from the HLSL.
+// program) → HLSL → locals named like HLSL intrinsics renamed → hardware ray tracing patched in (raycastFirstHit and
+// raycastShadow → inline RayQuery on a TLAS at t40, per object its first triangle or box at t41) → DXC (dxc.exe next to
+// this program). Tint keeps the WGSL names and puts every binding at register = @binding, space = @group – the bindings
+// come from the HLSL.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -16,9 +17,20 @@ struct Register {
     std::string type, name;   // HLSL type ("Texture2DArray<float4>", "ByteAddressBuffer", "cbuffer" …) and WGSL name
 };
 
+// where the acceleration structures find their data in the kernel's scene buffers (three-mesh-bvh's packed layout,
+// from the kernel's WGSL – it changes with the library and with RINDR's material fields): byte offsets in an object
+// record / a material, strides; the vertex stride in 32-bit words (attributeLayout – the position is its first 3)
+struct RtLayout {
+    uint32_t objectStride = 0, visible = 0, indexOffset = 0, attributesOffset = 0, materialIndex = 0, shadowVisible = 0;
+    uint32_t curve = 0;              // RINDR: the record's word 38 (_alignment1) – hair
+    uint32_t materialStride = 0, side = 0, transparent = 0, alphaTest = 0, fogVolume = 0;
+    uint32_t vertexWords = 0;
+};
+
 struct Compiled {
     bool ok = false;
-    bool rt = false;                 // hardware ray tracing patched in (TLAS t40, first triangles t41)
+    bool rt = false;                 // hardware ray tracing patched in (TLAS t40, first triangles / boxes t41)
+    RtLayout layout;
     std::string error;
     std::vector<uint8_t> dxil;
     std::vector<Register> registers;

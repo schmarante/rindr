@@ -2,8 +2,8 @@
 
 `src/scripts/pathtracer.js` (three-gpu-pathtracer WebGPU, Vite-Patches in astro.config.mjs).
 
-- **Update auf three-gpu-pathtracer 0.0.30 und three-mesh-bvh 0.10.0 – alle Vite-Patches portiert oder entfernt, offen
-  nur der Beschleuniger der Exe.** 0.0.29 hat den Megakernel neu
+- **Update auf three-gpu-pathtracer 0.0.30 und three-mesh-bvh 0.10.0 – alle Vite-Patches portiert oder entfernt, der
+  Beschleuniger der Exe ebenfalls.** 0.0.29 hat den Megakernel neu
   geschrieben (Material-Modell → `shadingModels/GLTFShadingModel.js`, Lichtabtastung in `getLightContributionFn`,
   Oberflächen-Variablen nur im Treffer-Block, Ausgabe als 4-lagige r32float-Textur, Sample-Zähler mit Flags
   `SAMPLE_DISPATCHED_FLAG`/`SAMPLE_ACTIVE_FLAG`, `setScene` asynchron, Kompilieren immer asynchron, Umgebungs-Tabelle auf
@@ -111,8 +111,8 @@
     liegt (`getShadowMediumDepth`), sonst doppelt absorbiert. (c) Farbe √ je Volumen-Fläche wie die Brechung der
     Bibliothek. (d) Wellenlänge `dispersionWavelength` nur mit `TRANSMISSION` (`libFeature`). Fallstrick: Code nach
     `return` vermeiden (unerreichbarer Code) – der Weg steht in `if ( mode != 0u ) { … return }`, danach der Test der
-    Bibliothek. Der Beschleuniger der Exe beschleunigt nur `raycastFirstHit` – der Glas-Weg nutzt genau das, der
-    Schattenstrahl der Bibliothek (ohne Glas) nicht.
+    Bibliothek. Der Beschleuniger der Exe ersetzt `raycastFirstHit` (auch im Glas-Weg) und den Schattenstrahl der
+    Bibliothek (`raycastShadow`) durch Hardware-Raytracing.
   - **`rindr-caustics` (portiert):** Gitter-Abfrage im Treffer-Block nach der Emissions-Zeile von
     `rindr-glass-shadow` (`bsdfEvalPdf( hit, surface, view, n )`, Klemmung mit 2 Argumenten); Next Event Estimation
     durch Glas → 0 nach Lichttyp (`causticCovers` Typ 0–4/5, Typ 6 mit `causticEmitter`), Bedingungen am Flächenpunkt
@@ -412,15 +412,22 @@
     `featureTag`, die toten Patch-Funktionen `cameraRayPatch`/`atlasCapacityPatch`/`ptStandInPatch`. Keine Reste der
     entfallenen Schnittstellen (`transformsStorage`, `storage.attributes`, `bsdfPdf`, `LIGHT_EPSILON`,
     `GltfCompliantMaterial`, `setBackgroundParams`, `envInfo.totalSum`; `rand3` gibt es in 0.0.30 noch – Fisheye-Blende).
-  - **Beschleuniger der Exe (Schritt 7, Notiz):** er ersetzt `raycastFirstHit` durch Hardware-Raytracing und ruft dabei
-    die gepatchte Dreiecks-Routine – die braucht jetzt: Faserlänge je Objekt (aus dem Material in `transformRay`, nicht
-    mehr `bvh_woolLength` aus dem Objekt-Feld), Haar-Kennung aus Wort 38, Radius aus dem gepackten Vertex (`uv`-Offset im
-    `attributeLayout`), `CURVE_SKIP`; BLAS-Boxen um Fasern/Radius wachsen (Prozedurale Primitive oder AABBs aus den
-    gewachsenen BVH-Knoten); der Schattenstrahl der Bibliothek (`raycastShadow`) hat dieselben Faser-/Haar-Tests.
-  - **Offen:** Beschleuniger der Exe
-    (`gpu.cpp` Speicherlayout, `kernel.cpp` `patchRt`, `accelerator.js` Ausgabe-Lagen); Texturfilterung der
-    Node-Graph-Lesestellen der Bibliothek (`float( 0 )` als `lod` – mit dem Graph-Schritt). Bis dahin fehlen diese
-    Funktionen im HQ; der Beschleuniger bleibt aus (er erkennt den Megakernel am Bucket-Patch).
+  - **Beschleuniger der Exe (portiert, Details `docs/render-split.md` „three-gpu-pathtracer 0.0.30“):** `kernel.cpp`
+    ersetzt `raycastFirstHit` und jetzt auch `raycastShadow` durch Inline-RayQuery; was die Hardware nicht entscheiden
+    kann, geht durch die (gepatchten) Dreiecks-Routinen der Bibliothek `intersectRange`/`intersectShadowRange` – Wolle,
+    Haar, Kanten, Splat-Box, Alpha laufen so unverändert mit. Wolle und Haar als Boxen = die Blätter ihrer eigenen BVH
+    (deren Grenzen RINDRs `getBVH`-Hülle schon um Fasern/Radius wachsen lässt), keine Faserlänge oder Radien in der
+    Exe. Speicherlayout (Objekt-Datensatz, Material, Vertex-Stride) liest die Exe aus dem WGSL des Kernels.
+    `accelerator.js`: Ausgabe als Argument an `storeOutput( … )` zählt als geschrieben (`passedOn`), Rückholen und
+    `_readOutput` mit 4 Lagen; die Sample-Zähler zählt seit 0.0.29 ein Kernel – `_measureSampleCounts` läuft im
+    Gültigkeitsbereich (dort, wo die Exe die Zähler hat). DXC mit `-Gis` (IEEE-genau wie im Browser – ohne driftete Haar
+    um 3,7 %). Gemessen 1,3–8× (Glas, Kaustik, Wolke am meisten), Bilder im Rauschen.
+  - **Fallstrick Neustart beim Kompilieren:** ruft RINDR `update()` der Bibliothek, während sie ihren Kernel noch übersetzt
+    (`_pathTracer.compiling`), startet es deren Render-Aufgabe – mit laufender Aufgabe prüft `compileKernels` den Stand
+    nie wieder, die Stufe bleibt „compiling“ und HQ steht. `_renderFirstSample`, die Zusatz-Samples je Bild und die Samples
+    beim Drehen warten deshalb, bis sie fertig ist (aufgefallen bei langen Übersetzungen neben der Exe).
+  - **Offen:** Texturfilterung der Node-Graph-Lesestellen der Bibliothek (`float( 0 )` als `lod` – mit dem
+    Graph-Schritt).
 - **Bibliotheksstand vor dem Update: three-gpu-pathtracer 0.0.28 und three-mesh-bvh 0.9.18** (0.0.28 verlangt three-mesh-bvh ≥ 0.9.17; Leitlinie „nah an den Bibliotheken bleiben“ in CLAUDE.md). Was die Bibliothek mitbringt: eigenes Streumedium nach KHR_materials_scatter (`multiscatterColor`/`scatterStrength`/`scatterAnisotropy` im Material-Struct – RINDR setzt sie nicht, unser Medium `rindr-medium` bleibt; der Code steckt trotzdem im Kernel), Hilfsbilder fürs Entrauschen im Megakernel (`accumulateAux`, nur mit `useAuxiliaryBuffers` des Entrauschers), Schattenstrahlen durch teiltransparente Flächen (`occlusion`/`skippedOcclusion` statt `forwardBlocked`), Alpha-Durchgänge verschieben nur den Start der Traversierung (`traceOrigin`/`rayStart`), Materialien/Transforms über Kontext-Proxys (`materialsStorage`/`transformsStorage`, keine Zeiger-Aliase – Safari), Umgebungs-CDF als Storage-Buffer mit Binärsuche, **Glas-Tönung je Durchtritt √Farbe** bei Volumen (wie Referenz-Renderer; dünnwandig unverändert), Fresnel-Energie mit Specular-Farbe/-Stärke, Totalreflexion im Glas-Sampling, MIS ohne Überlauf, Sobol als Standard-Zufall, eigene Bildbudget-Regelung (`adaptiveFrameBudget`, `adaptiveDynamicRes`, `targetFrameTime`), Zeitmessung per Timestamps, `asyncCompile`, `setSceneAsync` mit BVH-Workern, Events `progress`/`complete`, Atlas bis zur Gerätegrenze statt 4096; three-mesh-bvh 0.9.17: GPU-Knoten mit den Grenzen beider Kinder (64 statt 32 Byte), SAH mit 8 statt 32 Teilungen, `updateAsync`; 0.9.18: `raycastAnyHit`, `STOP_TRAVERSAL`, fester Name `bvh_rayScalar`.
   - Anpassungen in RINDR: (1) Keine eigenen Patches für das, was die Bibliothek selbst kann – Textur-Cache-Hash, `TextureSource`, stabiler Kernel-Text (Uniform heißt `bvh_textureInfo`). (2) `env-cdf-worker.js` liefert die CDFs (`cdfMarginal`/`cdfConditional`, Float32). (3) Unsere WGSL-Patches lesen Materialien/Transforms über `${ materialsStorage }[ … ]`/`${ transformsStorage }[ … ]`; wo sie den Pfadstrahl versetzen (Medium, Volumen, Schattenfänger, Gaussians), setzen sie `traceOrigin = ray.origin; rayStart = 0.0;` mit; Positionen aus Trefferabständen ab `traceOrigin` (Medium, Volumen, Gaussians, Wolle). (5) `rindr-medium`: unsere Tönung (`surf.transmissionTint`, weiß bei Subsurface) in den drei √-Zeilen der Bibliothek, Absorption der Bibliothek zusätzlich nicht bei `segmentInMedium`; `rindr-light-passes` zählt die getönte Brechung (`transmissionTint`) als Brechung. (6) `rindr-glass-shadow`: MIS-Zeile `… && bounce + 1u < maxBounces && ! gsGlass`, direkte Beleuchtung × `( 1.0 - shadowHit.occlusion ) * gsShadow` (unser Schattentest füllt `occlusion` nicht – teiltransparente Flächen behandelt er auf die eigene Art). (7) Dünnschicht: die Bibliothek liest `iridescenceThicknessMinimum`/`Maximum`; `pt-stand-in.js` setzt sie aus `iridescenceThicknessRange` der Stellvertreter (Wolle-Faserlänge, Marmor-Intensität, Seifenhaut-Film + Wirbelzelle). (8) Entrauscher: `useAuxiliaryBuffers: false` (kein Sammeln im Megakernel), unser `update` verfolgt die Guides selbst und ruft `denoise( target, albedo, normal )`; die Bibliothek kopiert das Ergebnis nur in ihrem `progress`, den wir ersetzen (keine Zwischenstände) – deshalb kopiert unser `done` es (`_copyOutputToTexture`). Fallstrick: ohne diese Kopie bleibt das verrauschte Bild stehen, obwohl der Entrauscher „fertig“ meldet. `adapterInfo` wird für oidn-web mitgegeben. (9) Bildbudget bleibt RINDRs (`_adapt`): `adaptiveFrameBudget`/`adaptiveDynamicRes` aus, Zeitmessung der Bibliothek per Vite-Patch aus (sie würde die Timestamp-Abfragen verbrauchen, die `_readTimestamps` liest), und `reset()` stellt kein gespeichertes Budget her (Vite-Patch – sonst überschreibt die Bibliothek bei jedem Neustart unser Budget, auch das beim Drehen). (10) `rindr-wool`: Anker auf `getBVH` (0.9.17 hat ein zweites `return bvh;` in `_getBVHSync`).
   - Bewusst übernommen: √-Tönung (getöntes Glas, Jade, Flüssigkeiten wirken in HQ heller/weniger satt als mit der einfachen Tönung – näher an der Raster-Ansicht, die die Farbe einmal anwendet), Sobol (Farbe der Dispersion mittelt sich früher aus, bei wenigen Samples kein Farbstich).

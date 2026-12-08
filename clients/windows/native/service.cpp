@@ -150,17 +150,23 @@ static void serve(Link& conn, gpu::Device& device, const Options& o, const std::
             if (cached != kernelCache.end()) { id = cached->second; c.ok = true; c.rt = device.rayTracing; }
             lock.unlock();
             if (id < 0) {
-                c = kernel::compile(wgsl, o.toolDir, device.rayTracing);   // (outside the lock: seconds for the megakernel)
-                lock.lock();
+                // (outside the lock: seconds for the megakernel – compiling and the driver's pipeline)
+                c = kernel::compile(wgsl, o.toolDir, device.rayTracing);
                 auto tp = std::chrono::steady_clock::now();
-                if (c.ok) id = device.addKernel(c, c.error);
+                std::shared_ptr<gpu::Kernel> made = c.ok ? device.createKernel(c, c.error) : nullptr;
                 pipelineMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp).count();
-                if (id >= 0) kernelCache[wgsl] = id;
+                lock.lock();
+                if (made) {
+                    // (another page may have brought the same meanwhile)
+                    auto again = kernelCache.find(wgsl);
+                    id = again != kernelCache.end() ? again->second : device.addKernel(made);
+                    kernelCache[wgsl] = id;
+                }
                 lock.unlock();
             }
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             json::Object r;
-            r.set("op", "kernel").set("req", req).set("ok", id >= 0).set("rt", c.rt).set("tintMs", c.tintMs).set("dxcMs", c.dxcMs).set("ms", ms).set("cached", c.cached);
+            r.set("op", "kernel").set("req", req).set("ok", id >= 0).set("rt", c.rt).set("tintMs", c.tintMs).set("dxcMs", c.dxcMs).set("pipelineMs", pipelineMs).set("ms", ms).set("cached", c.cached);
             if (id < 0) r.set("error", c.error);
             else kernels[h["id"].str()] = id;
             send(r.str());

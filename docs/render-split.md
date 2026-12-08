@@ -413,14 +413,15 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   Kompilieren außerhalb der Sperre (bis dahin bediente der Dienst nur eine Seite – die zweite gab nach 5 s auf) (einmal je Liste als „Set“, danach nur die Nummer), Lesen
   (`half`: Float-Daten als Float16), Sync mit GPU-Zeit.
 - Exe (`clients/windows/native/`): `ws.cpp` (WebSocket-Server, Winsock + bcrypt), `kernel.cpp` (WGSL → `tint.exe` →
-  HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch wie `tests/render-server/patch-rt.cjs`, → `dxc.exe`
+  HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch (`raycastFirstHit` und `raycastShadow` als
+  Inline-RayQuery – unten „three-gpu-pathtracer 0.0.30“), → `dxc.exe`
   cs_6_5 – Ray Query braucht 6.5; 6.6 kennt die D3D12-Laufzeit erst ab Windows 11 (Windows 10 antwortet `E_INVALIDARG`),
   6.5 Windows 10 ab 2004. Tint bietet 6.4 oder 6.6 an – das HLSL des Pathtracers ist für beide gleich (alle Kernel
   verglichen), DXC übersetzt alle für `cs_6_5`, Bild pixelgleich; verworfen: die D3D12-Laufzeit als DLL beilegen (Lizenz
   mit Weitergabe-Bedingungen, unnötig); Cache je WGSL im Prozess), `gpu.cpp` (Ressourcen, Root-Signatur je Kernel aus den Registern, Deskriptor-Ringe,
   Zustände, Command-Lists ohne Warten mit drei Allocatoren, Upload-Arena je Liste – ein `CreateCommittedResource` je
   Uniform-Schreiben kostete ~1 ms je Dispatch –, BLAS/TLAS aus den BVH-Puffern der Szene, neu gebaut, wenn einer
-  geschrieben wurde). `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
+  geschrieben wurde; Pipeline des Treibers außerhalb der GPU-Sperre – `createKernel`, eingetragen mit `addKernel`). `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
   `clients/windows/tint/build-tint.bat` – Dawn, nur WGSL-Leser + HLSL-Schreiber; `shim/atlbase.h` ersetzt ATL).
 - Seite (`src/scripts/native/accelerator.js`, geladen von `runtime.js` vor dem Renderer – nur wenn gewollt: Einstellung
   „HQ-Beschleuniger“ je Browser, wirkt nach Neuladen, oder `?native`): Hooks auf den WebGPU-Objekten (Puffer bekommen
@@ -460,7 +461,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Verworfen: Weiterleiten des ganzen Bildes per Video/Tiles statt WebGPU-Ebene (dann wäre die Bildkette doppelt);
   „Kernel, die exe-Daten lesen, laufen dort“ ohne Eingrenzung auf den Sample-Schritt – erfasste die Bildkette
   (Kuwahara, Überblendung), deren Texturen wurden laufend kopiert, der Browser lief aus dem Speicher für Lesepuffer.
-- Messung (RTX 3080, Beispielszene 1600 × 900, Kamera ruht, `tests/render-split/native-rate-test.cjs`): Browser
+- Messung mit three-gpu-pathtracer 0.0.28 (RTX 3080, Beispielszene 1600 × 900, Kamera ruht, `tests/render-split/native-rate-test.cjs`; mit 0.0.30 siehe unten): Browser
   14 Samples/s, Beschleuniger 39 Samples/s (Exe zu ~80 % ausgelastet; ~10 ms je Dispatch). Buckets 32 Samples:
   128 px 34 ms statt 49–84 ms, 256 px 71 ms statt 114–163 ms. Bild gegen Browser 0,03 % mittlere Abweichung
   (Hardware-Dreieckstest statt Software-BVH: einzelne Ausreißer an anderer Stelle; Browser gegen Browser bitgleich).
@@ -468,6 +469,76 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   vor `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
   2,8–2,9 s statt 3,2–3,4 s – bei dieser kleinen Szene wenig, der Gewinn wächst mit schweren Materialien, Auflösung und
   Samplezahl.
+- three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10 (Megakernel neu geschrieben, `docs/pathtracer.md` „Update“):
+  - Datenlayout: ein gepackter Geometrie-Puffer `bvh_geometry` (je Geometrie ein Index- und ein Vertex-Block, Dreiecks-
+    und Vertex-Indizes relativ dazu; Vertex-Stride nach `attributeLayout`, die Position zuerst), Objekt-Datensätze
+    `bvh_objects` (Matrix, Inverse, `visible`, `indexOffset`, `attributesOffset`, `materialIndex`, `visibleToShadowRays`,
+    RINDRs Wörter 37/38, Farbe), Materialien mit RINDRs angehängten Feldern (Größe wechselt je Szene: 1584 Byte in der
+    Beispielszene). Die Exe liest Offsets und Größen aus dem WGSL des Kernels (`kernel::RtLayout`: Layout-Regeln von WGSL
+    für die Structs, Stride aus `bvh_getVertexPosition`) – kein festes Layout mehr in C++. Fallstrick: `std::regex` über
+    den ganzen Kernel (170 KB) brauchte Sekunden – Suche per Text.
+  - BLAS je Dreiecksbereich einer Geometrie (Instanzen teilen ihn), Vertex-Puffer = Vertex-Block mit dessen Stride.
+    Wolle (`fogVolume` 4) und Haar (Wort 38): Boxen = die Blätter der eigenen BVH des Objekts – RINDRs `getBVH`-Hülle
+    (`pt-shading.js`) hat deren Grenzen schon um Fasern bzw. Radius wachsen lassen; der Kernel prüft die Dreiecke des
+    Blatts mit seiner Routine. Vorher rechnete die Exe Boxen je Dreieck aus Faserlänge und Radius nach (doppelte
+    Kenntnis der Fasern). t41: je Objekt das erste Dreieck bzw. wo seine Blätter (Offset, Anzahl) beginnen.
+  - Opak (die Hardware entscheidet allein): Seite 0/1, nicht transparent, kein Alpha-Test, `fogVolume` 0 (keine Medien,
+    Wolken, Wolle, Splat-Box), sichtbar für Schattenstrahlen. Alles andere: jeder Kandidat durch `intersectRange` bzw.
+    `intersectShadowRange` des Kernels (mit RINDRs Patches: Wolle, Haar, `CURVE_SKIP`, Splat-Box per `getHitOpacity`,
+    Alpha). Ein opaker erster Treffer wird aus den Werten der Hardware geschrieben (Abstand, Baryzentrische – wie die
+    Dreiecks-Routine) statt das Dreieck noch einmal zu testen: eine Dreiecks-Routine weniger je Aufrufstelle – Glas-Kernel (4 Stellen
+    `raycastFirstHit`, 1 `raycastShadow`) DXC 45 → 7,5 s, Pipeline des Treibers 38 → 7,6 s; Bild weiter im Rauschen
+    (Beispielszene 0,019 % statt 0,009 %, Glas 0,12 % statt 0,07 %: der Abstand der Hardware ist minimal anders, Glaspfade
+    biegen dann woanders ab).
+  - Schattenstrahlen (`raycastShadow`, seit 0.0.29 eine eigene Traversierung der Bibliothek) ebenfalls per RayQuery:
+    `ACCEPT_FIRST_HIT_AND_END_SEARCH`, beide Seiten (wie die Bibliothek), teilweise Verdeckung je Kandidat genau einmal
+    (`NO_DUPLICATE_ANYHIT_INVOCATION` an allen Geometrien – sonst zählte ein doppelt gemeldetes Dreieck doppelt).
+    Entschieden nach Messung (Beispielszene, Fenster der Exe): 65 Samples/s gegen 39 mit Schatten über den BVH-Code
+    (Prüfschalter `RINDR_RT_SHADOWS=0` als Umgebungsvariable der Exe); Preis: das erste Übersetzen dauert länger (s. u.).
+  - Seite: `writesOf` erkennt die Ausgabe als Argument (`storeOutput( nodeUniform13, … )` – sonst galt sie nicht als
+    geschrieben, `passedOn`); Rückholen und `_readOutput` mit Lagen (Ausgabe 4 × r32float, je Lage nacheinander, Zeilen
+    von oben); die Sample-Zähler zählt seit 0.0.29 ein Kernel auf der GPU (`_measureSampleCounts`, auch außerhalb von
+    `update`) – er läuft jetzt im Gültigkeitsbereich, also dort, wo die Exe die Zähler hat (sonst zählte er die alten des
+    Browsers: Fortschritt/„fertig“ falsch). Kernel-Cache `rindr-kernel-cache-3`, der Text des RT-Patches und die
+    DXC-Argumente im Schlüssel (ein geänderter Patch übersetzt neu).
+  - Fallstrick (gefunden mit der Exe, betrifft auch den Browser allein): HQ hing nach einem Neustart während eines langen
+    Kompilierens der Bibliothek (Wolke auf dem Sockel im Fenster der Exe – Browser und Exe übersetzen gleichzeitig, der
+    Browser brauchte 20–47 s statt 4 s). `_renderFirstSample` rief `update()` der Bibliothek, solange sie noch übersetzte:
+    mit laufender Render-Aufgabe prüft `compileKernels` den Stand nie wieder, die Stufe bleibt „compiling“, nichts wird
+    gerechnet. Jetzt keine eigenen `update()`-Aufrufe (erstes Sample, Zusatz-Samples, Drehen), solange
+    `_pathTracer.compiling`.
+  - Pipeline außerhalb der GPU-Sperre: der Treiber braucht beim ersten Mal für einen Megakernel mit RayQuery bis ~40 s
+    (danach aus seinem Cache 0,2 s); vorher stand solange jede Seite der Exe. Eine zweite Seite mit demselben Kernel
+    nimmt den fertigen.
+  - Gemessen (RTX 3080, Fenster der Exe 1578 × 844, Kamera ruht, ohne Entrauscher/adaptiv; Scratchpad `accel-ab.cjs`:
+    Samples/s Browser → Exe, Bild nach N Samples gegen den Browser – mittlere relative Abweichung):
+    | Fall | Browser | Exe | Faktor | Bild |
+    |---|---|---|---|---|
+    | Beispielszene | 33,1 | 60,7 | 1,8× | 0,018 % |
+    | Kanten (Metall, `edgeRadius` 4) | 43,1 | 89,2 | 2,1× | 0,007 % |
+    | Auto (glTF, 16 Samples) | 174 | 401 | 2,3× | 0,04 % |
+    | Glas, Glas-Schatten durchlässig | 1,6 | 12,2 | 7,7× | 0,11 % |
+    | Glas, Schatten opak (Schattenstrahl der Bibliothek) | 7,3 | 24,5 | 3,4× | 0,06 % |
+    | Kaustik | 1,5 | 12,3 | 8,0× | 0,12 % |
+    | Wolke (`cloud-white` auf dem Sockel) | 2,2 | 11,6 | 5,3× | 0,04 % |
+    | Gaussians (Volumen) | 21,7 | 27,6 | 1,3× | 0,03 % |
+    | Wolle (16 Samples bis fertig) | 124 s | 88 s | 1,4× | 0,04 % |
+    | Haar (`hair-badger`) | 3,5 | 5,1 | 1,5× | 1,2 % |
+
+    (Beispielszene, Kanten, Glas, Haar mit dem fertigen Stand; die übrigen vor `-Gis` – das kostet auf einfachen Szenen
+    5–8 %: Beispielszene vorher 65–66, Kanten 96 Samples/s.)
+    Licht-Passes (`native-passes-test.cjs`, Bucket 256 × 256, 16 Samples): 203 → 193 ms, Bild 0,024 %, Passes 0,048 %
+    (einzeln ≤ 0,3 %); EXR-Job 10,4 → 9,3 s (Entrauschen und Kodieren im Browser). Wolle, Haar, Gaussians gewinnen wenig:
+    dort zählt der Fasertest bzw. das Marschieren durch die Splats, nicht die Traversierung.
+    Abweichungen: einzelne Pixel, deren Pfad am Hardware-Dreieckstest anders abbiegt (Glas, Haar: viele Flächen
+    hintereinander); Mittelwerte gleich, Browser gegen Browser bitgleich. Haar wich zuerst um 3,7 % ab und war 0,13 %
+    heller – auch ganz ohne Hardware-Raytracing (Prüfschalter `RINDR_RT=0`: der Kernel mit seiner eigenen BVH, nur von
+    der Exe übersetzt): DXC rechnete ohne `-Gis` mit schneller Gleitkomma-Mathematik, das Haar-Modell (viele Fasern,
+    chaotische Pfade) driftete. Mit `-Gis` (IEEE-genau, wie der Browser übersetzt) 1,2 % bei gleicher Helligkeit; Haar
+    nicht langsamer, einfache Szenen 5–8 % (entschieden für dasselbe Bild wie im Browser).
+  - Erstes Übersetzen eines neuen Kernels (Variante je Szene/Funktionen): Tint 0,5 s, DXC 6–8 s, Pipeline 5–8 s; der
+    Browser rechnet derweil selbst, die Exe übernimmt danach; aus dem Cache (Exe + Treiber) 0,2–0,3 s. Fallstrick: eine Seite
+    der Exe übersetzt nacheinander (ein Thread je Seite) – ihre kleinen Kernel warten hinter dem Megakernel.
 - Zurückgestellt: Szenendaten aus dem Arbeitsspeicher statt Rücklesen von der GPU (und über Ladevorgänge behalten).
   Gemessen (Beispielszene, 542 MB übertragen): 334 MB entstehen auf der GPU (Material-Texturatlanten 117 + 101 MB,
   Ausgaben), 138 MB per `writeBuffer`/`writeTexture` (HDRI 2 × 67 MB), 70 MB `mappedAtCreation` (BVH-Puffer) – nur gut
@@ -513,7 +584,11 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   Fenster zu: 0), `native-passes-test.cjs [query] [samples] [tab|window|attach]` (ein Bucket mit Passes Browser gegen Exe,
   je Pass verglichen; EXR-Job beide Wege), `native-window-test.cjs` (startet die Exe mit `--debug-port 9555` – das eigene Fenster per CDP: Kanal,
   Beschleunigung, Samples/s, Rückholen), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
-  inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
+  inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten),
+  `native-ab-test.cjs <name> '<opts>'` (im Fenster einer schon laufenden Exe mit `--debug-port`, Port `PORT`, Standard 9577:
+  Szene/Material wie die A/B-Skripte des Pathtracer-Updates – `lib`, `params`, `target`, `model`, `glass`, `waitFor`,
+  `setup` –, Samples/s Browser gegen Exe, dasselbe Bild nach N Samples, Bilder nach `OUT`; Fälle in `native-ab-suite.sh`,
+  Exe starten/stoppen mit Umgebungsvariablen `native-exe.sh` + `native-exe-env.ps1`). Statistik der Seite: `__viewer.getAccelerator().stats` (`byKey`: Bytes je Ressource,
   `dirty`: warum neu kopiert, `kernels`: welcher Kernel warum wo).
 - Gezielte A/B-Tests je Bereich (lokal, `tests/render-split/`, `NODE_PATH=tools/player-check/node_modules`):
   `sg-test.cjs` (Scene Graph: 29 Schritte Klicks/Tasten – Zeilen, Häkchen, Auswahl, ausgeblendete Teile, Kamera),

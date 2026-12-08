@@ -11,6 +11,8 @@
 
 namespace gpu {
 
+struct Kernel;   // a kernel's pipeline (gpu.cpp)
+
 struct TextureDesc {
     std::string format;           // WebGPU format name
     uint32_t width = 1, height = 1, depth = 1;   // depth: layers (2d) or depth (3d)
@@ -55,8 +57,11 @@ public:
                      const std::string& dst, uint32_t dstMip, uint32_t dx, uint32_t dy, uint32_t dz,
                      uint32_t w, uint32_t h, uint32_t d, std::string& error);
 
-    // a compiled kernel → its id (-1: failed, error set)
-    int addKernel(const kernel::Compiled& k, std::string& error);
+    // a compiled kernel → its pipeline (null: failed, error set). Any thread, without the GPU lock: the driver takes
+    // seconds for the megakernel – tens of seconds the first time with ray queries
+    std::shared_ptr<Kernel> createKernel(const kernel::Compiled& k, std::string& error);
+    // … → its id (under the GPU lock)
+    int addKernel(std::shared_ptr<Kernel> k);
     bool dispatch(int kernelId, const std::vector<Binding>& bindings, uint32_t x, uint32_t y, uint32_t z, std::string& error);
 
     bool readBuffer(const std::string& key, uint64_t offset, uint64_t size, std::vector<uint8_t>& out, std::string& error);

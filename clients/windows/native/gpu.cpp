@@ -102,7 +102,7 @@ struct Device::Impl {
     uint64_t fenceValue = 0;
     HANDLE event = nullptr;
     std::map<std::string, Resource> resources;
-    std::vector<Kernel> kernels;
+    std::vector<std::shared_ptr<Kernel>> kernels;
     std::vector<ComPtr<ID3D12Resource>> uploads;   // staging of the list being recorded (kept until its fence passed)
     uint64_t pendingUploadBytes = 0;
     uint32_t pendingDispatches = 0;
@@ -400,8 +400,9 @@ bool Device::copyTexture(const std::string& src, uint32_t srcMip, uint32_t sx, u
     return true;
 }
 
-int Device::addKernel(const kernel::Compiled& info, std::string& error) {
-    Kernel k;
+std::shared_ptr<Kernel> Device::createKernel(const kernel::Compiled& info, std::string& error) {
+    auto kp = std::make_shared<Kernel>();
+    Kernel& k = *kp;
     k.info = info;
     // root signature: one table of views (a range per register, in the HLSL's order), one of samplers, Tint's immediate
     // data (b0 space1) as root constants
@@ -439,44 +440,46 @@ int Device::addKernel(const kernel::Compiled& info, std::string& error) {
     rsd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
     rsd.Desc_1_1 = { (UINT)params.size(), params.data(), 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
     ComPtr<ID3DBlob> blob, err;
-    if (FAILED(D3D12SerializeVersionedRootSignature(&rsd, &blob, &err))) { error = std::string("root signature: ") + (err ? (const char*)err->GetBufferPointer() : "?"); return -1; }
-    if (FAILED(p->device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&k.root)))) { error = "CreateRootSignature"; return -1; }
+    if (FAILED(D3D12SerializeVersionedRootSignature(&rsd, &blob, &err))) { error = std::string("root signature: ") + (err ? (const char*)err->GetBufferPointer() : "?"); return nullptr; }
+    if (FAILED(p->device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&k.root)))) { error = "CreateRootSignature"; return nullptr; }
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
     pd.pRootSignature = k.root.Get();
     pd.CS = { k.info.dxil.data(), k.info.dxil.size() };
-    if (FAILED(p->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&k.pso)))) { error = "CreateComputePipelineState"; return -1; }
+    if (FAILED(p->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&k.pso)))) { error = "CreateComputePipelineState"; return nullptr; }
+    return kp;
+}
+
+int Device::addKernel(std::shared_ptr<Kernel> k) {
     p->kernels.push_back(std::move(k));
-    // (the register pointers point into the stored copy)
-    Kernel& stored = p->kernels.back();
-    stored.views.clear(); stored.samplers.clear();
-    for (auto& r : stored.info.registers) {
-        if (r.letter == 'b' && r.space == 1) continue;
-        (r.letter == 's' ? stored.samplers : stored.views).push_back(&r);
-    }
     return (int)p->kernels.size() - 1;
 }
 
-// --- hardware ray tracing: acceleration structures from the kernel's own scene data (layouts of RINDR's path tracer:
-// transforms 176 bytes per object, nodes 64, materials 1616, index 12 per triangle, attributes 80 per vertex) ---
+// --- hardware ray tracing: acceleration structures from the kernel's own scene data (three-mesh-bvh's packed buffers:
+// nodes 64 bytes; object records, materials and the vertex stride as the kernel's WGSL lays them out – kernel::RtLayout;
+// one geometry buffer with an index block and a vertex block per geometry, triangle and vertex indices relative to
+// them). A BLAS per distinct triangle range of a geometry (instances share it), boxes for wool and hair objects: the
+// leaves of their own BVH (RINDR grows those bounds around the fibres – the kernel tests the leaf's triangles) ---
 bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings, std::string& error) {
+    const kernel::RtLayout& L = k.info.layout;
     auto keyOf = [&](const char* name) -> std::string {
         for (auto& r : k.info.registers) if (r.name == name)
             for (auto& b : bindings) if (b.group == r.space && b.binding == r.index) return b.key;
         return "";
     };
-    const char* names[] = { "bvh_nodes", "bvh_transforms", "bvh_index", "bvh_attributes", "bvh_materials" };
-    std::string keys[5], signature;
-    for (int i = 0; i < 5; i++) {
+    const char* names[] = { "bvh_nodes", "bvh_objects", "bvh_geometry", "bvh_materials" };
+    std::string keys[4], signature;
+    for (int i = 0; i < 4; i++) {
         keys[i] = keyOf(names[i]);
         if (keys[i].empty() || !resources.count(keys[i])) { error = std::string("ray tracing: ") + names[i] + " not bound"; return false; }
         signature += keys[i] + "@" + std::to_string(resources[keys[i]].generation) + ";";
     }
+    if (!L.objectStride || !L.materialStride || !L.vertexWords) { error = "ray tracing: no layout"; return false; }
     std::string prefix = keys[0].substr(0, keys[0].find(':') + 1);
     rt = &rts[prefix];
     if (signature == rt->signature) return true;
     // the BVH data on the CPU
-    std::vector<uint8_t> cpu[5];
-    for (int i = 0; i < 5; i++) {
+    std::vector<uint8_t> cpu[4];
+    for (int i = 0; i < 4; i++) {
         Resource& r = resources[keys[i]];
         begin();
         auto d = bufferDesc(r.size);
@@ -490,89 +493,119 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
         cpu[i].assign(m, m + r.size);
         rb->Unmap(0, nullptr);
     }
-    auto& nodes = cpu[0]; auto& xf = cpu[1]; auto& idx = cpu[2]; auto& attr = cpu[3]; auto& mat = cpu[4];
+    auto& nodes = cpu[0]; auto& xf = cpu[1]; auto& geo = cpu[2]; auto& mat = cpu[3];
     auto u32 = [](const std::vector<uint8_t>& v, size_t off) { uint32_t x = 0; if (off + 4 <= v.size()) memcpy(&x, v.data() + off, 4); return x; };
     auto f32 = [](const std::vector<uint8_t>& v, size_t off) { float x = 0; if (off + 4 <= v.size()) memcpy(&x, v.data() + off, 4); return x; };
+    auto rec = [&](uint32_t obj, uint32_t off) { return u32(xf, (size_t)obj * L.objectStride + off); };
+    auto matOf = [&](uint32_t obj) { return (size_t)rec(obj, L.materialIndex) * L.materialStride; };
     // TLAS leaves of the scene BVH: object index (low 24 bits) + root of its BVH; an object may have several leaves
     // (clusters – subtrees of its BVH): all its triangles form one range = one BLAS
-    struct Obj { uint32_t index, root; };
+    // (with its world bounds from the TLAS – a BVH of a single leaf has no bounds of its own: the TLAS's is what the
+    // kernel's traversal tests before the leaf's triangles)
+    struct Obj { uint32_t index, root; std::array<float, 6> world; bool hasWorld; };
     std::vector<Obj> objs;
-    std::vector<uint32_t> stack = { 0 };
+    struct Item { uint32_t n; std::array<float, 6> b; bool hasBounds; };
+    auto boundsOf = [&](uint32_t n, bool right) {
+        std::array<float, 6> b;
+        for (int a = 0; a < 6; a++) b[a] = f32(nodes, n * 64ull + (right ? 24 : 0) + a * 4);
+        return b;
+    };
+    std::vector<Item> stack = { { 0, {}, false } };
     while (!stack.empty()) {
-        uint32_t n = stack.back(); stack.pop_back();
-        uint32_t infoY = u32(nodes, n * 64ull + 48), infoX = u32(nodes, n * 64ull + 52);
-        if (infoX & 0xffff0000u) objs.push_back({ infoX & 0xffffffu, infoY });
-        else { stack.push_back(n + 1); stack.push_back(n + infoY); }
+        Item it = stack.back(); stack.pop_back();
+        uint32_t n = it.n, infoY = u32(nodes, n * 64ull + 48), infoX = u32(nodes, n * 64ull + 52);
+        if (infoX & 0xffff0000u) objs.push_back({ infoX & 0xffffffu, infoY, it.b, it.hasBounds });
+        else { stack.push_back({ n + 1, boundsOf(n, false), true }); stack.push_back({ n + infoY, boundsOf(n, true), true }); }
     }
-    uint32_t objectCount = (uint32_t)(xf.size() / 176);
-    std::vector<uint32_t> firstTri(std::max(objectCount, 1u), 0);
-    std::map<uint32_t, std::array<uint32_t, 3>> objRange;
+    uint32_t objectCount = (uint32_t)(xf.size() / L.objectStride);
+    // wool (the material's fogVolume 4) and hair (the record's curve word): boxes
+    auto isBoxes = [&](uint32_t obj) { return rec(obj, L.curve) != 0 || (int)u32(mat, matOf(obj) + L.fogVolume) == 4; };
+    struct Range { uint32_t first = 0xffffffffu, end = 0, count = 0; std::vector<std::array<float, 8>> leaves; };   // leaf: bounds, offset, count
+    std::map<uint32_t, Range> objRange;
     for (auto& o : objs) {
-        auto& r = objRange.try_emplace(o.index, std::array<uint32_t, 3>{ 0xffffffffu, 0u, 0u }).first->second;
-        std::vector<uint32_t> st = { o.root };
+        Range& r = objRange[o.index];
+        bool boxes = isBoxes(o.index);
+        // (node, its bounds from the parent – the root's: the TLAS's in the object's space, below)
+        std::vector<Item> st = { { o.root, {}, false } };
         while (!st.empty()) {
-            uint32_t n = st.back(); st.pop_back();
-            uint32_t infoY = u32(nodes, n * 64ull + 48), infoX = u32(nodes, n * 64ull + 52);
-            if (infoX & 0xffff0000u) { uint32_t c = infoX & 0xffffu; r[0] = std::min(r[0], infoY); r[1] = std::max(r[1], infoY + c); r[2] += c; }
-            else { st.push_back(n + 1); st.push_back(n + infoY); }
+            Item it = st.back(); st.pop_back();
+            size_t nb = it.n * 64ull;
+            uint32_t infoY = u32(nodes, nb + 48), infoX = u32(nodes, nb + 52);
+            if (infoX & 0xffff0000u) {
+                uint32_t c = infoX & 0xffffu;
+                r.first = std::min(r.first, infoY); r.end = std::max(r.end, infoY + c); r.count += c;
+                if (boxes) {
+                    std::array<float, 8> leaf;
+                    for (int a = 0; a < 6; a++) leaf[a] = it.b[a];
+                    if (!it.hasBounds && o.hasWorld) {
+                        // a BVH of one leaf: the TLAS's world box in the object's space (its corners through the inverse)
+                        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+                        size_t inv = (size_t)o.index * L.objectStride + 64;
+                        for (int k = 0; k < 8; k++) {
+                            float p[3] = { o.world[(k & 1) ? 3 : 0], o.world[(k & 2) ? 4 : 1], o.world[(k & 4) ? 5 : 2] };
+                            for (int a = 0; a < 3; a++) {
+                                float v = f32(xf, inv + (12 + a) * 4);
+                                for (int j = 0; j < 3; j++) v += f32(xf, inv + (j * 4 + a) * 4) * p[j];
+                                lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v);
+                            }
+                        }
+                        for (int a = 0; a < 3; a++) { leaf[a] = lo[a]; leaf[3 + a] = hi[a]; }
+                    } else if (!it.hasBounds) {   // (the whole scene one object) its triangles' box, grown by its size
+                        uint32_t io = rec(o.index, L.indexOffset), ao = rec(o.index, L.attributesOffset);
+                        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+                        for (uint32_t t = infoY; t < infoY + c; t++) for (int j = 0; j < 3; j++) {
+                            size_t vb = ((size_t)ao + (size_t)u32(geo, ((size_t)io + t * 3ull + j) * 4) * L.vertexWords) * 4;
+                            for (int a = 0; a < 3; a++) { float v = f32(geo, vb + a * 4); lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v); }
+                        }
+                        float pad = 0;
+                        for (int a = 0; a < 3; a++) pad = std::max(pad, hi[a] - lo[a]);
+                        for (int a = 0; a < 3; a++) { leaf[a] = lo[a] - pad; leaf[3 + a] = hi[a] + pad; }
+                    }
+                    memcpy(&leaf[6], &infoY, 4); memcpy(&leaf[7], &c, 4);
+                    r.leaves.push_back(leaf);
+                }
+            } else {
+                Item left = { it.n + 1, {}, true }, right = { it.n + infoY, {}, true };
+                for (int a = 0; a < 6; a++) { left.b[a] = f32(nodes, nb + a * 4); right.b[a] = f32(nodes, nb + 24 + a * 4); }
+                st.push_back(left); st.push_back(right);
+            }
         }
     }
-    auto procKind = [&](uint32_t obj) {
-        size_t base = (size_t)obj * 176;
-        if (u32(xf, base + 168) != 0) return 2;   // hair: cylinders around segments
-        size_t mb = (size_t)u32(xf, base + 132) * 1616;
-        return (int)u32(mat, mb + 260) == 4 ? 1 : 0;   // wool: shells along the normals
-    };
-    std::map<std::pair<uint32_t, uint32_t>, uint32_t> rangeKey;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    std::vector<int> procOf;
+    // distinct BLAS: a triangle range of a geometry block (objects sharing a geometry share it); boxes per object
+    std::map<std::array<uint32_t, 4>, uint32_t> rangeKey;
+    struct Blas { uint32_t io, ao, first, count; int boxesOf = -1; };
+    std::vector<Blas> blasList;
     std::map<uint32_t, uint32_t> blasOfObject;
     for (auto& [obj, r] : objRange) {
-        if (r[2] != r[1] - r[0]) { error = "ray tracing: triangles of object " + std::to_string(obj) + " not contiguous"; return false; }
-        if (procKind(obj)) { blasOfObject[obj] = (uint32_t)ranges.size(); ranges.push_back({ r[0], r[1] - r[0] }); procOf.push_back((int)obj); continue; }
-        auto key = std::make_pair(r[0], r[1] - r[0]);
+        if (r.count != r.end - r.first) { error = "ray tracing: triangles of object " + std::to_string(obj) + " not contiguous"; return false; }
+        uint32_t io = rec(obj, L.indexOffset), ao = rec(obj, L.attributesOffset);
+        if (!r.leaves.empty()) { blasOfObject[obj] = (uint32_t)blasList.size(); blasList.push_back({ io, ao, r.first, r.count, (int)obj }); continue; }
+        std::array<uint32_t, 4> key = { io, ao, r.first, r.count };
         auto it = rangeKey.find(key);
-        if (it == rangeKey.end()) { it = rangeKey.emplace(key, (uint32_t)ranges.size()).first; ranges.push_back(key); procOf.push_back(-1); }
+        if (it == rangeKey.end()) { it = rangeKey.emplace(key, (uint32_t)blasList.size()).first; blasList.push_back({ io, ao, r.first, r.count }); }
         blasOfObject[obj] = it->second;
     }
     RtCache next;
     next.signature = signature;
-    Resource& idxRes = resources[keys[2]];
-    Resource& attrRes = resources[keys[3]];
+    Resource& geoRes = resources[keys[2]];
     begin();
-    transition(idxRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    transition(attrRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(geoRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // t41: per object its first triangle, or where its boxes' leaves (offset, count) start – after the objects
+    std::vector<uint32_t> table(std::max(objectCount, 1u), 0);
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geos;
-    for (size_t slot = 0; slot < ranges.size(); slot++) {
-        auto& r = ranges[slot];
-        if (procOf[slot] >= 0) {
-            uint32_t obj = (uint32_t)procOf[slot];
-            size_t base = (size_t)obj * 176;
-            int kind = procKind(obj);
-            float fro = 0;
-            for (int c = 0; c < 3; c++) for (int kk = 0; kk < 3; kk++) { float v = f32(xf, base + 64 + (c * 4 + kk) * 4); fro += v * v; }
-            float woolLen = f32(mat, (size_t)u32(xf, base + 132) * 1616 + 128) * sqrtf(fro);
-            std::vector<float> boxes((size_t)r.second * 6);
-            for (uint32_t q = 0; q < r.second; q++) {
-                uint32_t ti = r.first + q, iv[3] = { u32(idx, ti * 12ull), u32(idx, ti * 12ull + 4), u32(idx, ti * 12ull + 8) };
-                float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-                auto add = [&](float x, float y, float z, float pad) {
-                    float v[3] = { x, y, z };
-                    for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], v[a] - pad); hi[a] = std::max(hi[a], v[a] + pad); }
-                };
-                if (kind == 1) {
-                    for (int j = 0; j < 3; j++) {
-                        size_t vb = (size_t)iv[j] * 80;
-                        float px = f32(attr, vb), py = f32(attr, vb + 4), pz = f32(attr, vb + 8);
-                        float nx = f32(attr, vb + 16), ny = f32(attr, vb + 20), nz = f32(attr, vb + 24);
-                        add(px, py, pz, 0.15f * woolLen);
-                        add(px + nx * woolLen, py + ny * woolLen, pz + nz * woolLen, 0.15f * woolLen);
-                    }
-                } else {
-                    float rad = std::max(f32(attr, (size_t)iv[0] * 80 + 64), f32(attr, (size_t)iv[1] * 80 + 64)) * 1.01f;
-                    for (int j = 0; j < 2; j++) { size_t vb = (size_t)iv[j] * 80; add(f32(attr, vb), f32(attr, vb + 4), f32(attr, vb + 8), rad); }
-                }
-                for (int a = 0; a < 3; a++) { boxes[q * 6 + a] = lo[a]; boxes[q * 6 + 3 + a] = hi[a]; }
+    for (auto& b : blasList) {
+        D3D12_RAYTRACING_GEOMETRY_DESC g = {};
+        // (shadow rays add up partial occlusion per candidate: each exactly once)
+        g.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+        if (b.boxesOf >= 0) {
+            auto& leaves = objRange[(uint32_t)b.boxesOf].leaves;
+            table[b.boxesOf] = (uint32_t)table.size();
+            std::vector<float> boxes(leaves.size() * 6);
+            for (size_t q = 0; q < leaves.size(); q++) {
+                for (int a = 0; a < 6; a++) boxes[q * 6 + a] = leaves[q][a];
+                uint32_t off, cnt;
+                memcpy(&off, &leaves[q][6], 4); memcpy(&cnt, &leaves[q][7], 4);
+                table.push_back(off); table.push_back(cnt);
             }
             auto d = bufferDesc(((uint64_t)boxes.size() * 4 + 255) & ~255ull);
             ComPtr<ID3D12Resource> ab;
@@ -585,18 +618,20 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
             br.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             cl->ResourceBarrier(1, &br);
             next.keep.push_back(ab);
-            D3D12_RAYTRACING_GEOMETRY_DESC g = {};
             g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS;
-            g.AABBs.AABBCount = r.second; g.AABBs.AABBs = { ab->GetGPUVirtualAddress(), 24 };
+            g.AABBs.AABBCount = leaves.size(); g.AABBs.AABBs = { ab->GetGPUVirtualAddress(), 24 };
             geos.push_back(g);
             continue;
         }
-        D3D12_RAYTRACING_GEOMETRY_DESC g = {};
+        // the vertices this range uses: the block's start up to the highest index
+        uint32_t maxIndex = 0;
+        for (uint64_t i = ((uint64_t)b.io + (uint64_t)b.first * 3) * 4, e = ((uint64_t)b.io + ((uint64_t)b.first + b.count) * 3) * 4; i < e; i += 4)
+            maxIndex = std::max(maxIndex, u32(geo, i));
         g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT; g.Triangles.IndexCount = r.second * 3;
-        g.Triangles.IndexBuffer = idxRes.res->GetGPUVirtualAddress() + (uint64_t)r.first * 12;
-        g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT; g.Triangles.VertexCount = (UINT)(attr.size() / 80);
-        g.Triangles.VertexBuffer = { attrRes.res->GetGPUVirtualAddress(), 80 };
+        g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT; g.Triangles.IndexCount = b.count * 3;
+        g.Triangles.IndexBuffer = geoRes.res->GetGPUVirtualAddress() + ((uint64_t)b.io + (uint64_t)b.first * 3) * 4;
+        g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT; g.Triangles.VertexCount = maxIndex + 1;
+        g.Triangles.VertexBuffer = { geoRes.res->GetGPUVirtualAddress() + (uint64_t)b.ao * 4, (UINT64)L.vertexWords * 4 };
         geos.push_back(g);
     }
     auto uavBuffer = [&](uint64_t size, D3D12_RESOURCE_STATES state) {
@@ -616,17 +651,17 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
     }
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> inst;
     for (auto& [oi, slot] : blasOfObject) {
-        size_t base = (size_t)oi * 176;
-        if (u32(xf, base + 128) == 0) continue;   // invisible
-        firstTri[oi] = ranges[slot].first;
-        size_t mb = (size_t)u32(xf, base + 132) * 1616;
-        // opaque: no per-triangle checks but the side – single-sided ones culled by the hardware (DXR's default winding
-        // matches the kernel's side test)
-        float side = f32(mat, mb + 208);
-        bool opaque = procOf[slot] < 0 && (side == 0.0f || side == 1.0f) && (int)u32(mat, mb + 256) == 0 &&
-                      f32(mat, mb + 204) <= 0.0f && (int)u32(mat, mb + 260) == 0 && u32(xf, base + 168) == 0;
+        if (rec(oi, L.visible) == 0) continue;   // invisible (also raster-only meshes: RINDR clears the word)
+        if (blasList[slot].boxesOf < 0) table[oi] = blasList[slot].first;
+        size_t mb = matOf(oi);
+        // opaque: no per-triangle checks but the side – single-sided ones culled by the hardware for the first hit (DXR's
+        // default winding matches the kernel's side test); not: alpha, transparency, media and RINDR's volume kinds
+        // (fogVolume), objects hidden from shadow rays, boxes
+        float side = f32(mat, mb + L.side);
+        bool opaque = blasList[slot].boxesOf < 0 && (side == 0.0f || side == 1.0f) && (int)u32(mat, mb + L.transparent) == 0 &&
+                      f32(mat, mb + L.alphaTest) <= 0.0f && (int)u32(mat, mb + L.fogVolume) == 0 && rec(oi, L.shadowVisible) != 0;
         D3D12_RAYTRACING_INSTANCE_DESC d = {};
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) d.Transform[i][j] = f32(xf, base + (j * 4 + i) * 4);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) d.Transform[i][j] = f32(xf, (size_t)oi * L.objectStride + (j * 4 + i) * 4);
         d.InstanceID = oi; d.InstanceMask = 0xff;
         d.Flags = opaque ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE | (side == 0.0f ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE)
                          : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE | D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
@@ -673,9 +708,9 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
     cl->ResourceBarrier(1, &uavB);
     cl->BuildRaytracingAccelerationStructure(&td, 0, nullptr);
     cl->ResourceBarrier(1, &uavB);
-    // first triangle per object (t41)
-    std::vector<uint8_t> ft(((firstTri.size() * 4) + 255) & ~255ull, 0);
-    memcpy(ft.data(), firstTri.data(), firstTri.size() * 4);
+    // the table (t41)
+    std::vector<uint8_t> ft(((table.size() * 4) + 255) & ~255ull, 0);
+    memcpy(ft.data(), table.data(), table.size() * 4);
     auto od = bufferDesc(ft.size());
     device->CreateCommittedResource(&heapDefault, D3D12_HEAP_FLAG_NONE, &od, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&next.objects));
     auto up = staging(ft.data(), ft.size());
@@ -687,7 +722,7 @@ bool Device::Impl::buildRt(const Kernel& k, const std::vector<Binding>& bindings
 
 bool Device::dispatch(int kernelId, const std::vector<Binding>& bindings, uint32_t x, uint32_t y, uint32_t z, std::string& error) {
     if (kernelId < 0 || kernelId >= (int)p->kernels.size()) { error = "unknown kernel"; return false; }
-    Kernel& k = p->kernels[kernelId];
+    Kernel& k = *p->kernels[kernelId];
     if (k.info.rt && !p->buildRt(k, bindings, error)) return false;
     if (p->viewNext + k.views.size() > Impl::VIEW_RING || p->samplerNext + k.samplers.size() > Impl::SAMPLER_RING) p->flush();
     p->begin();

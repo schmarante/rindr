@@ -8,12 +8,29 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
 #include "kernel.h"
 
 namespace kernel {
+
+// test switches (environment, for comparisons): RINDR_RT=0 – no hardware ray tracing at all (the kernel's own BVH code,
+// compiled here); RINDR_RT_SHADOWS=0 – shadow rays on the kernel's BVH code
+static bool envOff(const char* name) {
+    char v[8] = {};
+    DWORD n = GetEnvironmentVariableA(name, v, sizeof v);
+    return n == 1 && v[0] == '0';
+}
+static bool rtShadows() {
+    static const bool on = !envOff("RINDR_RT_SHADOWS");
+    return on;
+}
+static bool rtAllowed() {
+    static const bool on = !envOff("RINDR_RT");
+    return on;
+}
 
 static std::string tempDir() {
     char buf[MAX_PATH];
@@ -100,23 +117,167 @@ static std::string renameShadowing(const std::string& h) {
     return out;
 }
 
-// raycastFirstHit() → inline RayQuery (DXR 1.1). Every candidate the hardware cannot decide (non-opaque triangles: side,
-// alpha, transparency; procedural boxes of wool and hair) goes through the kernel's own triangle routine
-// intersectRange(…, ti, 1, …); opaque instances (the service decides) are accepted by the hardware, back faces culled by
-// ray flag (single-sided opaque instances; the others carry TRIANGLE_CULL_DISABLE); the final hit is evaluated once.
-// Measured: identical images to the software path, sample scene 3.5×, a large CAD model ~12× faster.
-static bool patchRt(std::string& h, std::string& error) {
-    const std::string sig = "bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {";
+// --- the scene buffers' layout from the kernel's WGSL (RtLayout): WGSL's host-shareable layout rules for the structs
+// of the object records and materials, the vertex stride from bvh_getVertexPosition ---
+struct TypeInfo { uint32_t align = 0, size = 0; };
+
+static std::string trim(const std::string& t) {
+    size_t a = t.find_first_not_of(" \t\r\n"), b = t.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : t.substr(a, b - a + 1);
+}
+static uint32_t roundUp(uint32_t align, uint32_t v) { return align ? (v + align - 1) / align * align : v; }
+
+// "name : type" members of a WGSL struct (types may hold commas inside <>) – found by text (std::regex over the whole
+// kernel takes seconds)
+static bool structMembers(const std::string& w, const std::string& name, std::vector<std::pair<std::string, std::string>>& out) {
+    size_t at = 0;
+    for (;;) {
+        at = w.find("struct " + name, at);
+        if (at == std::string::npos) return false;
+        size_t after = at + 7 + name.size();
+        if ((at == 0 || w[at - 1] == '\n' || w[at - 1] == ' ' || w[at - 1] == '\t') && after < w.size() && (w[after] == ' ' || w[after] == '{')) break;
+        at = after;
+    }
+    size_t open = w.find('{', at), close = open == std::string::npos ? open : w.find('}', open);
+    if (close == std::string::npos) return false;
+    std::string body = w.substr(open + 1, close - open - 1), part;
+    int depth = 0;
+    auto flush = [&]() {
+        std::string t = trim(part);
+        part.clear();
+        size_t c = t.find(':');
+        if (c != std::string::npos) out.push_back({ trim(t.substr(0, c)), trim(t.substr(c + 1)) });
+    };
+    for (char ch : body) {
+        if (ch == '<') depth++;
+        if (ch == '>') depth--;
+        if (ch == ',' && depth == 0) flush(); else part += ch;
+    }
+    flush();
+    return !out.empty();
+}
+
+static TypeInfo typeInfo(const std::string& w, std::string t);
+
+static TypeInfo structInfo(const std::string& w, const std::string& name, std::map<std::string, uint32_t>* offsets) {
+    std::vector<std::pair<std::string, std::string>> members;
+    if (!structMembers(w, name, members)) return {};
+    TypeInfo s;
+    uint32_t at = 0;
+    for (auto& [n, t] : members) {
+        TypeInfo m = typeInfo(w, t);
+        if (!m.size) return {};
+        at = roundUp(m.align, at);
+        if (offsets) (*offsets)[n] = at;
+        at += m.size;
+        s.align = std::max(s.align, m.align);
+    }
+    s.size = roundUp(s.align, at);
+    return s;
+}
+
+static TypeInfo typeInfo(const std::string& w, std::string t) {
+    t = trim(t);
+    std::smatch m;
+    if (t == "f32" || t == "i32" || t == "u32") return { 4, 4 };
+    if (std::regex_match(t, m, std::regex(R"(vec([234])(?:<\s*(?:f32|i32|u32)\s*>|[fiu]))"))) {
+        int n = m[1].str()[0] - '0';
+        return n == 2 ? TypeInfo{ 8, 8 } : n == 3 ? TypeInfo{ 16, 12 } : TypeInfo{ 16, 16 };
+    }
+    if (std::regex_match(t, m, std::regex(R"(mat([234])x([234])(?:<\s*f32\s*>|f))"))) {
+        int c = m[1].str()[0] - '0', r = m[2].str()[0] - '0';
+        uint32_t align = r == 2 ? 8 : 16;
+        return { align, c * align };
+    }
+    if (std::regex_match(t, m, std::regex(R"(array\s*<\s*(.+?)\s*,\s*(\d+)u?\s*>)"))) {
+        TypeInfo e = typeInfo(w, m[1].str());
+        return { e.align, roundUp(e.align, e.size) * (uint32_t)std::stoul(m[2].str()) };
+    }
+    if (std::regex_match(t, std::regex(R"(\w+)"))) return structInfo(w, t, nullptr);
+    return {};
+}
+
+// the element struct of a storage buffer "var<storage, …> name : nameStruct" with "value : array< Element >"
+static std::string elementOf(const std::string& w, const std::string& var) {
+    for (size_t at = 0; (at = w.find("> " + var + " : ", at)) != std::string::npos; at++) {
+        size_t decl = w.rfind("var<storage", at);
+        if (decl == std::string::npos || w.find(';', decl) < at) continue;
+        size_t from = at + 5 + var.size(), end = w.find(';', from);
+        std::string type = trim(w.substr(from, end - from));
+        std::vector<std::pair<std::string, std::string>> members;
+        if (!structMembers(w, type, members) || members.empty()) return "";
+        std::smatch a;
+        std::string t = members[0].second;
+        if (!std::regex_match(t, a, std::regex(R"(array\s*<\s*(\w+)\s*>)"))) return "";
+        return a[1].str();
+    }
+    return "";
+}
+
+static bool rtLayout(const std::string& w, RtLayout& l, std::string& error) {
+    std::map<std::string, uint32_t> obj, mat;
+    std::string objName = elementOf(w, "bvh_objects"), matName = elementOf(w, "bvh_materials");
+    TypeInfo oi = objName.empty() ? TypeInfo{} : structInfo(w, objName, &obj);
+    TypeInfo mi = matName.empty() ? TypeInfo{} : structInfo(w, matName, &mat);
+    if (!oi.size || !mi.size) { error = "ray tracing: object record or material struct not understood"; return false; }
+    for (const char* n : { "visible", "indexOffset", "attributesOffset", "materialIndex", "visibleToShadowRays", "_alignment1" })
+        if (!obj.count(n)) { error = std::string("ray tracing: object record without ") + n; return false; }
+    for (const char* n : { "side", "transparent", "alphaTest", "fogVolume" })
+        if (!mat.count(n)) { error = std::string("ray tracing: material without ") + n; return false; }
+    // the vertex stride: "index * <n>u" in bvh_getVertexPosition
+    size_t fn = w.find("fn bvh_getVertexPosition("), mul = fn == std::string::npos ? fn : w.find("index * ", fn);
+    if (mul == std::string::npos || mul - fn > 600 || !isdigit((unsigned char)w[mul + 8])) {
+        error = "ray tracing: vertex stride not found";
+        return false;
+    }
+    l.objectStride = oi.size; l.visible = obj["visible"]; l.indexOffset = obj["indexOffset"]; l.attributesOffset = obj["attributesOffset"];
+    l.materialIndex = obj["materialIndex"]; l.shadowVisible = obj["visibleToShadowRays"]; l.curve = obj["_alignment1"];
+    l.materialStride = mi.size; l.side = mat["side"]; l.transparent = mat["transparent"]; l.alphaTest = mat["alphaTest"]; l.fogVolume = mat["fogVolume"];
+    l.vertexWords = (uint32_t)std::stoul(w.substr(mul + 8, 6));
+    return true;
+}
+
+// the text of an HLSL function from its signature to its closing brace at the line start
+static bool replaceFn(std::string& h, const std::string& sig, const std::string& with, std::string& error) {
     size_t start = h.find(sig);
-    if (start == std::string::npos) { error = "raycastFirstHit not found"; return false; }
+    if (start == std::string::npos) { error = sig.substr(0, sig.find('(')) + " not found"; return false; }
     size_t end = h.find("\n}\n", start);
-    if (end == std::string::npos) { error = "end of raycastFirstHit not found"; return false; }
-    end += 3;
-    const char* rt = R"(RaytracingAccelerationStructure rindr_tlas : register(t40);
-ByteAddressBuffer rindr_rtObjects : register(t41);   // per object index: first triangle (ti) of its BLAS
+    if (end == std::string::npos) { error = "end of " + sig.substr(0, sig.find('(')) + " not found"; return false; }
+    h = h.substr(0, start) + with + h.substr(end + 3);
+    return true;
+}
+
+// raycastFirstHit() and raycastShadow() → inline RayQuery (DXR 1.1). Every candidate the hardware cannot decide goes
+// through the kernel's own ray test: a non-opaque triangle (side, alpha, transparency, media, objects hidden from shadow
+// rays) through intersectRange / intersectShadowRange(…, ti, 1, …); a box (the leaves of a wool or hair object's own BVH –
+// RINDR grew their bounds around the fibres) through the same with the leaf's triangles. Opaque instances (the service
+// decides) are accepted by the hardware, back faces of single-sided ones culled by ray flag for the first hit (the other
+// instances carry TRIANGLE_CULL_DISABLE; shadow rays hit both sides); an opaque first hit is written from the
+// hardware's values (distance, barycentrics – as the kernel's triangle test writes it). A shadow ray
+// ends at the first hit that blocks; the partial ones add up their occlusion (each candidate once:
+// NO_DUPLICATE_ANYHIT_INVOCATION on the geometries).
+static const char RT_FIRST_HIT[] = R"(RaytracingAccelerationStructure rindr_tlas : register(t40);
+// per object index: its first triangle (ti) in its BLAS – or, for a BLAS of boxes, the word where its leaves start
+// (offset, count per box)
+ByteAddressBuffer rindr_rtObjects : register(t41);
+
+uint2 rindr_rtRange(uint o, bool box, uint prim) {
+  uint first = rindr_rtObjects.Load(o * 4u);
+  if (box) {
+    return rindr_rtObjects.Load2((first + prim * 2u) * 4u);
+  }
+  return uint2(first + prim, 1u);
+}
+
+uint rindr_rtIndexOffset(uint o) {
+  return bvh_objects.Load(o * @S@u + @IO@u);
+}
+
+uint rindr_rtAttributesOffset(uint o) {
+  return bvh_objects.Load(o * @S@u + @AO@u);
+}
 
 bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {
-  initFirstHitCull();
   RayDesc rd;
   rd.Origin = shape.origin;
   rd.Direction = shape.direction;
@@ -128,23 +289,25 @@ bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {
   bool bestSet = false;
   uint bestObj = 0u, bestPrim = 0u;
   while (q.Proceed()) {
-    uint ct = q.CandidateType();
+    bool box = q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE;
     uint o = q.CandidateInstanceID();
     uint prim = q.CandidatePrimitiveIndex();
     Ray local = shape;
-    transformRay(local, o);
-    uint ti = rindr_rtObjects.Load(o * 4u) + prim;
+    if (!transformRay(local, o)) {
+      continue;
+    }
+    uint2 range = rindr_rtRange(o, box, prim);
     PathTracerIntersectionResult r = best;
     if (q.CommittedStatus() != COMMITTED_NOTHING && (!r.didHit || q.CommittedRayT() < r.dist)) {
       r.didHit = true;
       r.dist = q.CommittedRayT();
     }
-    if (intersectRange(local, ti, 1u, r)) {
+    if (intersectRange(local, range.x, range.y, rindr_rtIndexOffset(o), rindr_rtAttributesOffset(o), r) != 0u) {
       best = r;
       bestSet = true;
       bestObj = o;
       bestPrim = prim;
-      if (ct == CANDIDATE_PROCEDURAL_PRIMITIVE) {
+      if (box) {
         q.CommitProceduralPrimitiveHit(r.dist);
       } else {
         q.CommitNonOpaqueTriangleHit();
@@ -153,34 +316,31 @@ bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {
   }
   uint cs = q.CommittedStatus();
   if (cs == COMMITTED_NOTHING) {
+    resetRayScalar(0u);
     return false;
   }
   uint o = 0u;
-  PathTracerIntersectionResult r = (PathTracerIntersectionResult)0;
+  PathTracerIntersectionResult r = result;
   if (cs == COMMITTED_PROCEDURAL_PRIMITIVE_HIT || (bestSet && q.CommittedInstanceID() == bestObj && q.CommittedPrimitiveIndex() == bestPrim)) {
     o = bestObj;
     r = best;
   } else {
+    // an opaque triangle the hardware accepted: the result from its values (as the kernel's triangle test writes it –
+    // a second test of the triangle here doubled the code the driver compiles at every call site)
     o = q.CommittedInstanceID();
-    uint ti = rindr_rtObjects.Load(o * 4u) + q.CommittedPrimitiveIndex();
-    Ray local = shape;
-    transformRay(local, o);
-    r.occlusion = result.occlusion;
-    r.skippedOcclusion = result.skippedOcclusion;
-    if (!intersectRange(local, ti, 1u, r)) {
-      // (edge of a triangle: hardware hit, software test just outside) – the hardware's values
-      uint i0 = bvh_index.Load(ti * 12u), i1 = bvh_index.Load(ti * 12u + 4u), i2 = bvh_index.Load(ti * 12u + 8u);
-      float3 a = asfloat(bvh_attributes.Load3(i0 * 80u)), b = asfloat(bvh_attributes.Load3(i1 * 80u)), c = asfloat(bvh_attributes.Load3(i2 * 80u));
-      float3 n = cross(b - a, c - a);
-      float det = -dot(local.direction, n);
-      float2 bc = q.CommittedTriangleBarycentrics();
-      r.didHit = true;
-      r.dist = q.CommittedRayT();
-      r.side = det < 0.0f ? -1.0f : 1.0f;
-      r.normal = r.side * normalize(n);
-      r.barycoord = float3(1.0f - bc.x - bc.y, bc.x, bc.y);
-      r.indices = uint4(i0, i1, i2, ti);
-    }
+    uint ti = rindr_rtRange(o, false, q.CommittedPrimitiveIndex()).x;
+    uint io = rindr_rtIndexOffset(o), ao = rindr_rtAttributesOffset(o);
+    uint3 iv = bvh_getTriangleIndices(ti, io);
+    float3 a = bvh_getVertexPosition(iv.x, ao), b = bvh_getVertexPosition(iv.y, ao), c = bvh_getVertexPosition(iv.z, ao);
+    float3 n = cross(b - a, c - a);
+    float det = -dot(q.CommittedObjectRayDirection(), n);
+    float2 bc = q.CommittedTriangleBarycentrics();
+    r.didHit = true;
+    r.dist = q.CommittedRayT();
+    r.side = det < 0.0f ? -1.0f : 1.0f;
+    r.normal = r.side * normalize(n);
+    r.barycoord = float3(1.0f - bc.x - bc.y, bc.x, bc.y);
+    r.indices = uint4(iv, ti);
   }
   result = r;
   transformResult(result, o);
@@ -188,7 +348,51 @@ bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {
   return true;
 }
 )";
-    h = h.substr(0, start) + rt + h.substr(end);
+static const char RT_SHADOW[] = R"(bool raycastShadow(Ray shape, inout PathTracerIntersectionResult result) {
+  RayDesc rd;
+  rd.Origin = shape.origin;
+  rd.Direction = shape.direction;
+  rd.TMin = 0.0f;
+  rd.TMax = shape.maxDist > 0.0f ? shape.maxDist : 1e30f;
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+  q.TraceRayInline(rindr_tlas, RAY_FLAG_NONE, 0xFF, rd);
+  while (q.Proceed()) {
+    bool box = q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE;
+    uint o = q.CandidateInstanceID();
+    Ray local = shape;
+    if (!transformRay(local, o)) {
+      continue;
+    }
+    uint2 range = rindr_rtRange(o, box, q.CandidatePrimitiveIndex());
+    if (intersectShadowRange(local, range.x, range.y, rindr_rtIndexOffset(o), rindr_rtAttributesOffset(o), result) == 3u) {
+      q.Abort();
+      result.didHit = true;
+      result.objectIndex = o;
+      resetRayScalar(o);
+      return true;
+    }
+  }
+  resetRayScalar(0u);
+  if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    result.didHit = true;
+    result.objectIndex = q.CommittedInstanceID();
+    return true;
+  }
+  return false;
+}
+)";
+
+static bool patchRt(std::string& h, const RtLayout& l, std::string& error) {
+    const std::string S = std::to_string(l.objectStride);
+    std::string rt = RT_FIRST_HIT, shadow = RT_SHADOW;
+    auto put = [&](std::string& t, const std::string& key, uint32_t v) { for (size_t at; (at = t.find(key)) != std::string::npos;) t.replace(at, key.size(), std::to_string(v)); };
+    put(rt, "@S@", l.objectStride);
+    put(rt, "@IO@", l.indexOffset);
+    put(rt, "@AO@", l.attributesOffset);
+    if (!replaceFn(h, "bool raycastFirstHit(Ray shape, inout PathTracerIntersectionResult result) {", rt, error)) return false;
+    // (the library's shadow test – in every kernel with lights; when RINDR_RT_SHADOWS=0 it stays on the BVH code)
+    if (h.find("bool raycastShadow(Ray shape, inout PathTracerIntersectionResult result) {") != std::string::npos && rtShadows())
+        if (!replaceFn(h, "bool raycastShadow(Ray shape, inout PathTracerIntersectionResult result) {", shadow, error)) return false;
     return true;
 }
 
@@ -215,7 +419,8 @@ static std::vector<Register> reflect(const std::string& h) {
 // DXC: seconds), later starts load it. Key: SHA-256 of the WGSL, the ray tracing patch, this cache format and the tools
 // (size + date of tint.exe / dxc.exe – an update compiles anew). At most CACHE_FILES kernels, the oldest go. ---
 static const int CACHE_FILES = 64;
-static const char CACHE_VERSION[] = "rindr-kernel-cache-2";   // 2: shader model 6.5
+static const char DXC_ARGS[] = "-HV 2018 -O3 -Gis";   // (in the key too)
+static const char CACHE_VERSION[] = "rindr-kernel-cache-3";   // 2: shader model 6.5; 3: three-gpu-pathtracer 0.0.30 (layout, shadow rays)
 
 static std::string cacheDir() {
     wchar_t p[MAX_PATH];
@@ -234,7 +439,8 @@ static std::string fileStamp(const std::string& path) {
 }
 
 static std::string cacheKey(const std::string& wgsl, const std::string& toolDir, bool rt) {
-    std::string in = std::string(CACHE_VERSION) + (rt ? "|rt|" : "|sw|") + fileStamp(toolDir + "\\tint.exe") + "|" +
+    // (the ray tracing patch's text in the key: a changed patch compiles anew)
+    std::string in = std::string(CACHE_VERSION) + DXC_ARGS + (rt ? std::string(rtShadows() ? "|rt|" : "|rt-bvh-shadows|") + RT_FIRST_HIT + RT_SHADOW : "|sw|") + fileStamp(toolDir + "\\tint.exe") + "|" +
                      fileStamp(toolDir + "\\dxc.exe") + "|" + wgsl;
     unsigned char hash[32] = {};
     BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)in.data(), (ULONG)in.size(), hash, sizeof hash);
@@ -244,7 +450,8 @@ static std::string cacheKey(const std::string& wgsl, const std::string& toolDir,
     return out;
 }
 
-// format: "RKC1", rt (1 byte), register count, per register: letter, index, space, type, name; DXIL size + bytes
+// format: "RKC2", rt (1 byte), register count, per register: letter, index, space, type, name; DXIL size + bytes; the
+// ray tracing layout (RtLayout as 32-bit words)
 static void put32(std::string& o, uint32_t v) { o.append((const char*)&v, 4); }
 static void putStr(std::string& o, const std::string& s) { put32(o, (uint32_t)s.size()); o += s; }
 
@@ -253,7 +460,7 @@ static bool loadCached(const std::string& path, Compiled& c) {
     size_t at = 0;
     auto get32 = [&](uint32_t& v) { if (at + 4 > d.size()) return false; memcpy(&v, d.data() + at, 4); at += 4; return true; };
     auto getStr = [&](std::string& s) { uint32_t n; if (!get32(n) || at + n > d.size()) return false; s.assign(d, at, n); at += n; return true; };
-    if (d.size() < 9 || d.compare(0, 4, "RKC1") != 0) return false;
+    if (d.size() < 9 || d.compare(0, 4, "RKC2") != 0) return false;
     at = 4;
     c.rt = d[at++] != 0;
     uint32_t n;
@@ -267,17 +474,21 @@ static bool loadCached(const std::string& path, Compiled& c) {
     std::string dxil;
     if (!getStr(dxil) || dxil.empty()) return false;
     c.dxil.assign(dxil.begin(), dxil.end());
+    std::string layout;
+    if (!getStr(layout) || layout.size() != sizeof c.layout) return false;
+    memcpy(&c.layout, layout.data(), sizeof c.layout);
     c.ok = true;
     c.cached = true;
     return true;
 }
 
 static void saveCached(const std::string& dir, const std::string& path, const Compiled& c) {
-    std::string o = "RKC1";
+    std::string o = "RKC2";
     o += (char)(c.rt ? 1 : 0);
     put32(o, (uint32_t)c.registers.size());
     for (auto& r : c.registers) { o += r.letter; put32(o, r.index); put32(o, r.space); putStr(o, r.type); putStr(o, r.name); }
     putStr(o, std::string(c.dxil.begin(), c.dxil.end()));
+    putStr(o, std::string((const char*)&c.layout, sizeof c.layout));
     std::string tmp = path + ".tmp" + std::to_string(GetCurrentThreadId());
     if (!writeFile(tmp, o) || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp.c_str()); return; }
     // the oldest beyond CACHE_FILES go
@@ -296,6 +507,7 @@ static void saveCached(const std::string& dir, const std::string& path, const Co
 static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir, bool rt);
 
 Compiled compile(const std::string& wgsl, const std::string& toolDir, bool rt) {
+    rt = rt && rtAllowed();
     const std::string dir = cacheDir();
     const std::string path = dir.empty() ? "" : dir + "\\" + cacheKey(wgsl, toolDir, rt) + ".kernel";
     Compiled c;
@@ -327,7 +539,7 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
     h.erase(std::remove(h.begin(), h.end(), '\r'), h.end());
     h = renameShadowing(h);
     c.rt = rt && h.find("bool raycastFirstHit(") != std::string::npos;
-    if (c.rt && !patchRt(h, c.error)) return c;
+    if (c.rt && (!rtLayout(wgsl, c.layout, c.error) || !patchRt(h, c.layout, c.error))) return c;
     c.registers = reflect(h);
     // the entry point: the function after [numthreads(…)]
     std::string entry = "main";
@@ -338,7 +550,10 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
     }
     writeFile(base + "-final.hlsl", h);
     t0 = clock::now();
-    code = run("\"" + toolDir + "\\dxc.exe\" -T cs_6_5 -E " + entry + " -HV 2018 -O3 -Fo \"" + base + ".dxil\" \"" + base + "-final.hlsl\"", out);
+    // (DXC_ARGS -Gis: IEEE strictness, as the browser compiles it – without, DXC's fast float math let hair (many fibres,
+    // chaotic paths) drift: 3.7 % mean difference to the browser's picture, 0.13 % brighter; with it 1.2 % and the same
+    // brightness – simple scenes 5–8 % slower)
+    code = run("\"" + toolDir + "\\dxc.exe\" -T cs_6_5 -E " + entry + " " + DXC_ARGS + " -Fo \"" + base + ".dxil\" \"" + base + "-final.hlsl\"", out);
     c.dxcMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     if (code != 0) { c.error = "dxc: " + out.substr(0, 4000); return c; }
     std::string bin = readText(base + ".dxil");

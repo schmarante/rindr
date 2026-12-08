@@ -47,7 +47,8 @@ function writesOf(code) {
                 || new RegExp(`&\\s*\\(?\\s*${esc}\\b`).test(code)
                 || new RegExp(`(^|[^\\w.])${esc}\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code);
         } else if (/texture_storage/.test(type)) {
-            written = !/,\s*read\s*>/.test(type) && new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code);
+            // stored to, or handed to a function (the library writes its output through storeOutput( target, … ))
+            written = !/,\s*read\s*>/.test(type) && (new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code) || passedOn(code, esc));
             if (/,\s*write\s*>/.test(type)) writeOnly.add(`${group}:${binding}`);
         }
         if (written) writes.add(`${group}:${binding}`);
@@ -55,6 +56,14 @@ function writesOf(code) {
     const out = seen ? { writes, writeOnly } : null;
     writesCache.set(code, out);
     return out;
+}
+
+// a binding passed as an argument to a function of the kernel (not a texture builtin that only reads)
+const READ_BUILTINS = new Set(['textureLoad', 'textureDimensions', 'textureNumLayers', 'textureNumLevels', 'arrayLength']);
+function passedOn(code, esc) {
+    const call = new RegExp(`(\\w+)\\s*\\(([^;{}()]*?,)?\\s*${esc}\\s*[,)]`, 'g');
+    for (let m; (m = call.exec(code));) if (!READ_BUILTINS.has(m[1])) return true;
+    return false;
 }
 
 const origin3 = v => (Array.isArray(v) ? [v[0] || 0, v[1] || 0, v[2] || 0] : [v?.x || 0, v?.y || 0, v?.z || 0]);
@@ -541,7 +550,7 @@ class Accelerator {
                 console.warn(`[Accelerator] kernel not compiled there: ${h.error}`);
                 return;
             }
-            debugLog(`[Accelerator] kernel ${k.id} ready after ${(performance.now() - t0).toFixed(0)} ms (Tint ${h.tintMs?.toFixed(0)} ms, DXC ${h.dxcMs?.toFixed(0)} ms${h.rt ? ', hardware ray tracing' : ''})`);
+            debugLog(`[Accelerator] kernel ${k.id} ready after ${(performance.now() - t0).toFixed(0)} ms (${h.cached ? 'from the cache' : `Tint ${h.tintMs?.toFixed(0)} ms, DXC ${h.dxcMs?.toFixed(0)} ms`}, pipeline ${h.pipelineMs?.toFixed(0)} ms${h.rt ? ', hardware ray tracing' : ''})`);
             k.state = pm.mega ? 'compiled' : 'ready';
         }, () => { k.state = 'failed'; });
     }
@@ -886,9 +895,12 @@ class Accelerator {
         }
     }
 
-    /** the program's content of a mirrored texture (mip 0, x/y/w/h) – tight rows; half: float data as float16 */
-    async readTexture(texture, w = texture.width, h = texture.height, half = false) {
-        const { payload } = await this._call({ op: 'readTexture', key: this._key(texture), mip: 0, origin: [0, 0, 0], size: [w, h, 1], half });
+    /**
+     * the program's content of a mirrored texture (mip 0, x/y/w/h, the first `layers` layers one after the other) –
+     * tight rows; half: float data as float16
+     */
+    async readTexture(texture, w = texture.width, h = texture.height, half = false, layers = 1) {
+        const { payload } = await this._call({ op: 'readTexture', key: this._key(texture), mip: 0, origin: [0, 0, 0], size: [w, h, layers], half });
         this.stats.pulled += payload.byteLength;
         return payload;
     }
@@ -904,12 +916,15 @@ class Accelerator {
         const gone = () => !!this._meta.get(obj)?.destroyed;
         if (!m || gone()) return false;
         const isBuffer = obj instanceof GPUBuffer;
-        if (!isBuffer && (obj.mipLevelCount > 1 || obj.depthOrArrayLayers > 1)) return false;   // (the program keeps those – nothing here reads such)
+        // (mipmapped and 3D textures: the program keeps those – nothing here reads such; layers: the path tracer's output
+        // – a float layer per channel)
+        if (!isBuffer && (obj.mipLevelCount > 1 || obj.dimension === '3d')) return false;
+        const layers = isBuffer ? 1 : obj.depthOrArrayLayers;
         const half = approx && !isBuffer && /32float$/.test(obj.format) && typeof Float16Array !== 'undefined';
         let bytes;
         try {
             bytes = isBuffer ? (await this._call({ op: 'readBuffer', key: this._key(obj), offset: 0, size: obj.size })).payload
-                : await this.readTexture(obj, obj.width, obj.height, half);
+                : await this.readTexture(obj, obj.width, obj.height, half, layers);
         } catch (err) {
             if (gone()) return false;   // released there meanwhile
             throw err;
@@ -922,7 +937,7 @@ class Accelerator {
         this._own = true;
         try {
             if (isBuffer) queue.writeBuffer(obj, 0, bytes);
-            else queue.writeTexture({ texture: obj }, bytes, { bytesPerRow: obj.width * BPP[obj.format], rowsPerImage: obj.height }, [obj.width, obj.height, 1]);
+            else queue.writeTexture({ texture: obj }, bytes, { bytesPerRow: obj.width * BPP[obj.format], rowsPerImage: obj.height }, [obj.width, obj.height, layers]);
         } finally {
             this._own = false;
         }
