@@ -25,8 +25,20 @@
     ohne Konsolenfehler, 40–47 statt 33 Samples/s (Beispielszene, gleiche Ansicht); verteilt (Buckets auf diesem
     Rechner, Bild eingespielt) richtig herum. Prüfwege `tests/render-split/pt-smoke.cjs`, `pt-dist-check.cjs`; Bauen
     mit lesbaren Namen: `NOMINIFY=1 npm run build`.
-  - **Offen (Reihenfolge):** Shading-Modell-Unterklasse (Ersatzmaterialien, Funktionen je Szene über `ifFeature`,
-    eigenes Feld statt `fogVolume`, Raster-Objekte ausblenden), kleine Patches (Buckets über `setRandom`, Bewegungs-Jitter,
+  - **Schritt 2 (fertig):** RINDRs Shading-Modell `RindrShadingModel` (`pt-shading.js`, Unterklasse von
+    `GLTFShadingModel`, per `pt.setShadingModel` – ersetzt den Patch `rindr-pt-stand-in`): Materialdaten und die
+    Funktionen der Bibliothek (`detectFeatures`) aus den Ersatzmaterialien (`ptStandIn`; die Zuordnung Objekt → Material
+    bleibt beim Original), RINDRs Kernel-Funktionen (`kernel-features.js`) beim Packen gesammelt (`updateMaterials`,
+    `writeMaterialsBuffer`), `ptVolume` 2–6 weiter im Wort `fogVolume` (65) – `getMaterialMedium` überschrieben: nur 1
+    ist der Nebel der Bibliothek (alle ihre Lesestellen gehen darüber). Reine Raster-Objekte (Wolken-Meshes, Splats,
+    `userData.ptHidden`) unsichtbar: Hook auf `PathtracerBVHComputeData.prototype.writeMaterialData` setzt das Wort
+    `visible` (32, Länge des Datensatzes aus `this.structs.objectRecord` – die Pathtracer-Klasse hängt Materialfelder an
+    three-mesh-bvhs Datensatz). Node-Graphen der Bibliothek vorerst aus (`materialGraphOutputs = []`, eigener Schritt
+    mit A/B). Geprüft: Milch (Subsurface-Look) → Bibliothek kompiliert `CLEARCOAT`, `TRANSMISSION`, Bild wie A (~5 %
+    dunkler – Glas-Bounces fehlen noch); Modell als `ptHidden` → im HQ nur der Boden (`pt-material-check.cjs`,
+    `pt-hidden-check.cjs`). Nebenbei: `sss-sdf.js` wartet auf `BVHComputeData.update()` (jetzt asynchron – das
+    Abstandsfeld des Raster-Subsurface brach ab). Der Glüh-Teil von Marmor kommt mit den Spezial-Materialien.
+  - **Offen (Reihenfolge):** kleine Patches (Buckets über `setRandom`, Bewegungs-Jitter,
     Glas-Bounces, Konturen, Seifenhaut), mittlere (Schattenfänger, Gaussians, Kaustiken, Glas-Aufteilung, adaptives
     Sampling, OpenPBR), große (Glas-Schatten, Texturfilterung, Volumen, Wolle, Haar), Licht-Passes, Beschleuniger der Exe
     (`gpu.cpp` Speicherlayout, `kernel.cpp` `patchRt`, `accelerator.js` Ausgabe-Lagen). Bis dahin fehlen diese

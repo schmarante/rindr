@@ -9,13 +9,14 @@ import { SSS_ATLAS, FIELD_RES } from './sss-field.js';
 const WORKGROUP = 4;
 
 /**
- * Build one field (job from requestField) on the GPU; marks it ready once the commands are queued.
+ * Build one field (job from requestField) on the GPU; marks it ready once the commands are queued (three-mesh-bvh 0.10:
+ * the scene data are written asynchronously – resolves then).
  * @param {import('three/webgpu').WebGPURenderer} renderer
  * @param {{ geometry: object, field: { slot: number, min: object, size: object, ready: boolean } }} job  from requestField
  */
-export function buildField(renderer, { geometry, field }) {
+export async function buildField(renderer, { geometry, field }) {
     const data = new BVHComputeData(geometry);
-    data.update();
+    await data.update();
     const params = {
         globalId,
         target: textureStore(SSS_ATLAS).toWriteOnly(),

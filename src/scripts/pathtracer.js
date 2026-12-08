@@ -374,8 +374,8 @@ export class PathTracingView {
     load() {
         if (!this.supported) return Promise.resolve(false);
         if (!engine.owner) engine.owner = this;   // the first view to load it owns the engine (a single player: always)
-        this._loading ??= Promise.all([import('three-gpu-pathtracer/webgpu'), import('oidn-web'), import('@pmndrs/upscaler'), import('./pt-guides.js')])
-            .then(([ptLib, oidn, upscalerLib, guidesLib]) => { this._create(ptLib, oidn, upscalerLib, guidesLib); return true; })
+        this._loading ??= Promise.all([import('three-gpu-pathtracer/webgpu'), import('oidn-web'), import('@pmndrs/upscaler'), import('./pt-guides.js'), import('./pt-shading.js')])
+            .then(([ptLib, oidn, upscalerLib, guidesLib, shadingLib]) => { this._create(ptLib, oidn, upscalerLib, guidesLib, shadingLib); return true; })
             .catch(err => { this._loading = null; throw err; });
         return this._loading;
     }
@@ -383,13 +383,14 @@ export class PathTracingView {
     // the engine's parts, once per page – set up with this view's settings (the view that loaded first: the owner then;
     // another owner meanwhile gets its own applied right after). Every hook into the parts acts for the view owning the
     // engine at that moment (engine.owner), not for the one creating them.
-    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { initUNetFromURL }, { Upscaler }, { GuideKernel }) {
+    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { initUNetFromURL }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
         const t0 = performance.now();
         const s = this._settings;
         const owner = () => engine.owner ?? this;
         this._initUNetFromURL = initUNetFromURL;
         const renderer = this.renderer;
         const pt = engine.pathTracer = new WebGPUPathTracer(renderer);
+        pt.setShadingModel(new RindrShadingModel());   // stand-ins, RINDR's kernel features, our special materials (pt-shading.js)
         engine.minSamples = pt.minSamples;
         pt.renderScale = s.renderScale;
         // read by the library's own size sync (Vite patch in astro.config.mjs) – the same size as _syncSize

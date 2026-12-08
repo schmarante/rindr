@@ -2252,9 +2252,10 @@ export async function createPlayer(options = {}) {
         for (const mesh of allModelMeshes()) if (mesh.material?.subsurface) { const job = requestField(mesh); if (job) jobs.push(job); }
         if (!jobs.length) return;
         sssBuilder ??= import('./materials/sss-sdf.js');
-        sssBuilder.then(({ buildField }) => {
-            for (const job of jobs) buildField(renderer, job);
+        sssBuilder.then(async ({ buildField }) => {
+            for (const job of jobs) await buildField(renderer, job);
             loadRender.force = true;
+            wake('sss');   // (the fields came after the frame that asked – a frozen view draws them now)
         }).catch(err => console.error('[SSS] distance field failed', err));
     }
     const isModelEntry = e => e && (e.kind === 'node' || e.kind === 'model' || e.kind === 'surface' || e.kind === 'selection');
