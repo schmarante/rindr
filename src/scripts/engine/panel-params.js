@@ -16,6 +16,7 @@
 import { Box3, Euler, Matrix4, Vector3, Quaternion } from 'three/webgpu';
 import { viewAngle, setViewAngle } from '../fisheye.js';
 import { localBox } from '../model-instances.js';
+import { DEVELOP_KEYS } from '../develop.js';
 
 const DEG = 180 / Math.PI;
 const copy = v => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -26,7 +27,7 @@ const ENV_KEYS = ['on', 'hdri', 'intensity', 'lightBoost', 'background', 'backdr
     'groundBounce', 'groundEnvShadow', 'groundReflectBackdrop', 'dome', 'domeShift', 'groundHeight', 'domeRadius', 'reflection', 'reflectionStrength', 'reflectionBlur', 'wet',
     'puddles', 'puddleSize'];
 const DOF_KEYS = ['enabled', 'fStop', 'focusDistance', 'blades', 'autoFocus', 'showPlane', 'focusSet'];
-const LOOK_KEYS = ['temperature', 'tint', 'contrast', 'saturation'];
+const LOOK_KEYS = ['temperature', 'tint', 'contrast', 'saturation', ...DEVELOP_KEYS];
 
 /**
  * @param {object} ctx { scene, camera, environment, dof, lens, look, slicer, exploder(), lightByKey(key), entryByKey(key), lights (lightApi),

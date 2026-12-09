@@ -6,9 +6,10 @@
 // sense there. Flow (lens-effects.js): with a filter on, end() draws the effect chain linear/HDR into `target`
 // (no tone mapping into render targets), the contour lines follow into the same target (viewer.js), then render()
 // tone maps per pixel itself (renderer curve + exposure), filters, turns the result back into linear values and
-// draws it onto the canvas with the renderer's tone mapping switched off for the rest of the frame – the output pass
-// then only applies sRGB, i.e. exactly the filtered display values arrive. restore() (end of the frame, viewer.js)
-// puts the curve back. Highlight and gizmo are drawn without the curve meanwhile (their colours barely change);
+// draws it onto the canvas with the renderer's tone mapping switched off for the rest of the frame (lens-effects.js
+// finish()) – the output pass then only applies sRGB, i.e. exactly the filtered display values arrive;
+// restoreToneMapping() (end of the frame, viewer.js) puts the curve back. With the develop controls on (develop.js),
+// the filter reads the developed display values instead. Highlight and gizmo are drawn without the curve meanwhile (their colours barely change);
 // the tone mapping must stay the same for the whole frame – every render onto the canvas outputs the complete
 // internal framebuffer again (switching back before the gizmo tone mapped the filtered picture twice).
 //
@@ -61,6 +62,7 @@ export class StyleFilter {
         this.target = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
         this.target.texture.name = 'StyleFilter';
         this.input = texture(this.target.texture);
+        this.display = texture(null);   // developed display values (develop.js), when developing is on
         this.u = {
             a: uniform(0), b: uniform(0), c: uniform(0), d: uniform(0),   // the mode's settings (see _values)
             scale: uniform(1),
@@ -69,7 +71,6 @@ export class StyleFilter {
         this.quad = new THREE.QuadMesh(new THREE.NodeMaterial());
         this.quad.name = 'StyleFilter';
         this._key = '';
-        this._restore = null;   // tone mapping to put back at the end of the frame
         this.pending = false;   // the lens effects drew into `target` this frame
         this._atlases = {};
         this._size = new THREE.Vector2();
@@ -122,17 +123,19 @@ export class StyleFilter {
         return this.target;
     }
 
-    /** Filter `target` onto the canvas; the tone mapping stays off until restore() */
-    render() {
+    /**
+     * Filter onto the canvas (lens-effects.js finish(): the renderer's tone mapping is already off) – `target` (HDR, tone
+     * mapped here with `curve`) or `display`: a texture of display values (the developed picture, develop.js)
+     */
+    render(curve, display = null) {
         const r = this.renderer;
-        const key = `${this.mode}|${r.toneMapping}`;
+        const key = `${this.mode}|${curve}|${!!display}`;
+        if (display) this.display.value = display;
         if (key !== this._key) {
             this._key = key;
-            this.quad.material.fragmentNode = this._build(r.toneMapping);
+            this.quad.material.fragmentNode = this._build(curve, !!display);
             this.quad.material.needsUpdate = true;
         }
-        if (this._restore === null) this._restore = r.toneMapping;
-        r.toneMapping = THREE.NoToneMapping;
         const autoClear = r.autoClear;
         r.autoClear = true;
         r.setRenderTarget(null);
@@ -140,25 +143,19 @@ export class StyleFilter {
         r.autoClear = autoClear;
     }
 
-    /** End of the frame: the renderer's tone mapping back */
-    restore() {
-        if (this._restore === null) return;
-        this.renderer.toneMapping = this._restore;
-        this._restore = null;
-    }
-
     _atlas(name) {
         this._atlases[name] ??= name === 'ascii' ? glyphAtlas(ASCII_RAMP, ASCII_RAMP.length) : codeAtlas();
         return this._atlases[name];
     }
 
-    _build(curve) {
+    _build(curve, developed) {
         const u = this.u;
         const input = this.input;
         const px = screenCoordinate.xy;
         const size = screenSize;
-        // display value (0…1, sRGB) of the HDR picture at uv
-        const show = p => clamp(sRGBTransferOETF(toneMapping(curve, toneMappingExposure, vec4(input.sample(p).rgb, 1)).rgb), 0, 1);
+        // display value (0…1, sRGB) of the HDR picture at uv – or of the developed picture (already display values)
+        const show = developed ? p => clamp(this.display.sample(p).rgb, 0, 1)
+            : p => clamp(sRGBTransferOETF(toneMapping(curve, toneMappingExposure, vec4(input.sample(p).rgb, 1)).rgb), 0, 1);
         // mean of a cell (4 taps at its quarter points) – calmer than the centre alone
         const cellMean = (idx, cell) => {
             const c = idx.add(0.5).mul(cell);

@@ -15,6 +15,7 @@ import { MAPPING_TYPES, MAPPING_AXES, DEFAULT_MAPPING, isPlain } from './uv-mapp
 import { draggable, fmt, INPUT, SELECT, colorField } from './ui-controls.js';
 import { icon } from './icons.js';
 import { DOF_RAMP, MIN_FOCUS_MM } from './dof.js';
+import { NEUTRAL_DEVELOP } from './develop.js';
 
 let checkId = 0;   // ids for <label for>
 
@@ -801,7 +802,7 @@ export class PropertiesPanel {
             return b;
         };
         // the camera looked through – its pose, angle, depth of field and picture (saved with it)
-        const settings = [...this._cameraSection().slice(1), ...this._lookSection(), ...this._lensSection(), ...this._styleSection()];
+        const settings = [...this._cameraSection().slice(1), ...this._lookSection(), ...this._developSection(), ...this._lensSection(), ...this._styleSection()];
         if (view.free) {
             const add = el('button', BUTTON + ' mb-1', t('properties.view.save'));
             add.title = t('properties.view.saveTitle');
@@ -979,6 +980,54 @@ export class PropertiesPanel {
                 this._row('', reset),
             ];
         });
+    }
+
+    // Develop (develop.js): tone curve, clarity, vibrance, sharpening over the finished picture (display values) – like
+    // the look, part of the camera's picture, live while dragging, no path tracing restart; a section without checkbox
+    _developSection() {
+        const params = this.ctx.params.look, l = params.get();
+        const range = (key, min, max, step) => {
+            const row = this._rangeRow(t(`properties.develop.${key}`), l[key], min, max, step,
+                v => params.set({ [key]: v }, { undo: { label: t(`properties.develop.undo.${key}`), mergeKey: 'develop-' + key } }));
+            if (has(`properties.develop.${key}Title`)) row.title = t(`properties.develop.${key}Title`);
+            return row;
+        };
+        const heading = key => el('div', 'mb-0.5 mt-1 text-white/40', t(`properties.develop.${key}`));
+        // the three split points of the curve regions (%), side by side; each between its neighbours
+        const splits = ['curveSplit1', 'curveSplit2', 'curveSplit3'].map((key, i, keys) => {
+            const input = el('input', INPUT);
+            input.type = 'number';
+            Object.assign(input, { min: 5, max: 95, step: 1, value: l[key] });
+            input.title = t('properties.develop.splitTitle');
+            const clampTo = v => {
+                const lo = i > 0 ? Number(params.get()[keys[i - 1]]) + 5 : 5, hi = i < 2 ? Number(params.get()[keys[i + 1]]) - 5 : 95;
+                return Math.round(Math.min(Math.max(v, lo), hi));
+            };
+            const set = v => { v = clampTo(v); input.value = v; params.set({ [key]: v }, { undo: { label: t('properties.develop.undo.split'), mergeKey: 'develop-' + key } }); };
+            input.addEventListener('change', () => set(Number(input.value) || 0));
+            draggable(input, { perPixel: () => 0.3, min: 5, max: 95, step: 1, onDrag: v => set(v) });
+            return input;
+        });
+        const reset = el('button', BUTTON + ' mt-0.5', t('properties.develop.reset'));
+        reset.onclick = () => {
+            params.set({ ...NEUTRAL_DEVELOP }, { undo: { label: t('properties.develop.undo.reset'), always: true } });
+            this._rebuild();
+        };
+        return this._section('develop', t('properties.develop.title'), null, true, null, () => [
+            range('clarity', -100, 100, 1),
+            range('vibrance', -100, 100, 1),
+            heading('curve'),
+            range('curveHighlights', -100, 100, 1),
+            range('curveLights', -100, 100, 1),
+            range('curveDarks', -100, 100, 1),
+            range('curveShadows', -100, 100, 1),
+            this._row(t('properties.develop.splits'), ...splits),
+            heading('sharpening'),
+            range('sharpen', 0, 150, 1),
+            range('sharpenRadius', 0.5, 3, 0.1),
+            range('sharpenDetail', 0, 100, 1),
+            this._row('', reset),
+        ]);
     }
 
     // Bloom + chromatic aberration (post-processing, works in raster view and path tracing)

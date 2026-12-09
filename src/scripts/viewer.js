@@ -1667,7 +1667,16 @@ export async function createPlayer(options = {}) {
             if (url) environment.hdriUrls[hdri] = url;
         }
         const chunks = sceneModels(state);
-        if (!chunks.length) { await restoreScene(state, { force: true }); rebuildPathTracing(); return; }
+        studioScene = !chunks.length;
+        if (!chunks.length) {
+            await restoreScene(state, { force: true });
+            // lamps and cameras of the file the studio came from belong to the studio now (lamps fixed: they stay where
+            // they stand); the next model's file does not take them along
+            for (const l of sceneLights()) if (l.userData.rindr?.fixed) l.userData.rindr.studio = true;
+            for (const v of cameraViews) delete v.fromFile;
+            rebuildPathTracing();
+            return;
+        }
         // exactly these models are loaded already: only apply the state
         const loaded = runtimeModels();
         if (!reload && loaded.length === chunks.length && loaded.every((rm, i) => sameFile(rm.file, chunks[i].file))) {
@@ -1714,6 +1723,9 @@ export async function createPlayer(options = {}) {
         updatePathTracingScene();
     }
     let openedScene = null;
+    // a scene saved without models (a studio: environment, lamps, cameras, picture) was opened: the next model dropped in
+    // gets it – lamps stay (studio lamps, not those of a model file), framed from the active camera's direction
+    let studioScene = false;
     let sceneChunks = [];     // models of the scene being opened (an incomplete one keeps its saved state)   // last opened scene (relinking reopens it with the new files)
     // status of the HDRI and missing parts → asset window (opens by itself if something is missing)
     function checkAssets(state) {
@@ -2731,7 +2743,7 @@ export async function createPlayer(options = {}) {
         // picture: only what the saved state has (cameras from before / imported ones: not part of them)
         if (b.exposure != null && Math.abs((a.exposure ?? 1) - b.exposure) > 1e-4) return false;
         if (b.toneMapping && a.toneMapping !== b.toneMapping) return false;
-        if (b.lens && JSON.stringify(a.lens) !== JSON.stringify(b.lens)) return false;
+        if (b.lens && JSON.stringify(a.lens) !== JSON.stringify(LensEffects.complete(b.lens))) return false;
         if (!a.dof || !b.dof) return true;   // a camera saved without depth of field: the lens is not part of it
         const da = a.dof, db = b.dof;
         if (!da.enabled && !db.enabled) return true;   // both sharp (a pinhole from a file has no further lens values)
@@ -2987,7 +2999,7 @@ export async function createPlayer(options = {}) {
             applyViewLook(freePose);
         }
         if (cameraViews.some(v => v.fromFile)) setCameraViews(cameraViews.filter(v => !v.fromFile));
-        const lamps = sceneLights().filter(l => l.userData.rindr?.fixed);
+        const lamps = sceneLights().filter(l => l.userData.rindr?.fixed && !l.userData.rindr.studio);
         let changed = false;
         for (const l of switchedOffByFile) if (!l.visible && l.parent === lightsGroup) { l.visible = true; changed = true; }
         switchedOffByFile.clear();
@@ -5996,7 +6008,7 @@ export async function createPlayer(options = {}) {
                 const size = fit.getSize(meshBox.min).length();
                 fitShadows(size);
                 // first view: default view without animation, then follow smoothly
-                if (streamFit.active) fitCamera(fit, first ? { animate: false, direction: DEFAULT_VIEW } : {});
+                if (streamFit.active) fitCamera(fit, first ? { animate: false, direction: firstViewDirection() } : {});
                 first = false;
             };
 
@@ -6171,9 +6183,10 @@ export async function createPlayer(options = {}) {
             if (!reload && streamFit.active) {
                 const centered = bbox.clone().translate(center.clone().negate());
                 // nothing streamed (glTF/.fbx, very small model) -> default view directly; a flat drawing from the top
-                fitCamera(centered, first ? { animate: false, direction: cad?.extras.is2D ? TOP_VIEW : DEFAULT_VIEW } : {});
+                fitCamera(centered, first ? { animate: false, direction: cad?.extras.is2D ? TOP_VIEW : firstViewDirection() } : {});
             }
             streamFit.active = false;
+            if (!reload) takeStudioFraming();
             if (!reload && cad?.extras.is2D) flyToDirection(new THREE.Vector3(0, 1, 0));   // nearly orthographic top view
             loadRender.active = false;
             // a render scene (pbrt): its environment (or none) and its camera with the film's exposure
@@ -6233,6 +6246,21 @@ export async function createPlayer(options = {}) {
         }
     }
     const DEFAULT_VIEW = new THREE.Vector3(1, 0.6, 1).normalize();
+    // first view of a new model: the default direction – in a studio scene the active camera's (null = the camera's own)
+    const firstViewDirection = () => (studioScene ? null : DEFAULT_VIEW);
+    // a model dropped into a studio scene: the active studio camera keeps its direction and view angle, framed to the new
+    // model, and becomes that pose (its animation belonged to the studio's former product) – once
+    function takeStudioFraming() {
+        if (!studioScene) return;
+        studioScene = false;
+        if (activeView.free) return;
+        activeView.position = camera.position.toArray();
+        activeView.target = controls.target.toArray();
+        delete activeView.track;
+        trackShown = null;
+        activeView.dirty = false;
+        toUi.tree();
+    }
     const TOP_VIEW = new THREE.Vector3(0, 1, 1e-3).normalize();   // a flat drawing (front at the bottom)
 
     // --- Gaussian splats (PLY / SOG, splat/) ---
@@ -6837,10 +6865,12 @@ export async function createPlayer(options = {}) {
             try { await saveBcf(bcfPanel.doc ?? { version: '2.1', project: null, topics: [], name: null }, format); } catch (err) { if (err?.name !== 'AbortError') console.error(err); }
             return;
         }
-        if ((!model || !rootGroup) && !missingModels.length) { showStatus(t('status.loadModelFirst')); return; }
+        // without any model: a studio (environment, lights, cameras, picture) – saved if it has something of its own
+        const studio = (!model || !rootGroup) && !missingModels.length;
+        if (studio && !cameraViews.length && !sceneLights().some(l => l.userData.rindr?.fixed) && !environment.hdri) { showStatus(t('status.loadModelFirst')); return; }
         const state = captureState(sceneStateContext);
         const json = JSON.stringify(state, null, 1);
-        const firstName = state.models[0]?.file?.name || model?.name || 'scene';
+        const firstName = state.models[0]?.file?.name || model?.name || (studio ? 'studio' : 'scene');
         const suggested = sceneFileName || firstName.replace(/\.[^.]+$/, '') + '.scene.json';
         // the host page keeps the scene itself (PIM – docs/player.md stage 4): 'rindr-save' cancelled = taken over, no file
         if (event && !emit('save', { scene: state, json, name: suggested, package: () => scenePackage(state, suggested) }, { cancelable: true })) return;
@@ -7340,7 +7370,8 @@ export async function createPlayer(options = {}) {
         if (pbrt === false) return;   // choice cancelled
         const models = pbrt ? [modelFromFilesWith(pbrt.main, pbrt.files)] : modelsFromFiles(files.filter(f => f !== jsonFile));
         if (jsonFile && !models.length) {
-            if (state) { closeBcf(); openSceneFile(state); }
+            // (a scene without models – a studio – with its HDRI dropped along: the files serve as its assets)
+            if (state) { closeBcf(); openSceneFile(state, files.filter(f => f !== jsonFile)); }
             return;
         }
         if (!models.length && assetRows().some(r => r.status === 'missing')) {
@@ -7975,7 +8006,11 @@ export async function createPlayer(options = {}) {
         const splatGround = ground.enabled && environment.ground;
         const opacityWanted = !!splatMesh && !splatMesh.loading && shadowsOn && (extraModels.length > 0 || splatMesh.look.mode !== 'baked' || splatGround);
         if (!opacityWanted && splatOpacity.enabled.value) { splatOpacity.enabled.value = 0; splatOpacity.markDirty(); }
-        if (post) lens.begin();
+        if (post) {
+            // develop: clarity relative to the whole picture, also when only a part of it is drawn (camera view offset)
+            lens.setFullScale(camera.view?.enabled ? camera.view.fullHeight / camera.view.height : 1);
+            lens.begin();
+        }
         if (splatPass) splatComposite.begin({ models: extraModels.length > 0, draw: !post });
         // splats cast no shadow; Basic without (another pass over the whole model)
         const contact = ground.enabled && environment.ground && rootGroup && !splatMesh && viewMode !== 'basic';

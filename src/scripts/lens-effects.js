@@ -43,10 +43,12 @@
 // - Chromatic aberration (lateral): the image is scaled slightly differently per wavelength
 //   (red outside, blue inside), 9 spectral samples instead of 3 hard channels → soft colour fringes that
 //   increase towards the image edge. Strength 1 = 1 % size difference red/blue at the image edge.
-// - Image look (camera panel "Image"): white balance (colour temperature like Lightroom – higher = warmer –
+// - Image look (camera panel "Image"): white balance (colour temperature like a raw developer – higher = warmer –
 //   plus tint green↔magenta, luminance kept), contrast (power curve around mid grey 0.18 in linear) and
 //   saturation – all before tone mapping, on the HDR image, as the last step of the output quad. Exposure and
 //   the tone mapping curve are renderer settings (viewer.js). Neutral look = no extra pass.
+// - Develop (develop.js: tone curve, clarity, vibrance, sharpening): after the tone mapping on display values – the
+//   same route as the style filters (end() into the style filter's target, finish() develops, then the filter).
 // - Exports larger than the screen (setPixelScale): glare/shafts/flare targets keep their size relative to
 //   the screen version and bloom its resolution scale → effects look the same, only the image is sharper.
 // - Style filters (style-filters.js: handheld, pixel, LCD, scanlines, sketch, ASCII, code rain): on display values
@@ -57,6 +59,7 @@ import { Fn, texture, uniform, uniformArray, uv, vec2, vec3, vec4, float, dot, m
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { VolumeShafts } from './volume-shafts.js';
 import { StyleFilter } from './style-filters.js';
+import { Develop, NEUTRAL_DEVELOP, DEVELOP_KEYS, developActive } from './develop.js';
 
 const SPECTRUM = 9;
 // weights per spectral sample (t = 0 blue … 1 red), normalised to sum 1 per channel → white stays white
@@ -88,7 +91,7 @@ const GLARE_SPECTRUM = (() => {
     return out;
 })();
 
-export const NEUTRAL_LOOK = { temperature: 6500, tint: 0, contrast: 1, saturation: 1 };
+export const NEUTRAL_LOOK = { temperature: 6500, tint: 0, contrast: 1, saturation: 1, ...NEUTRAL_DEVELOP };
 
 // colour of a black body (Tanner Helland's fit, sRGB 0…1) → linear
 function blackbody(kelvin) {
@@ -101,7 +104,7 @@ function blackbody(kelvin) {
 }
 
 /**
- * White balance multiplier like a camera's/Lightroom's setting: temperature K = colour of the light that becomes
+ * White balance multiplier like a camera's/raw developer's setting: temperature K = colour of the light that becomes
  * white (higher → warmer image), tint −1 (green) … +1 (magenta); luminance stays 1
  */
 export function whiteBalance(kelvin, tint) {
@@ -122,6 +125,8 @@ export class LensEffects {
         this.neutralLook = false;   // transparent export: alpha passes without the look (viewer.js)
         this.pixelScale = 1;        // export larger than the screen: render size / screen size
         this.style = new StyleFilter(renderer);
+        this.develop = new Develop(renderer);
+        this._restore = null;   // tone mapping to put back at the end of the frame (develop/style filter)
 
         // same multisampling as the canvas (antialias)
         // stencil buffer: cut surfaces of the section plane are drawn into this target too
@@ -161,7 +166,12 @@ export class LensEffects {
 
     get active() {
         return this.bloom.enabled || this.chromatic.enabled || this.glare.enabled || this.shafts.enabled || this.flare.enabled || this.lookActive
-            || this.styleActive;
+            || this.styleActive || this.developActive;
+    }
+
+    /** Develop controls differ from neutral (not in the transparent export's neutral captures) */
+    get developActive() {
+        return !this.neutralLook && developActive(this.look);
     }
 
     /** A style filter is on (not in the transparent export's neutral captures – matting needs the plain picture) */
@@ -202,7 +212,8 @@ export class LensEffects {
         u.lookContrast.value = look.contrast;
         u.lookSaturation.value = look.saturation;
         this.style.apply();
-        const key = `${this.bloom.enabled}|${this.chromatic.enabled}|${this.glare.enabled}|${this.shafts.enabled}|${this.flare.enabled}|${this.lookActive}|${this.styleActive}`;
+        this.develop.apply(Object.fromEntries(DEVELOP_KEYS.map(k => [k, this.look[k]])));
+        const key = `${this.bloom.enabled}|${this.chromatic.enabled}|${this.glare.enabled}|${this.shafts.enabled}|${this.flare.enabled}|${this.lookActive}|${this.styleActive}|${this.developActive}`;
         if (key === this._key) return;
         this._key = key;
         this._bloomNode?.dispose();
@@ -269,22 +280,37 @@ export class LensEffects {
         const r = this.renderer;
         const autoClear = r.autoClear;
         r.autoClear = true;   // also clears the internal framebuffer target
-        this.style.pending = this.styleActive;
+        this.style.pending = this.styleActive || this.developActive;
         r.setRenderTarget(this.style.pending ? this.style.prepare() : null);
         this.output.render(r);
         r.autoClear = autoClear;
     }
 
-    /** Style filter onto the canvas (after the contour lines); the tone mapping stays off until restoreToneMapping() */
+    /**
+     * Develop and/or style filter onto the canvas (after the contour lines); the renderer's tone mapping stays off until
+     * restoreToneMapping() – these passes tone map per pixel themselves, the output pass then only applies sRGB
+     */
     finish() {
         if (!this.style.pending) return;
         this.style.pending = false;
-        this.style.render();
+        const r = this.renderer, curve = r.toneMapping;
+        if (this._restore === null) this._restore = curve;
+        r.toneMapping = THREE.NoToneMapping;
+        const styled = this.styleActive;
+        const developed = this.developActive ? this.develop.render(this.style.target.texture, curve, !styled) : null;
+        if (styled) this.style.render(curve, developed);
     }
 
-    /** End of the frame: the tone mapping the style filter switched off */
+    /** End of the frame: the tone mapping develop/style filter switched off */
     restoreToneMapping() {
-        this.style.restore();
+        if (this._restore === null) return;
+        this.renderer.toneMapping = this._restore;
+        this._restore = null;
+    }
+
+    /** Picture height / drawn height (a crop drawn with a camera view offset: clarity relative to the whole picture) */
+    setFullScale(scale) {
+        this.develop.fullScale = scale;
     }
 
     // --- Lens flare ---
@@ -559,6 +585,11 @@ export class LensEffects {
     toJSON() {
         return { bloom: { ...this.bloom }, chromatic: { ...this.chromatic }, glare: { ...this.glare }, shafts: { ...this.shafts },
             flare: { ...this.flare }, look: { ...this.look }, style: this.style.toJSON() };
+    }
+
+    /** A saved lens state with the look keys it lacks (saved before a control existed) – for comparing states */
+    static complete(s) {
+        return s && { ...s, look: { ...NEUTRAL_LOOK, ...s.look } };
     }
 
     fromJSON(s) {
