@@ -642,6 +642,41 @@
             },
             "undo": "Gleiche Materialien zusammenfassen"
         },
+        "libraries": {
+            "load": "Bibliothek laden",
+            "loadTitle": "Bibliothek laden … – Paket (.rindr-lib.zip) oder Materialbibliothek (.mat mit ihren Bildern); bleibt in diesem Browser gespeichert, bis sie entfernt wird",
+            "exportScene": "Als Bibliothek exportieren",
+            "exportSceneTitle": "Als Bibliothek exportieren … – alle Materialien der Szene als Paket (.rindr-lib.zip); der Dateiname wird der Name der Bibliothek",
+            "assignByName": "Nach Namen zuweisen",
+            "assignByNameTitle": "Nach Namen zuweisen – jedes Szenen-Material, das so heißt wie ein Material dieser Bibliothek, wird auf allen Teilen durch dieses ersetzt",
+            "save": "Paket speichern",
+            "saveTitle": "Paket speichern – die Bibliothek als Datei (.rindr-lib.zip), z.B. zum Weitergeben",
+            "remove": "Entfernen",
+            "removeTitle": "Bibliothek entfernen – auch aus diesem Browser; Materialien in Szenen bleiben erhalten",
+            "removeConfirmTitle": "Bibliothek entfernen?",
+            "removeConfirm": "„{name}“ wird aus der Bibliothek und aus diesem Browser entfernt. Szenen, die ihre Materialien verwenden, behalten sie (sie tragen sie selbst mit).",
+            "loaded": {
+                "one": "Bibliothek „{name}“ geladen – ein Material",
+                "other": "Bibliothek „{name}“ geladen – {count} Materialien"
+            },
+            "converting": "Materialbibliothek {name} wird umgesetzt …",
+            "converted": {
+                "one": "Bibliothek „{name}“ angelegt – ein Material",
+                "other": "Bibliothek „{name}“ angelegt – {count} Materialien"
+            },
+            "loadError": "Bibliothek konnte nicht geladen werden",
+            "exporting": "Bibliothek wird erstellt …",
+            "exported": "Gespeichert: {name}",
+            "exportError": "Bibliothek konnte nicht gespeichert werden",
+            "nothing": "Keine Materialien in der Szene",
+            "fileType": "Material-Bibliothek (RINDR)",
+            "assignUndo": "Bibliothek nach Namen zuweisen",
+            "assigned": {
+                "one": "Ein Material durch „{name}“ ersetzt",
+                "other": "{count} Materialien durch „{name}“ ersetzt"
+            },
+            "assignedNone": "Kein Szenen-Material heißt wie ein Material aus „{name}“"
+        },
         "mtlx": {
             "importError": "MaterialX-Import fehlgeschlagen",
             "exportError": "MaterialX-Export fehlgeschlagen",
@@ -2815,7 +2850,7 @@
         "unsupportedFormat": "Format nicht unterstützt ({extensions})",
         "dropHint": "Datei ins Fenster ziehen",
         "openFile": "Datei öffnen",
-        "dropFormats": ".stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usda/.usdc/.usdz · .stl · .ply · .pbrt · .vdb/.nvdb · .ifc/.ifczip · .mtlx · .bcfzip/.bcf · .sog · .hdr/.exr · .ies",
+        "dropFormats": ".stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usda/.usdc/.usdz · .stl · .ply · .pbrt · .vdb/.nvdb · .ifc/.ifczip · .mtlx · .mat · .rindr-lib.zip · .bcfzip/.bcf · .sog · .hdr/.exr · .ies",
         "hdriDropped": "HDRI „{name}“ als Umgebung",
         "hdriOne": "Mehrere HDRIs – „{name}“ als Umgebung gewählt",
         "qualityReduced": "Großes Modell (≈ {triangles} Dreiecke bei „{from}“) – Qualität automatisch auf „{to}“ gesenkt",
@@ -3241,13 +3276,13 @@
     },
     "page": {
         "title": "RINDR – 3D-Viewer mit Pathtracing im Browser",
-        "description": "3D-, CAD- und BIM-Dateien direkt im Browser öffnen (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .sog …) – lokal, ohne Upload, mit Materialbibliothek und Echtzeit-Pathtracing.",
+        "description": "3D-, CAD- und BIM-Dateien direkt im Browser öffnen (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .mat, .sog …) – lokal, ohne Upload, mit Materialbibliothek und Echtzeit-Pathtracing.",
         "ogImageAlt": "RINDR-Logo (Kuhkopf) mit dem Schriftzug „3D-Viewer im Browser“",
         "loading": "RINDR wird gestartet …",
         "sceneGraph": "Scene Graph",
         "drop": {
             "title": "Datei hier ablegen",
-            "hint": ".stp/.step, .igs/.iges, .dxf, .dwg, .sat/.sab, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd/.usda/.usdc/.usdz, .stl, .ply, .pbrt, .vdb/.nvdb, .ifc/.ifczip, .mtlx, .bcfzip/.bcf, .sog, .hdr/.exr, .ies – Texturen und .bin-Dateien einfach mit hineinziehen",
+            "hint": ".stp/.step, .igs/.iges, .dxf, .dwg, .sat/.sab, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd/.usda/.usdc/.usdz, .stl, .ply, .pbrt, .vdb/.nvdb, .ifc/.ifczip, .mtlx, .mat, .rindr-lib.zip, .bcfzip/.bcf, .sog, .hdr/.exr, .ies – Texturen und .bin-Dateien einfach mit hineinziehen",
             "addHint": "Mehrere Modelle: zusammen oder nacheinander hineinziehen – sie erscheinen nebeneinander",
             "replaceTitle": "Modelle ersetzen",
             "replaceHint": "Die geladenen Modelle werden entfernt und durch die neue Datei ersetzt",
@@ -3268,7 +3303,7 @@
     },
     "about": {
         "title": "Über",
-        "description": "Your Local 3D-File Viewer – 3D-, CAD- und BIM-Dateien, Gaussian Splats, HDRIs und IES-Lichtprofile direkt im Browser öffnen (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .sog, .hdr/.exr, .ies …), mit Pathtracing in Echtzeit.",
+        "description": "Your Local 3D-File Viewer – 3D-, CAD- und BIM-Dateien, Gaussian Splats, HDRIs und IES-Lichtprofile direkt im Browser öffnen (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .mat, .sog, .hdr/.exr, .ies …), mit Pathtracing in Echtzeit.",
         "author": "Autor",
         "email": "E-Mail",
         "version": "Version",

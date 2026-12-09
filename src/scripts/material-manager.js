@@ -1,7 +1,8 @@
 // Material registry: all materials of the scene with their own ID.
 //  - Dummy materials from the STEP colors (source 'step')
 //  - Materials from glTF/.fbx (source 'import', with textures in def.render – not in the JSON)
-//  - Instances from the library (source 'library', libraryId) and custom ones (source 'custom')
+//  - Instances from the library (source 'library', libraryId) and custom ones (source 'custom'); materials of an own
+//    library (material-libraries.js) keep where they came from in def.library – their pictures go into scene files
 //  - Assignment to objects (groups/meshes), JSON export/import
 // Every material is a RindrMaterial (toon.js: MeshPhysicalNodeMaterial + optional toon lighting, TSL); the path
 // tracer reads the same physical parameters. Style params: toon (raster light steps), flat (plain base colour), contour (lines, contour.js).
@@ -12,6 +13,7 @@ import { createImportGraph, IMPORT_SLOTS, shadingGraph, migrateGraph } from './m
 import { t } from './i18n.js';
 import { RindrMaterial } from './materials/toon.js';
 import { normalizeType, paramsForType, typeAllowsGraph } from './material-types.js';
+import { parsePresetId, originOf, libraryMaps, embeddedMaps, pictureData, getLibrary } from './material-libraries.js';
 
 // Parameter description (also for the editor panel). Labels: materials.params.<key>,
 // group labels: materials.paramGroups.<group> (group = id, also used for the collapse state); step: slider step
@@ -172,6 +174,8 @@ export class MaterialManager extends EventTarget {
             render: def.render || null,   // { maps, side, alphaTest, transparent, normalScale, ... } (import)
             origin: def.origin || null,   // origin for step/import (STEP color or material index in the file)
             modified: !!def.modified,
+            // own library it came from: { id, name, revision, material, maps?: { slot: picture key } } (material-libraries.js)
+            library: def.library || null,
         };
         // Import: the file's textures as nodes, so the node editor shows everything
         if (!full.graph && full.source === 'import' && hasGraphMaps(full.render)) full.graph = createImportGraph(full.render.maps, full.render.missing, importGraphOptions(full.render));
@@ -250,12 +254,23 @@ export class MaterialManager extends EventTarget {
      * (a remote UI names it – it opens it at once)
      */
     fromLibrary(libraryId, fallback = null, { id } = {}) {
+        // an own library's material: the scene's copy only while it is the library's current revision
+        const own = parsePresetId(libraryId);
+        const current = own ? getLibrary(own.lib)?.revision ?? null : null;
         for (const e of this.entries.values()) {
-            if (e.def.libraryId === libraryId && !e.def.modified) return e;
+            if (e.def.libraryId === libraryId && !e.def.modified && (!own || e.def.library?.revision === current)) return e;
         }
         const preset = MATERIAL_PRESETS.find(p => p.libraryId === libraryId) || (fallback?.params ? fallback : null);
         if (!preset) return null;
-        return this.create({ id, name: presetName(libraryId), source: 'library', libraryId, params: preset.params, graph: preset.graph });
+        if (!own || !preset.custom) return this.create({ id, name: presetName(libraryId), source: 'library', libraryId, params: preset.params, graph: preset.graph });
+        // pictures follow (loaded from the package once): missing until then, linked into the slots of its graph
+        const { maps, render } = preset.custom;
+        const slots = Object.keys(maps || {});
+        const entry = this.create({ id, name: preset.name, source: 'library', libraryId, params: preset.params, graph: preset.graph,
+            render: slots.length ? { ...(render || {}), maps: {}, missing: Object.fromEntries(slots.map(k => [k, { url: maps[k].file.split('/').pop() }])) } : null,
+            library: originOf(libraryId) });
+        if (slots.length) libraryMaps(libraryId).then(tex => this.linkImportMaps(entry.def.id, tex, { keepGraph: true }));
+        return entry;
     }
 
     duplicate(id) {
@@ -363,11 +378,11 @@ export class MaterialManager extends EventTarget {
      * the image was missing) unless edited. An unedited material gets its import graph again (the image as a node);
      * an edited graph is kept – the image is there as "Import-Textur" to connect. No undo step (like the import).
      */
-    linkImportMaps(id, maps, { color = null } = {}) {
+    linkImportMaps(id, maps, { color = null, keepGraph = false } = {}) {
         const entry = this.get(id);
         if (!entry?.def.render) return;
         const { def } = entry;
-        const auto = !def.modified;
+        const auto = !def.modified && !keepGraph;   // keepGraph: a library material's own graph names its slots
         def.render = { ...def.render, maps: { ...def.render.maps, ...maps }, missing: { ...def.render.missing } };
         for (const key of Object.keys(maps)) delete def.render.missing[key];
         if (color && auto) def.params = { ...def.params, color };
@@ -475,16 +490,34 @@ export class MaterialManager extends EventTarget {
 
     // --- JSON ---
 
-    toJSON(ids = [...this.entries.keys()]) {
-        return {
+    /**
+     * textures: the pictures of own-library materials as data URLs (`textures`, by key – scene files and the material
+     * export open complete without the library); `libraries` names the libraries used
+     */
+    toJSON(ids = [...this.entries.keys()], { textures = true } = {}) {
+        const defs = ids.map(id => this.get(id)).filter(Boolean).map(({ def }) => def);
+        const out = {
             format: 'step-viewer-materials',
             version: 1,
-            materials: ids.map(id => this.get(id)).filter(Boolean).map(({ def }) => ({
+            materials: defs.map(def => ({
                 id: def.id, name: def.name, source: def.source, libraryId: def.libraryId,
                 params: def.params, graph: def.graph || undefined, origin: def.origin || undefined,
                 modified: def.modified || undefined,
+                library: def.library || undefined,
+                // texture settings of its pictures (repeat, offset … – the pictures themselves are under `textures`)
+                mapSettings: def.library?.maps ? mapSettings(def.render?.maps) : undefined,
             })),
         };
+        const used = defs.filter(d => d.library);
+        if (used.length) {
+            out.libraries = [...new Map(used.map(d => [d.library.id, { id: d.library.id, name: d.library.name, revision: d.library.revision }])).values()];
+            if (textures) {
+                const pics = {};
+                for (const d of used) for (const key of Object.values(d.library.maps || {})) if (pictureData(key)) pics[key] = pictureData(key);
+                if (Object.keys(pics).length) out.textures = pics;
+            }
+        }
+        return out;
     }
 
     /** Take over materials from JSON; same ID -> gets updated. Returns the entries. */
@@ -504,9 +537,10 @@ export class MaterialManager extends EventTarget {
                 this._apply(existing);
                 out.push(existing);
             } else {
-                const entry = this.create({ ...m, source: m.source === 'step' ? 'custom' : (m.source || 'custom') }, { silent: true });
+                const entry = this.create({ ...m, source: m.source === 'step' ? 'custom' : (m.source || 'custom'), render: libraryRender(m) }, { silent: true });
                 created.push({ ...entry.def });
                 out.push(entry);
+                this._linkLibraryPictures(entry, m, json.textures);
             }
         }
         this._emit('change');
@@ -556,7 +590,12 @@ export class MaterialManager extends EventTarget {
                 target.material.name = target.def.name;
                 this._apply(target);
             } else {
-                target = this.create({ ...m }, { silent: true });
+                target = this.create({ ...m, render: libraryRender(m) }, { silent: true });
+            }
+            if (m.library && target.def.source !== 'import' && target.def.source !== 'step') {
+                target.def.library = m.library;
+                if (!target.def.render && m.library.maps) target.def.render = libraryRender(m);
+                this._linkLibraryPictures(target, m, json.textures);
             }
             idMap.set(m.id, target.def.id);
         }
@@ -565,6 +604,18 @@ export class MaterialManager extends EventTarget {
     }
 
     // --- internal ---
+
+    // the pictures of an own-library material from a scene file / material JSON: the library's own when it is loaded
+    // in the same revision, else the data URLs the file carries
+    _linkLibraryPictures(entry, m, textures) {
+        const slots = m.library?.maps;
+        if (!slots || !Object.keys(slots).length) return;
+        const presetId = `lib:${m.library.id}/${m.library.material}`;
+        const same = getLibrary(m.library.id)?.revision === m.library.revision;
+        const job = same ? libraryMaps(presetId) : embeddedMaps(slots, textures, m.mapSettings);
+        job.then(maps => { if (this.get(entry.def.id) && Object.keys(maps).length) this.linkImportMaps(entry.def.id, maps, { keepGraph: true }); })
+            .catch(err => console.warn('[Materials] library pictures:', err?.message || err));
+    }
 
     // Remove a material for good (also undo of "create"); if it is still in use, it stays
     _delete(id) {
@@ -711,6 +762,20 @@ const GRAPH_MAP_SLOTS = {
     iridescence: 'iridescenceMap', coatColor: 'coatColorMap', coatIor: 'coatIorMap', coatDarkening: 'coatDarkeningMap',
     transmissionColor: 'attenuationColorMap', transmissionDepth: 'attenuationDistanceMap',
 };
+
+// texture settings of a material's pictures (saved next to the embedded pictures)
+function mapSettings(maps) {
+    const out = {};
+    for (const [slot, tex] of Object.entries(maps || {})) {
+        if (!tex?.isTexture) continue;
+        out[slot] = { colorSpace: tex.colorSpace, flipY: tex.flipY, wrapS: tex.wrapS, wrapT: tex.wrapT, channel: tex.channel, rotation: tex.rotation,
+            repeat: tex.repeat.toArray(), offset: tex.offset.toArray(), center: tex.center.toArray() };
+    }
+    return out;
+}
+// render data of an own-library material from JSON before its pictures arrive: the slots as missing
+const libraryRender = m => (m.library?.maps && Object.keys(m.library.maps).length
+    ? { maps: {}, missing: Object.fromEntries(Object.entries(m.library.maps).map(([k, key]) => [k, { url: key.split('/').pop() }])) } : undefined);
 
 // import graph options from the material's render data: the relief height measured for its bump map
 const importGraphOptions = render => ({ reliefHeight: render?.reliefHeight ?? null });

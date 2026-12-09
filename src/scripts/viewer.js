@@ -12,14 +12,15 @@ import { Displacer } from './displacement.js';
 import { duplicateNode, removeDuplicate, linkedMembers, familyOf, isLinked, makeUnique } from './duplicate.js';
 import { IMPORT, KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON, IMAGE_EXPORT } from './config.js';
 import { MissingFilesError, MESH_EXTENSIONS } from './mesh-formats.js';
-import { MaterialManager, FADE_MASK } from './material-manager.js';
+import { MaterialManager, FADE_MASK, baseMaterialName } from './material-manager.js';
 import { BasicView } from './basic-view.js';
 import { setPlainView } from './materials/override-hide.js';
 import { MATERIAL_PRESETS, presetName, loadLibraryPresets } from './material-presets.js';
 import { createHostApi, parseBackground } from './player/host-api.js';
 import { requestField, clearFields } from './materials/sss-field.js';
 import { MATERIAL_MIME } from './material-mime.js';
-import { initMaterialTransfer, materialFromTransfer } from './material-transfer.js';
+import { initMaterialTransfer, materialFromTransfer, textureBlob, textureSettings } from './material-transfer.js';
+import * as libraries from './material-libraries.js';
 import { uvCheckerTexture } from './uv-checker.js';
 import { volumeBounds } from './volumes/volume-bounds.js';
 import { setupCurveMesh, updateHairLight } from './curves/curve-mesh.js';
@@ -2309,6 +2310,11 @@ export async function createPlayer(options = {}) {
         // MaterialX (docs/material-format.md): a material as a package, .mtlx / packages into the scene
         onExportMaterial: id => exportMaterialX(id),
         onImportMaterials: () => materialFileInput.click(),
+        // own libraries (material-libraries.js, docs/material-library.md "Eigene Bibliotheken")
+        onLoadLibrary: () => libraryFileInput.click(),
+        onExportLibrary: () => exportSceneLibrary(),
+        onLibraryShown: () => { if (APP_MODE) libraries.loadStoredLibraries(); },
+        onLibraryAction: (action, id) => libraryAction(action, id),
         thumbs: materialPreviews,   // sphere images by description (engine/material-previews.js)
         // select all meshes with this material (multi-selection, "assign" replaces it on all of them)
         onSelectUsers: id => {
@@ -7171,6 +7177,212 @@ export async function createPlayer(options = {}) {
         return left.some(f => MAIN_EXTENSIONS.includes(extOf(f.path))) || !res.used.size ? left : null;
     }
 
+    // --- own material libraries (material-libraries.js, docs/material-library.md "Eigene Bibliotheken") ---
+
+    // a package or a MAX material library (.mat, with its pictures) picked in the library tab
+    const libraryFileInput = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true, accept: '.zip,.mat,image/*' });
+    libraryFileInput.onchange = () => {
+        const files = [...libraryFileInput.files].map(file => ({ path: file.name, file }));
+        libraryFileInput.value = '';
+        if (files.length) openLibraryFiles(files);
+    };
+    host.append(libraryFileInput);
+    const isMaxLibrary = f => extOf(f.path) === 'mat';
+    /** library packages and MAX material libraries among the files → own libraries; returns the files left over */
+    async function openLibraryFiles(files) {
+        const packages = [];
+        for (const f of files) if (extOf(f.path) === 'zip' && await libraries.isLibraryPackage(f.file)) packages.push(f);
+        const mats = files.filter(isMaxLibrary);
+        let last = null;
+        for (const f of packages) {
+            try {
+                last = await libraries.loadLibraryBytes(await f.file.arrayBuffer(), { persist: APP_MODE });
+                flashStatus(t('materials.libraries.loaded', { name: last.name, count: last.materials.length }), 4000);
+            } catch (err) { showError(err, { title: t('materials.libraries.loadError') }); }
+        }
+        const pictures = files.filter(f => !packages.includes(f) && !mats.includes(f));
+        for (const f of mats) {
+            try { last = await convertMaxLibrary(f, pictures) ?? last; } catch (err) { hideProgress(); showError(err, { title: t('materials.libraries.loadError') }); }
+        }
+        if (last) materialPanel?.showLibrary(`lib:${last.id}`);
+        // the pictures belonged to the .mat; only models go on
+        return files.filter(f => !packages.includes(f) && !mats.includes(f) && (!mats.length || MAIN_EXTENSIONS.includes(extOf(f.path))));
+    }
+
+    const slug = name => String(name).toLowerCase().replace(/ß/g, 'ss').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'material';
+    const uniqueId = (base, taken) => { let id = base, n = 2; while (taken.has(id)) id = `${base}-${n++}`; taken.add(id); return id; };
+    // id of a library made from a file: from its name (converting the same file again replaces it – the next revision)
+    const libraryIdFor = name => {
+        let h = 2166136261;
+        for (const c of name.toLowerCase()) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+        return `file-${(h >>> 0).toString(36)}`;
+    };
+    // a texture's picture for a package: the original file where known, else drawn as PNG; settings as written
+    async function packagePicture(tex, original, files, pictures, prefix, key = null) {
+        const source = key ?? original ?? tex.source ?? tex;   // the same file under two textures (other tiling): once
+        if (!pictures.has(source)) {
+            let blob = original ?? null;
+            let name = (tex.name || 'texture').replace(/[\\/]/g, '_');
+            if (!blob) { blob = await textureBlob(tex); name = name.replace(/\.[^.]+$/, '') + '.png'; }
+            if (!blob) return null;
+            let path = `textures/${prefix}${name}`, n = 2;
+            while (files.has(path)) path = `textures/${prefix}${n++}_${name}`;
+            files.set(path, blob);
+            pictures.set(source, path);
+        }
+        const s = textureSettings(tex);
+        return { file: pictures.get(source), colorSpace: s.colorSpace, flipY: s.flipY, wrapS: s.wrapS, wrapT: s.wrapT, channel: s.channel, rotation: s.rotation, repeat: s.repeat, offset: s.offset, center: s.center };
+    }
+    const RENDER_KEYS = ['reliefHeight', 'uvLength', 'side', 'alphaTest', 'transparent', 'normalScale', 'bumpScale', 'vertexColors'];
+    const renderOf = r => { const o = Object.fromEntries(RENDER_KEYS.filter(k => r?.[k] != null).map(k => [k, r[k]])); return Object.keys(o).length ? o : undefined; };
+
+    /** MAX material library (.mat) → own library (named like the file; the pictures among the files dropped along) */
+    async function convertMaxLibrary(f, pictures) {
+        showProgress(t('materials.libraries.converting', { name: f.path.split('/').pop() }));
+        const { readMaxLibrary } = await import('./mesh-importer.js');
+        const { createImportGraph } = await import('./material-graph.js');
+        const source = { main: f.file, name: f.path.split('/').pop(), files: pictures };
+        const res = await readMaxLibrary(source, { onStatus: (text, fr) => showProgress(text, fr) });
+        const name = source.name.replace(/\.mat$/i, '');
+        const id = libraryIdFor(name);
+        const files = new Map(), pics = new Map(), taken = new Set();
+        const materials = [];
+        for (const def of res.materials) {
+            const mat = { id: uniqueId(slug(def.name), taken), name: def.name, params: def.params };
+            const maps = {};
+            for (const [slot, tex] of Object.entries(def.render.maps)) {
+                const m = await packagePicture(tex, res.files.get(tex), files, pics, '');
+                if (m) maps[slot] = m;
+            }
+            if (Object.keys(maps).length) {
+                mat.maps = maps;
+                mat.graph = createImportGraph(def.render.maps, null, { reliefHeight: def.render.reliefHeight ?? null });
+            }
+            mat.render = renderOf(def.render);
+            materials.push(mat);
+        }
+        const revision = (libraries.getLibrary(id)?.revision ?? 0) + 1;
+        const bytes = await libraries.writeLibraryPackage({ id, name, revision, materials, files, generator: `RINDR ${__APP_VERSION__}` });
+        const lib = await libraries.loadLibraryBytes(bytes.buffer, { persist: APP_MODE });
+        hideProgress();
+        flashStatus(t('materials.libraries.converted', { name, count: materials.length, missing: res.missing.length }), 6000);
+        if (res.missing.length) debugLog('[Libraries] pictures missing:', res.missing.join(', '));
+        return lib;
+    }
+
+    /** package of a library (as loaded) or of the scene's materials – the file name chosen names the library */
+    async function saveLibraryPackage(suggested, build) {
+        const desc = t('materials.libraries.fileType');
+        if (window.showSaveFilePicker) {
+            let handle;
+            try { handle = await window.showSaveFilePicker({ suggestedName: suggested, types: [{ description: desc, accept: { 'application/zip': ['.zip'] } }] }); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
+            const bytes = await build(handle.name.replace(/\.rindr-lib\.zip$|\.zip$/i, ''));
+            const w = await handle.createWritable();
+            await w.write(bytes);
+            await w.close();
+            return handle.name;
+        }
+        const { saveFile } = await import('./hdri/hdri-export.js');
+        await saveFile(await build(suggested.replace(/\.rindr-lib\.zip$/i, '')), suggested, 'application/zip', desc);
+        return suggested;
+    }
+
+    /**
+     * The scene's materials (STEP placeholders left out) as a library package: materials of one own library only → its
+     * next revision (same id), otherwise a new library. Pictures as they came (library pictures, model files) or as PNG.
+     */
+    async function buildSceneLibrary(name, { id = null, revision = 1 } = {}) {
+        const entries = materialManager.list.filter(e => e.def.source !== 'step');
+        const files = new Map(), pics = new Map(), taken = new Set();
+        const materials = [];
+        for (const entry of entries) {
+            const { def } = entry;
+            await graphApplier.settled(def.id);
+            const json = materialManager.toJSON([def.id], { textures: false }).materials[0];
+            const mat = { id: uniqueId(def.library?.material || slug(def.name), taken), name: def.name, params: json.params, graph: json.graph || undefined };
+            const maps = {};
+            for (const [slot, tex] of Object.entries(def.render?.maps || {})) {
+                if (!tex?.isTexture) continue;
+                const key = def.library?.maps?.[slot];
+                const data = key && libraries.pictureData(key);
+                const original = data ? await (await fetch(data)).blob() : null;
+                if (original && !tex.name) tex.name = key.split('/').pop();
+                const m = await packagePicture(tex, original, files, pics, '', key || null);
+                if (m) maps[slot] = m;
+            }
+            if (Object.keys(maps).length) mat.maps = maps;
+            mat.render = renderOf(def.render);
+            const preview = materialPanel?.thumbUrl(def.id, 256);
+            if (preview) {
+                try { files.set(`previews/${mat.id}.png`, await (await fetch(preview)).blob()); mat.preview = `previews/${mat.id}.png`; } catch { /* without */ }
+            }
+            materials.push(mat);
+        }
+        return libraries.writeLibraryPackage({ id: id || globalThis.crypto?.randomUUID?.() || `lib-${Date.now().toString(36)}`, name, revision, materials, files, generator: `RINDR ${__APP_VERSION__}` });
+    }
+
+    async function exportSceneLibrary() {
+        const entries = materialManager.list.filter(e => e.def.source !== 'step');
+        if (!entries.length) { flashStatus(t('materials.libraries.nothing'), 3000); return; }
+        const origins = new Set(entries.map(e => e.def.library?.id ?? null));
+        const only = origins.size === 1 && [...origins][0] ? entries[0].def.library : null;
+        const known = only && libraries.getLibrary(only.id);
+        const base = only ? { id: only.id, name: known?.name ?? only.name, revision: Math.max(known?.revision ?? 0, only.revision ?? 0) + 1 } : null;
+        const suggested = `${base?.name || model?.name.replace(/\.[^.]+$/, '') || 'RINDR'}${libraries.LIBRARY_EXTENSION}`;
+        flashStatus(t('materials.libraries.exporting'), 2000);
+        try {
+            const saved = await saveLibraryPackage(suggested, name => buildSceneLibrary(name, base ? { id: base.id, revision: base.revision } : {}));
+            if (saved) flashStatus(t('materials.libraries.exported', { name: saved }), 4000);
+        } catch (err) { showError(err, { title: t('materials.libraries.exportError') }); }
+    }
+
+    async function libraryAction(action, id) {
+        const lib = libraries.getLibrary(id);
+        if (!lib) return;
+        if (action === 'assign') return assignLibraryByName(id);
+        if (action === 'save') {
+            try {
+                const bytes = await libraries.libraryBytes(id);
+                const { saveFile } = await import('./hdri/hdri-export.js');
+                if (bytes && await saveFile(bytes, `${lib.name}${libraries.LIBRARY_EXTENSION}`, 'application/zip', t('materials.libraries.fileType'))) flashStatus(t('materials.libraries.exported', { name: `${lib.name}${libraries.LIBRARY_EXTENSION}` }), 4000);
+            } catch (err) { showError(err, { title: t('materials.libraries.exportError') }); }
+            return;
+        }
+        if (action === 'remove') {
+            const ok = await dialogs.confirmDialog({ title: t('materials.libraries.removeConfirmTitle'), message: t('materials.libraries.removeConfirm', { name: lib.name }), confirmLabel: t('materials.libraries.remove'), danger: true });
+            if (ok) await libraries.removeLibrary(id);
+        }
+    }
+
+    /**
+     * Every scene material whose name is a material of the library (case and copy suffixes aside – MAX scenes made with
+     * that library name their materials like it) → that library material on all its parts; one undo step
+     */
+    function assignLibraryByName(id) {
+        const lib = libraries.getLibrary(id);
+        if (!lib) return 0;
+        const norm = n => baseMaterialName(String(n || '')).trim().toLowerCase();
+        const byName = new Map();
+        for (const m of lib.materials) if (!byName.has(norm(m.name))) byName.set(norm(m.name), m);
+        let count = 0;
+        history.transaction(t('materials.libraries.assignUndo'), () => {
+            for (const entry of materialManager.list) {
+                const m = byName.get(norm(entry.def.name));
+                if (!m || entry.def.libraryId === libraries.libraryPresetId(id, m.id)) continue;
+                const target = materialManager.fromLibrary(libraries.libraryPresetId(id, m.id));
+                if (!target) continue;
+                for (const mesh of allModelMeshes()) if (mesh.material?.userData?.materialId === entry.def.id) assignMaterial(mesh, target.def.id, { force: true, quiet: true });
+                materialManager.remove(entry.def.id);
+                count++;
+            }
+        });
+        if (materialPanel?.current && !materialManager.get(materialPanel.current)) materialPanel.current = null;
+        toUi.selectionMaterials(selectionMaterials(), { select: false });
+        toUi.tree();
+        flashStatus(count ? t('materials.libraries.assigned', { count, name: lib.name }) : t('materials.libraries.assignedNone', { name: lib.name }), 4000);
+        return count;
+    }
+
     /** a scene material as MaterialX package (.zip): saved through the browser's dialog */
     async function exportMaterialX(id) {
         const entry = materialManager.get(id);
@@ -7334,6 +7546,12 @@ export async function createPlayer(options = {}) {
     /** Open dropped or picked files ({ path, file }[]): BCF, scene/material JSON, relink into the asset window, splats,
      *  models – side 'replace' (left half of the drop area) or 'add' */
     async function openFiles(files, { side = 'add', relink = false } = {}) {
+        // own material libraries (.rindr-lib.zip) and MAX material libraries (.mat with their pictures)
+        if (files.some(f => isMaxLibrary(f) || /\.rindr-lib\.zip$/i.test(f.path) || extOf(f.path) === 'zip')) {
+            const before = files.length;
+            files = await openLibraryFiles(files);
+            if (!files.length && before) return;
+        }
         // MaterialX (.mtlx with its textures) and material packages (.zip): into the scene's materials
         if (files.some(f => ['mtlx', 'zip'].includes(extOf(f.path)) || /\.rindr\.json$/i.test(f.path))) {
             files = await importMaterialFiles(files);
@@ -7741,6 +7959,11 @@ export async function createPlayer(options = {}) {
     });
 
     if (options.background) applyBackground(parseBackground(options.background), { record: false });   // <rindr-player background>
+    // <rindr-player libraries="url …">: own material libraries of the host page (for the page's visit, not remembered)
+    for (const url of String(options.libraries || '').split(/\s+/).filter(Boolean)) {
+        track(fetch(new URL(url, document.baseURI).href).then(r => { if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return r.arrayBuffer(); })
+            .then(bytes => libraries.loadLibraryBytes(bytes)).catch(err => console.warn('[Libraries]', err?.message || err)));
+    }
     if (SAMPLE_SCENE) track(openSampleScene());
     else if (options.sceneUrl) { hdrAfterScene = !!HDR_PARAM; track(openSceneUrl(options.sceneUrl)); }
     else if (MODEL_FILE && !(crashed?.url && crashed.name === MODEL_FILE)) {
@@ -7753,6 +7976,7 @@ export async function createPlayer(options = {}) {
     // what createPlayer returns – the start of the player's interface (docs/player.md)
     const debugApi = {
         host: hostApi,   // the public interface (the element's methods)
+        libraries, assignLibraryByName, buildSceneLibrary, openLibraryFiles,   // own material libraries (tests)
         // material node graphs: bake an input into a PNG / render a description on the thumbnail sphere (debug-graph.js)
         bakeGraph: (graph, opts) => import('./debug-graph.js').then(m => m.bakeGraphImage(graphApplier, graph, opts)),
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),

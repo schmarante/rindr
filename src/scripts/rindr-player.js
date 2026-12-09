@@ -135,6 +135,8 @@ export class RindrPlayer extends HTMLElement {
                 ...(attrs.hdr ? { hdrUrl: url(attrs.hdr) } : {}),
                 ...(attrs.mode ? { mode: attrs.mode } : {}),
                 ...(attrs.background ? { background: attrs.background } : {}),
+                // own material libraries (packages) of the host page – docs/player.md
+                ...(this.getAttribute('libraries') ? { libraries: this.getAttribute('libraries') } : {}),
                 features: options.features ?? this.getAttribute('features') ?? '',
                 emit: (type, detail, { cancelable = false } = {}) => this._emit(type, detail, cancelable),
                 // files a scene names, from the host page: element.resolveAsset = (name, kind) => URL | Blob | null

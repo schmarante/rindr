@@ -11,6 +11,7 @@ import { buildMaterial } from '../material-manager.js';
 import { thumbKey } from '../material-thumb-key.js';
 import { shadingGraph } from '../material-graph.js';
 import { MATERIAL_PRESETS, loadLibraryPresets } from '../material-presets.js';
+import { libraryMaps } from '../material-libraries.js';
 
 /**
  * @param {import('../material-thumbs.js').MaterialThumbs} thumbs  renders the images
@@ -24,9 +25,11 @@ export function createMaterialPreviews(thumbs, manager, graphApplier = null) {
     // sphere), its maps are freed with the material
     function library(libraryId) {
         const p = preset(libraryId);
+        // an own library's material: its pictures belong to the image (library, revision, material in the key)
+        const own = p.custom ? { lib: `${p.custom.library}@${p.custom.revision}/${p.custom.material}`, maps: Object.keys(p.custom.maps || {}) } : {};
         return {
             kind: 'library', id: libraryId,
-            key: thumbKey(p.graph ? { params: p.params, graph: p.graph } : { params: p.params }),
+            key: thumbKey(p.graph ? { params: p.params, graph: p.graph, ...own } : { params: p.params, ...own }),
             group: `lib:${libraryId}`, persist: true, dispose: true,
         };
     }
@@ -60,7 +63,8 @@ export function createMaterialPreviews(thumbs, manager, graphApplier = null) {
                 if (!p) throw new Error(`no library material ${d.id}`);
                 const material = buildMaterial(p.params);
                 if (p.graph && graphApplier) {
-                    await graphApplier.applyNow({ material, preview: true, def: { id: `thumb:${p.libraryId}`, params: p.params, graph: p.graph } });
+                    const maps = p.custom?.maps ? await libraryMaps(p.libraryId) : null;
+                    await graphApplier.applyNow({ material, preview: true, def: { id: `thumb:${p.libraryId}`, params: p.params, graph: p.graph, render: maps ? { maps } : undefined } });
                 }
                 return material;
             },

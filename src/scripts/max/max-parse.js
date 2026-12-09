@@ -553,10 +553,13 @@ export async function describeMax(buffer, gunzip) {
         textureOf.set(i, t);
         return t;
     };
+    // the material's base block (name 0x4001, preview 0x4200): 0x0100 or 0x4000 – 0x5431 in a render plugin's material
+    // (newer versions; its name was read as empty)
+    const mtlBase = c => sc.child(c, 0x0100) || sc.child(c, 0x4000) || sc.child(c, 0x5431);
     // preview swatch of a material (MtlBase 0x0100 > 0x4200: size × size pixels, BGR like Windows bitmaps) → average
     // of the centre (sRGB 0–1)
     const swatch = c => {
-        const base = sc.child(c, 0x0100) || sc.child(c, 0x4000);
+        const base = mtlBase(c);
         const img = base && sc.child(base, 0x4200), sz = base && sc.child(base, 0x4210);
         const n = sz ? sc.u32(sz) : 24;
         if (!img || sc.size(img) < n * n * 3) return null;
@@ -580,7 +583,7 @@ export async function describeMax(buffer, gunzip) {
         const radius = pFloat(P, 0x0a, pFloat(P, 0x00, 0));
         return radius > 0 ? { radius, corners: pInt(P, 0x09, 0), amount } : null;
     };
-    const materialName = c => { const base = sc.child(c, 0x0100) || sc.child(c, 0x4000); return base ? sc.text(sc.child(base, 0x4001)) : ''; };
+    const materialName = c => { const base = mtlBase(c); return base ? sc.text(sc.child(base, 0x4001)) : ''; };
     const material = i => {
         if (i < 0 || !objects[i]) return -1;
         if (materialOf.has(i)) return materialOf.get(i);
@@ -603,6 +606,12 @@ export async function describeMax(buffer, gunzip) {
             m.kind = 'physical';
             m.color = pColor(P, 0x02);
             m.baseWeight = pFloat(P, 0x01, 1);
+            // reflections: 0x03 reflectivity (weight), 0x0a colour; 0x0c 1 = Fresnel from the IOR, 0 = own curve from
+            // 0x0d (facing) to 0x0e (grazing)
+            m.reflectivity = pFloat(P, 0x03, 1);
+            m.reflColor = pColor(P, 0x0a);
+            m.fresnelIor = pInt(P, 0x0c, 1) !== 0;
+            m.facing = pFloat(P, 0x0d, 0.04);
             m.roughness = pFloat(P, 0x04, 0);
             m.roughnessInverted = pInt(P, 0x05, 0) !== 0;
             m.metalness = pFloat(P, 0x06, 0);
@@ -645,6 +654,7 @@ export async function describeMax(buffer, gunzip) {
             };
             m.map = on(0) ? texture(ref(i, 7)) : -1;
             m.bumpMap = on(3) ? texture(ref(i, 10)) : -1;
+            m.cutoutMap = on(12) ? texture(ref(i, 19)) : -1;   // opacity (map 12)
             if (on(3) && pFloat(P, 0xc8 + 3, 30) !== 0) m.edges = edgeRounding(ref(i, 10), pFloat(P, 0xc8 + 3, 30) / 100);
         } else if (id === CLASS.standard) {
             // Standard: its shader (slot 2 – Blinn, Phong …) holds the colours in parameter block 2 (slot 0): 0x01 diffuse,
@@ -670,7 +680,7 @@ export async function describeMax(buffer, gunzip) {
                 shadowBrightness: pFloat(P, 5, 0), shadowColor: pColor(P, 6) || [0, 0, 0] };
         }
         m.preview = swatch(c);   // colour of MAX' material preview (shows the look with its maps)
-        if (!m.color) m.color = m.preview;   // other materials, Standard with maps
+        if (!m.color && m.preview) { m.color = m.preview; m.previewColor = true; }   // other materials, Standard with maps (sRGB)
         return index;
     };
 

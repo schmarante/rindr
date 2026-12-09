@@ -23,8 +23,8 @@ self.onmessage = async ({ data }) => {
             geometries.push(parts);
             self.postMessage({ type: 'progress', done: g + 1, total });
         }
-        const { unitMm, renderAspect, studio, nodes, materials, textures, unsupported, animation } = described;
-        self.postMessage({ type: 'done', scene: { unitMm, renderAspect, studio, nodes, materials, textures, unsupported, animation }, geometries }, transfer);
+        const { unitMm, renderAspect, studio, nodes, materials, textures, unsupported, animation, library } = described;
+        self.postMessage({ type: 'done', scene: { unitMm, renderAspect, studio, nodes, materials, textures, unsupported, animation, library }, geometries }, transfer);
     } catch (err) {
         self.postMessage({ type: 'error', message: err.message });
     }

@@ -642,6 +642,41 @@
             },
             "undo": "Merge identical materials"
         },
+        "libraries": {
+            "load": "Load library",
+            "loadTitle": "Load library … – package (.rindr-lib.zip) or material library (.mat with its pictures); stays stored in this browser until removed",
+            "exportScene": "Export as library",
+            "exportSceneTitle": "Export as library … – all materials of the scene as a package (.rindr-lib.zip); the file name becomes the library's name",
+            "assignByName": "Assign by name",
+            "assignByNameTitle": "Assign by name – every scene material named like a material of this library is replaced by it on all parts",
+            "save": "Save package",
+            "saveTitle": "Save package – the library as a file (.rindr-lib.zip), e.g. to pass it on",
+            "remove": "Remove",
+            "removeTitle": "Remove library – from this browser too; materials in scenes stay",
+            "removeConfirmTitle": "Remove library?",
+            "removeConfirm": "“{name}” is removed from the library and from this browser. Scenes using its materials keep them (they carry them themselves).",
+            "loaded": {
+                "one": "Library “{name}” loaded – one material",
+                "other": "Library “{name}” loaded – {count} materials"
+            },
+            "converting": "Converting material library {name} …",
+            "converted": {
+                "one": "Library “{name}” created – one material",
+                "other": "Library “{name}” created – {count} materials"
+            },
+            "loadError": "Could not load the library",
+            "exporting": "Creating the library …",
+            "exported": "Saved: {name}",
+            "exportError": "Could not save the library",
+            "nothing": "No materials in the scene",
+            "fileType": "Material library (RINDR)",
+            "assignUndo": "Assign library by name",
+            "assigned": {
+                "one": "One material replaced from “{name}”",
+                "other": "{count} materials replaced from “{name}”"
+            },
+            "assignedNone": "No scene material is named like a material of “{name}”"
+        },
         "mtlx": {
             "importError": "MaterialX import failed",
             "exportError": "MaterialX export failed",
@@ -2815,7 +2850,7 @@
         "unsupportedFormat": "Format not supported ({extensions})",
         "dropHint": "Drag a file into the window",
         "openFile": "Open file",
-        "dropFormats": ".stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usda/.usdc/.usdz · .stl · .ply · .pbrt · .vdb/.nvdb · .ifc/.ifczip · .mtlx · .bcfzip/.bcf · .sog · .hdr/.exr · .ies",
+        "dropFormats": ".stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usda/.usdc/.usdz · .stl · .ply · .pbrt · .vdb/.nvdb · .ifc/.ifczip · .mtlx · .mat · .rindr-lib.zip · .bcfzip/.bcf · .sog · .hdr/.exr · .ies",
         "hdriDropped": "HDRI “{name}” as environment",
         "hdriOne": "Several HDRIs – “{name}” chosen as environment",
         "qualityReduced": "Large model (≈ {triangles} triangles at “{from}”) – quality automatically reduced to “{to}”",
@@ -3241,13 +3276,13 @@
     },
     "page": {
         "title": "RINDR – 3D viewer with path tracing in the browser",
-        "description": "Open 3D, CAD and BIM files right in the browser (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .sog …) – local, no upload, with material library and real-time path tracing.",
+        "description": "Open 3D, CAD and BIM files right in the browser (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .mat, .sog …) – local, no upload, with material library and real-time path tracing.",
         "ogImageAlt": "RINDR logo (cow head) with the caption “3D viewer in the browser”",
         "loading": "Starting RINDR …",
         "sceneGraph": "Scene Graph",
         "drop": {
             "title": "Drop file here",
-            "hint": ".stp/.step, .igs/.iges, .dxf, .dwg, .sat/.sab, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd/.usda/.usdc/.usdz, .stl, .ply, .pbrt, .vdb/.nvdb, .ifc/.ifczip, .mtlx, .bcfzip/.bcf, .sog, .hdr/.exr, .ies – just drop textures and .bin files along with it",
+            "hint": ".stp/.step, .igs/.iges, .dxf, .dwg, .sat/.sab, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd/.usda/.usdc/.usdz, .stl, .ply, .pbrt, .vdb/.nvdb, .ifc/.ifczip, .mtlx, .mat, .rindr-lib.zip, .bcfzip/.bcf, .sog, .hdr/.exr, .ies – just drop textures and .bin files along with it",
             "addHint": "Several models: drop them together or one after another – they appear side by side",
             "replaceTitle": "Replace models",
             "replaceHint": "The loaded models are removed and replaced by the new file",
@@ -3268,7 +3303,7 @@
     },
     "about": {
         "title": "About",
-        "description": "Your Local 3D-File Viewer – 3D, CAD and BIM files, Gaussian splats, HDRIs and IES light profiles right in the browser (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .sog, .hdr/.exr, .ies …), with real-time path tracing.",
+        "description": "Your Local 3D-File Viewer – 3D, CAD and BIM files, Gaussian splats, HDRIs and IES light profiles right in the browser (.stp, .igs, .dxf, .dwg, .sat, .gltf/.glb, .fbx, .max, .c4d, .blend, .lwo, .xsi, .mb, .3ds, .obj, .3mf, .usd, .stl, .ply, .pbrt, .vdb, .ifc, .mtlx, .mat, .sog, .hdr/.exr, .ies …), with real-time path tracing.",
         "author": "Author",
         "email": "Email",
         "version": "Version",

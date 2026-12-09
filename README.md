@@ -8,7 +8,7 @@
 
 Your local 3D file viewer – with real-time path tracing, right in the browser.
 
-**.stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usdz · .stl · .ply · .pbrt · .vdb · .ifc · .bcfzip · .sog · .mtlx · .hdr/.exr · .ies**
+**.stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usdz · .stl · .ply · .pbrt · .vdb · .ifc · .bcfzip · .sog · .mtlx · .mat · .rindr-lib.zip · .hdr/.exr · .ies**
 
 <a href="https://schmarante.github.io/rindr/"><img src="https://img.shields.io/badge/%E2%96%B6%20Live%20demo-schmarante.github.io%2Frindr-2ea44f?style=for-the-badge" alt="Live demo"></a>
 
@@ -36,6 +36,8 @@ Drop a CAD model, a mesh, a BIM file or a Gaussian splat into the window and get
   - **.usd/.usda/.usdc/.usdz**: multi-file scenes with references, payloads and sublayers, shared geometry for referenced assets
   - **.pbrt** scenes (version 4) via an own reader: shapes, object instances, materials and textures (measured materials approximated), area lights as real rectangle/disc lights in absolute units, the scene's environment map and camera with its exposure
   - **.ifc** (BIM) incl. properties, **.bcfzip** issues
+  - **.mat** (MAX material library, with its pictures) → an own material library; **.rindr-lib.zip** = RINDR's
+    library package (materials + pictures), kept in the browser until removed
   - **.mtlx** with OpenPBR: materials in and out – a material as a package with textures, glTF sphere and preview
   - **Gaussian splats** (.ply, .sog)
 - **Node-based materials** (three.js TSL) and a material library – drag & drop onto parts in the viewport or the scene graph; UV mapping per object (box, planar, cylinder, sphere).
@@ -81,6 +83,7 @@ script per page, as many players as you like:
 | `activate` | `auto` (at once, default), `visible` (when the player comes near the visible part of the page), `click` (a start button) |
 | `poster` | picture shown until the player shows its model |
 | `frame` | run the player in an iframe (see below) |
+| `libraries` | URLs of own material libraries (`.rindr-lib.zip`, separated by spaces) – shown as categories of the material library (feature `materials`), their materials usable with `setMaterial({ library })`; loaded for the visit only (see "Own material libraries" below) |
 | `render-manager` | address of a render manager in the local network (`192.168.1.10`, `render-pc.local`, optionally `:port`) – the render window (feature `render`) then renders with its render nodes (see "Render manager" below) |
 
 `src`, `scene`, `hdr`, `mode` and `background` may change after the start (the player loads or switches), `render-manager` is
@@ -298,6 +301,17 @@ folder); `RINDR.version` – the exact version.
 **Content Security Policy** of the page, if it has one: `script-src` for the player's origin and `'wasm-unsafe-eval'`
 (WebAssembly), `worker-src blob:` (workers of another origin start through a blob), `connect-src` for the player's and
 the models' origins, `img-src blob: data:`.
+
+**Own material libraries** (`libraries`): a library package `<name>.rindr-lib.zip` is made in RINDR (material panel →
+"Export as library", or a MAX material library `.mat` dropped with its pictures and saved from the library tab). It holds
+the materials in RINDR's own lossless description plus their pictures (`library.json`, `textures/…`, `previews/…`; a
+plain zip). Each library is a category of its own; its materials have the ids `lib:<library id>/<material id>`
+(`getLibrary()` lists them). Scenes saved with such materials carry them (and their pictures), so they open complete
+without the library.
+
+```html
+<rindr-player src="/media/4711.glb" features="materials" libraries="/media/house-colours.rindr-lib.zip"></rindr-player>
+```
 
 **Render manager** (`render-manager`): a computer in the local network running `RINDR-Render.exe --manager` knows the
 render nodes there (`RINDR-Render.exe --node`) and lends the free ones to the player for a render: the player connects

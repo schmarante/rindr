@@ -8,10 +8,14 @@ import { t } from './i18n.js';
 export const PRESET_CATEGORIES = ['metal', 'plastic', 'paint', 'glass', 'liquid', 'wood', 'stone', 'masonry', 'concrete', 'tiles', 'fabric', 'outdoor', 'nature',
     'subsurface', 'marble', 'style', 'special', 'other'];
 
+// own libraries (material-libraries.js): category `lib:<id>` → the library's name; their presets carry their own name
+export const CUSTOM_CATEGORIES = new Map();
 /** Display name of a preset (also the default name of a material created from it) */
-export const presetName = libraryId => t(`materials.presets.${libraryId}`);
+export const presetName = libraryId => (libraryId?.startsWith('lib:') ? MATERIAL_PRESETS.find(p => p.libraryId === libraryId)?.name ?? libraryId : t(`materials.presets.${libraryId}`));
 /** Display label of a preset category */
-export const presetCategoryLabel = category => t(`materials.categories.${category}`);
+export const presetCategoryLabel = category => CUSTOM_CATEGORIES.get(category) ?? t(`materials.categories.${category}`);
+/** categories in the order of the library: own libraries first, then the built-in ones */
+export const presetCategories = () => [...CUSTOM_CATEGORIES.keys(), ...PRESET_CATEGORIES];
 
 export const MATERIAL_PRESETS = [
     // --- metal ---

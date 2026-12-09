@@ -26,6 +26,7 @@ Performanter 3D-Viewer im Browser, der qualitativ mit professionellen Offline-Re
 [X] Export/Import als JSON, MaterialX
 [X] Stil-Materialien: Toon, „Weiß, Kontur schwarz“, „Schwarz, Kontur weiß“, Neon, Gelee/Wachs/Schleim (SSS), Leuchtmarmor (`docs/materials.md`)
 [X] Spezial-Materialien: Wolke, Wolle, Gras, Haar & Borsten, Seifenblase (`docs/materials.md`)
+[X] Eigene Bibliotheken: Paket `.rindr-lib.zip` (aus Szenen-Materialien oder aus einer MAX-Materialbibliothek `.mat`), im Browser gespeichert, Zuweisen nach Namen, Szenen tragen ihre Materialien mit, Player-Attribut `libraries` (`docs/material-library.md`)
 [X] UV-Mapping je Objekt (Standard/Box/Planar/Zylinder/Kugel, Achse, Drehung, Maßstab; vererbt über den Scene Graph; `docs/materials.md`)
 
 ### HDRI-Editor (`docs/hdri-editor.md`)
@@ -94,7 +95,7 @@ Fertiges HDRI laden oder eigene Varianten der prozeduralen HDRIs anlegen (Vorlag
 | `docs/environment.md` | Umgebung, HDRI, Boden – `environment.js`, `engine/environment.js`, `ground.js`, `background-dome.js`, `contact-shadow.js`, `shadow-catcher.js`. |
 | `docs/materials.md` | Materialien und Node-Editor – `material-*.js` (gemeinsame Gruppen von Panel und Material-Ausgang: `material-groups.js`), `graph-apply.js`, `node-editor.js`, Nodes nach MaterialX (`nodes/`), UV-Mapping je Objekt (`uv-mapping.js`), Relief als Höhe in mm (Flächenlänge je UV-Einheit: `uv-metric.js`); besondere Materialien in `src/scripts/materials/` (Toon/RindrMaterial, Konturen, Leuchtmarmor, Wolke, Wolle, Gras, Seifenhaut). |
 | `docs/material-format.md` | Material-Format: OpenPBR ↔ RINDR-Parameter, MaterialX-Export/-Import und Material-Paket (`materialx.js`, `zip.js`), Node-Graph als MaterialX-Nodegraph (`graph-mtlx.js`, Prüfweg `tools/mxeval/`), Pathtracer: OpenPBR über RINDRs Shading-Modell + Vite-Patch `rindr-openpbr` (F82, Lackfarbe/-IOR), streuende Medien (Trübung, genaues SSS – `materials/medium.js` auf dem Random Walk der Bibliothek), Add-on fürs Modellierprogramm `tools/mtlx-addon/rindr_materialx_import.py` (nur lokal, `tools/` ist nicht in git), Vergleich mit einem Referenz-Renderer. |
-| `docs/material-library.md` | Material-Bibliothek – Presets je Kategorie in `src/scripts/presets/` (aus den MAX-Bibliotheken nachgebaut), Graph-Baukasten, Prüfweg; Übernahme der alten Online-Bibliothek (`tools/matlib/`, nur lokal; Agenten-Ablauf). |
+| `docs/material-library.md` | Material-Bibliothek – eigene Bibliotheken (`material-libraries.js`, Paket `.rindr-lib.zip`, aus `.mat`), Presets je Kategorie in `src/scripts/presets/` (aus den MAX-Bibliotheken nachgebaut), Graph-Baukasten, Prüfweg; Übernahme der alten Online-Bibliothek (`tools/matlib/`, nur lokal; Agenten-Ablauf). |
 | `docs/scene-state.md` | Szenen-Zustand, Speichern/Laden, Assets, Rückgängig – `scene-state.js`, `assets.js`, `history.js`, Teile von `viewer.js`. |
 | `docs/ui.md` | Oberfläche und Bedienung – Scene Graph, Eigenschaften/Gizmo, Leiste, Drop-Fläche, mehrere Modelle, Menüs, Dialoge, Tasten, Auswahl. |
 | `docs/export-ki.md` | Bild-Export und KI-Rendering – `image-export.js`, `png-encode.js`, `ki-render.js`, `ki-gemini.js`. |

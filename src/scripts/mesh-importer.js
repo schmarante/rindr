@@ -1449,116 +1449,203 @@ async function maxStudio(scene, source, byName, missing, world, scale) {
     return { environment, look, absolute: !!file };
 }
 
+/**
+ * The materials of a MAX scene or material library (max-parse.js) as three.js materials: Physical Materials with their
+ * values, a render plugin's material translated, others by colour. Textures by file name through `manager` (the
+ * resolver's loading manager); a picture of one colour only (colour swatches) becomes that colour.
+ * @returns {Promise<{ threeMaterial(i), resolve(i, id), wireMaterial(c) }>}
+ */
+async function maxMaterialSet(scene, manager, idle) {
+    // textures by file name (MAX stores absolute paths of the authoring machine – resolved against the supplied
+    // files / next to the model)
+    const loader = new THREE.TextureLoader(manager);
+    const textures = new Map();
+    // loaded = only textures whose image arrived (after idle(); a missing one keeps the material's colour)
+    let loaded = false;
+    const texture = (i, color) => {
+        if (i == null || i < 0 || !scene.textures[i]) return null;
+        const key = `${i}/${color}`;
+        if (loaded) { const tex = textures.get(key); return tex && hasImage(tex) ? tex : null; }
+        if (!textures.has(key)) {
+            const tex = loader.load(scene.textures[i].file.replace(/\\/g, '/'));
+            tex.name = scene.textures[i].file.split(/[\\/]/).pop();
+            tex.userData.sourceUrl = scene.textures[i].file;
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            if (color) tex.colorSpace = THREE.SRGBColorSpace;
+            // the Bitmap's placement: MAX tiles and turns about the map's centre, the offset counts before the tiling
+            // (u' = (u − offset − ½) × tiling + ½ – the centre pivot fits a demo scene: tiling 0.2 across a band shows
+            // the middle of its picture, where the lettering is)
+            const { offset = [0, 0], tiling = [1, 1], angle = 0 } = scene.textures[i];
+            tex.center.set(0.5, 0.5);
+            tex.repeat.set(tiling[0], tiling[1]);
+            tex.offset.set(-tiling[0] * offset[0], -tiling[1] * offset[1]);
+            tex.rotation = angle;
+            textures.set(key, tex);
+        }
+        return textures.get(key);
+    };
+    // MAX keeps material colours linear (its colour pickers only show them gamma-corrected: a Standard's preview of
+    // 0.255 shows 0.44); its preview swatch and the wire colours are display colours (sRGB)
+    const srgb = c => THREE.ColorManagement.colorSpaceToWorking(new THREE.Color().fromArray(c), THREE.SRGBColorSpace);
+    const linear = c => new THREE.Color().fromArray(c);
+    const colorOf = (m, c) => (m.previewColor ? srgb(c) : linear(c));   // the preview's colour stands in: sRGB
+    // a cutout / opacity picture (grey: white = there) → alpha map, cut at half
+    const cutout = (params, tex) => { if (tex) Object.assign(params, { alphaMap: tex, alphaTest: 0.5 }); };
+    const built = new Map();
+    const threeMaterial = i => {
+        const m = scene.materials[i];
+        if (!m || m.kind === 'multi') return null;
+        if (built.has(i)) return built.get(i);
+        let mat;
+        if (m.kind === 'physical') {
+            const params = {
+                color: m.color ? colorOf(m, m.color).multiplyScalar(m.baseWeight ?? 1) : new THREE.Color(0.8, 0.8, 0.8),
+                roughness: Math.min(1, Math.max(0, m.roughnessInverted ? 1 - m.roughness : m.roughness)),
+                metalness: m.metalness,
+            };
+            // reflections: IOR (also of opaque ones – a plastic's 1.4 reflects less than three's 1.5), or the facing
+            // value of an own Fresnel curve as an IOR; reflectivity = specular weight
+            const facing = Math.min(Math.max(m.facing ?? 0.04, 0), 0.99);
+            params.ior = Math.min(3, Math.max(1, m.fresnelIor === false ? (1 + Math.sqrt(facing)) / (1 - Math.sqrt(facing)) : m.ior || 1.52));
+            if (m.reflectivity != null && m.reflectivity < 1) params.specularIntensity = Math.max(0, m.reflectivity);
+            // see-through: the base colour only tints the part not transmitted (MAX ignores it at full transparency)
+            if (m.transparency > 0) Object.assign(params, { transmission: m.transparency, thickness: 1, color: params.color.clone().lerp(new THREE.Color(1, 1, 1), Math.min(1, m.transparency)) });
+            if (m.transparency > 0 && m.transColor) params.attenuationColor = linear(m.transColor);
+            if (m.emission > 0 && m.emitColor) { params.emissive = linear(m.emitColor); params.emissiveIntensity = m.emission; }
+            if (m.coating > 0) Object.assign(params, { clearcoat: m.coating, clearcoatRoughness: m.coatRoughness });
+            const map = texture(m.map, true), bump = texture(m.bumpMap, false), rough = texture(m.roughnessMap, false);
+            if (flatOf(map)) params.color = srgb(flatOf(map)).multiplyScalar(m.baseWeight ?? 1);
+            else if (map) { params.map = map; params.color = new THREE.Color(1, 1, 1).multiplyScalar(m.baseWeight ?? 1); }   // the map replaces the colour
+            else if (m.map >= 0 && m.preview) params.color = srgb(m.preview);   // map missing: the colour it gave in MAX' preview
+            if (bump) params.bumpMap = bump;
+            if (rough && !m.roughnessInverted) params.roughnessMap = rough;
+            cutout(params, texture(m.cutoutMap, false));
+            mat = new THREE.MeshPhysicalMaterial(params);
+        } else if (m.kind === 'plugin') {
+            // a render plugin's material (max-parse.js): reflection with Fresnel → dielectric with its IOR; without
+            // Fresnel a strong reflection over a dark diffuse → metal in the reflection colour, a weaker one → partly
+            // metallic; refraction → transmission (fog colour → absorption); glossiness → roughness (a glossiness
+            // picture: 0.4 – its values are not read). Diffuse map and bump as Physical (a missing picture: the preview
+            // colour, else the diffuse colour).
+            const p = m.plugin, R = p.reflection, T = p.refraction, D = m.color || [0.5, 0.5, 0.5];
+            const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            const clampIor = v => Math.min(2.333, Math.max(1, v || 1.5));
+            const params = { color: colorOf(m, D), metalness: 0, roughness: p.glossinessMap ? 0.4 : Math.min(1, Math.max(0, 1 - p.glossiness)) };
+            if (!p.fresnel && lum(R) > 0.45 && lum(D) < 0.35) Object.assign(params, { metalness: 1, color: linear(R) });
+            else if (!p.fresnel && lum(R) > 0.15) params.metalness = Math.min(1, lum(R));
+            else Object.assign(params, { specularIntensity: Math.min(1, lum(R)), ior: clampIor(p.ior) });
+            if (lum(R) < 0.02) params.roughness = Math.max(params.roughness, 0.8);
+            if (lum(T) > 0.05) {
+                Object.assign(params, { transmission: Math.min(1, lum(T)), ior: clampIor(p.refractionIor), thickness: 1, color: new THREE.Color(1, 1, 1),
+                    roughness: Math.max(params.roughness, Math.min(1, 1 - p.refractionGlossiness)) });
+                if (p.fog && lum(p.fog) < 0.98) Object.assign(params, { attenuationColor: linear(p.fog), attenuationDistance: 1 / Math.max(p.fogMultiplier, 0.01) });
+            }
+            const map = texture(m.map, true), bump = texture(m.bumpMap, false);
+            if (flatOf(map)) params.color = srgb(flatOf(map));
+            else if (map) { params.map = map; params.color = new THREE.Color(1, 1, 1); }
+            else if (m.map >= 0 && m.preview) params.color = srgb(m.preview);
+            if (bump) params.bumpMap = bump;
+            cutout(params, texture(m.cutoutMap, false));
+            mat = new THREE.MeshPhysicalMaterial(params);
+        } else {
+            // Standard: its diffuse colour (with maps: the preview's), matte without a highlight, else roughness from its
+            // glossiness; other materials: the colour of the material preview
+            const color = m.color ? colorOf(m, m.color) : new THREE.Color(0.7, 0.7, 0.7);
+            const roughness = m.kind === 'standard' ? (m.specularLevel > 0 ? Math.min(1, Math.max(0.05, 1 - m.glossiness)) : 1) : 0.5;
+            mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
+        }
+        // the edges map in the bump slot (max-parse.js edgeRounding) → rounded edges (file units; concave-only → both)
+        if (m.edges) Object.assign(mat.userData, { edgeRadius: m.edges.radius, edgeConcave: m.edges.corners === 1 ? 0 : 1 });
+        mat.name = m.name;
+        built.set(i, mat);
+        return mat;
+    };
+    // material of a face group: Multi/Sub-Object → sub-material by material ID (wraps like MAX over all its slots,
+    // the empty ones included); an empty slot → null (the node's wire colour, as without a material)
+    const resolve = (i, id) => {
+        const m = scene.materials[i];
+        if (m?.kind === 'multi') return m.sub.length && m.sub[id % m.sub.length] >= 0 ? resolve(m.sub[id % m.sub.length], id) : null;
+        return i >= 0 ? threeMaterial(i) : null;
+    };
+    const wire = new Map();   // no material: the object's wire colour (as in MAX' viewport)
+    const wireMaterial = c => {
+        const hex = new THREE.Color().fromArray(c).getHexString();
+        if (!wire.has(hex)) wire.set(hex, new THREE.MeshStandardMaterial({ name: `#${hex}`, color: srgb(c), roughness: 0.6, metalness: 0 }));
+        return wire.get(hex);
+    };
+    for (const m of scene.materials) if (m.kind === 'physical' || m.kind === 'plugin') { texture(m.map, true); texture(m.bumpMap, false); texture(m.roughnessMap, false); texture(m.cutoutMap, false); }
+    await idle();
+    loaded = true;
+    // pictures of one colour (the swatch JPGs of a colour system as base colour): the colour itself – the same look,
+    // but an editable colour and no texture to carry along (material libraries, scene files)
+    const flat = new Map();
+    for (const [key, tex] of textures) if (key.endsWith('/true') && hasImage(tex)) flat.set(tex, flatColor(tex.image));
+    const flatOf = tex => (tex && flat.get(tex)) || null;
+    return { threeMaterial, resolve, wireMaterial };
+}
+
+// one colour only (sRGB 0–1) or null: the picture sampled on a 64 × 64 grid (nearest – noise stays visible), every
+// channel within 3 levels
+function flatColor(image) {
+    try {
+        const n = 64;
+        const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(n, n) : Object.assign(document.createElement('canvas'), { width: n, height: n });
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(image, 0, 0, n, n);
+        const d = ctx.getImageData(0, 0, n, n).data;
+        const lo = [255, 255, 255], hi = [0, 0, 0], sum = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], d[i + c]); hi[c] = Math.max(hi[c], d[i + c]); sum[c] += d[i + c]; }
+        if (hi.some((h, c) => h - lo[c] > 3)) return null;
+        return sum.map(v => v / (n * n) / 255);
+    } catch { return null; }   // no canvas (worker without OffscreenCanvas), tainted picture
+}
+
+/**
+ * A MAX material library (.mat – the same object list as a scene, max-parse.js `library`) → its materials as the MAX
+ * import converts them: { materials: [{ name, params, render }], files: Map(texture → File of the picture), missing }.
+ * Multi/Sub entries give their sub-materials, Matte/Shadow (a compositing floor) is left out. source: like load()
+ * ({ main, name, files, baseUrl? }) – the pictures by file name among the files or next to the library.
+ */
+export async function readMaxLibrary(source, { onStatus = () => {} } = {}) {
+    const buffer = await source.main.arrayBuffer();
+    if (!isCompoundFile(buffer)) throw new Error(t('import.max.notMax'));
+    const { scene } = await readMaxLean(buffer, { onStatus });
+    const { manager, missing, idle, release, byName } = createResolver(source);
+    try {
+        const { threeMaterial } = await maxMaterialSet(scene, manager, idle);
+        const materials = [], files = new Map(), seen = new Set();
+        let unnamed = 0;
+        const add = i => {
+            const m = scene.materials[i];
+            if (!m || seen.has(i)) return;
+            seen.add(i);
+            if (m.kind === 'multi') { for (const s of m.sub) if (s >= 0) add(s); return; }
+            if (m.kind === 'matte') return;
+            const mat = threeMaterial(i);
+            if (!mat) return;
+            const def = convertMaterial(mat, scene.unitMm);
+            if (!def.name) def.name = t('import.mesh.unnamedMaterial', { number: ++unnamed });
+            for (const tex of Object.values(def.render.maps)) {
+                const file = byName.get(baseName(tex.name || ''));
+                if (file) files.set(tex, file);
+            }
+            materials.push(def);
+        };
+        for (const { material } of scene.library || []) add(material);
+        return { materials, files, missing: [...missing] };
+    } finally {
+        release();
+    }
+}
+
 /** .max scene → { nodes, geometries, meshes } like convert(); Physical Materials with their values, others by colour */
 async function convertMax({ scene, geometries: parts }, source, materialManager) {
     const scale = scene.unitMm;
     const toMm = new THREE.Matrix4().makeScale(scale, scale, scale);
     const { manager, missing, idle, release, byName } = createResolver(source);
     try {
-        // textures by file name (MAX stores absolute paths of the authoring machine – resolved against the supplied
-        // files / next to the model)
-        const loader = new THREE.TextureLoader(manager);
-        const textures = new Map();
-        // loaded = only textures whose image arrived (after idle(); a missing one keeps the material's colour)
-        let loaded = false;
-        const texture = (i, color) => {
-            if (i == null || i < 0 || !scene.textures[i]) return null;
-            const key = `${i}/${color}`;
-            if (loaded) { const tex = textures.get(key); return tex && hasImage(tex) ? tex : null; }
-            if (!textures.has(key)) {
-                const tex = loader.load(scene.textures[i].file.replace(/\\/g, '/'));
-                tex.name = scene.textures[i].file.split(/[\\/]/).pop();
-                tex.userData.sourceUrl = scene.textures[i].file;
-                tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-                if (color) tex.colorSpace = THREE.SRGBColorSpace;
-                // the Bitmap's placement: MAX tiles and turns about the map's centre, the offset counts before the tiling
-                // (u' = (u − offset − ½) × tiling + ½ – the centre pivot fits a demo scene: tiling 0.2 across a band shows
-                // the middle of its picture, where the lettering is)
-                const { offset = [0, 0], tiling = [1, 1], angle = 0 } = scene.textures[i];
-                tex.center.set(0.5, 0.5);
-                tex.repeat.set(tiling[0], tiling[1]);
-                tex.offset.set(-tiling[0] * offset[0], -tiling[1] * offset[1]);
-                tex.rotation = angle;
-                textures.set(key, tex);
-            }
-            return textures.get(key);
-        };
-        const srgb = c => THREE.ColorManagement.colorSpaceToWorking(new THREE.Color().fromArray(c), THREE.SRGBColorSpace);
-        const built = new Map();
-        const threeMaterial = i => {
-            const m = scene.materials[i];
-            if (!m || m.kind === 'multi') return null;
-            if (built.has(i)) return built.get(i);
-            let mat;
-            if (m.kind === 'physical') {
-                const params = {
-                    color: m.color ? srgb(m.color.map(v => v * (m.baseWeight ?? 1))) : new THREE.Color(0.8, 0.8, 0.8),
-                    roughness: Math.min(1, Math.max(0, m.roughnessInverted ? 1 - m.roughness : m.roughness)),
-                    metalness: m.metalness,
-                };
-                if (m.transparency > 0) Object.assign(params, { transmission: m.transparency, ior: m.ior || 1.52, thickness: 1 });
-                if (m.transparency > 0 && m.transColor) params.attenuationColor = srgb(m.transColor);
-                if (m.emission > 0 && m.emitColor) { params.emissive = srgb(m.emitColor); params.emissiveIntensity = m.emission; }
-                if (m.coating > 0) Object.assign(params, { clearcoat: m.coating, clearcoatRoughness: m.coatRoughness });
-                const map = texture(m.map, true), bump = texture(m.bumpMap, false), rough = texture(m.roughnessMap, false);
-                if (map) { params.map = map; params.color = new THREE.Color(1, 1, 1); }   // the map replaces the colour
-                else if (m.map >= 0 && m.preview) params.color = srgb(m.preview);   // map missing: the colour it gave in MAX' preview
-                if (bump) params.bumpMap = bump;
-                if (rough && !m.roughnessInverted) params.roughnessMap = rough;
-                mat = new THREE.MeshPhysicalMaterial(params);
-            } else if (m.kind === 'plugin') {
-                // a render plugin's material (max-parse.js): reflection with Fresnel → dielectric with its IOR; without
-                // Fresnel a strong reflection over a dark diffuse → metal in the reflection colour, a weaker one → partly
-                // metallic; refraction → transmission (fog colour → absorption); glossiness → roughness (a glossiness
-                // picture: 0.4 – its values are not read). Diffuse map and bump as Physical (a missing picture: the preview
-                // colour, else the diffuse colour).
-                const p = m.plugin, R = p.reflection, T = p.refraction, D = m.color || [0.5, 0.5, 0.5];
-                const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-                const clampIor = v => Math.min(2.333, Math.max(1, v || 1.5));
-                const params = { color: srgb(D), metalness: 0, roughness: p.glossinessMap ? 0.4 : Math.min(1, Math.max(0, 1 - p.glossiness)) };
-                if (!p.fresnel && lum(R) > 0.45 && lum(D) < 0.35) Object.assign(params, { metalness: 1, color: srgb(R) });
-                else if (!p.fresnel && lum(R) > 0.15) params.metalness = Math.min(1, lum(R));
-                else Object.assign(params, { specularIntensity: Math.min(1, lum(R)), ior: clampIor(p.ior) });
-                if (lum(R) < 0.02) params.roughness = Math.max(params.roughness, 0.8);
-                if (lum(T) > 0.05) {
-                    Object.assign(params, { transmission: Math.min(1, lum(T)), ior: clampIor(p.refractionIor), thickness: 1, color: new THREE.Color(1, 1, 1),
-                        roughness: Math.max(params.roughness, Math.min(1, 1 - p.refractionGlossiness)) });
-                    if (p.fog && lum(p.fog) < 0.98) Object.assign(params, { attenuationColor: srgb(p.fog), attenuationDistance: 1 / Math.max(p.fogMultiplier, 0.01) });
-                }
-                const map = texture(m.map, true), bump = texture(m.bumpMap, false);
-                if (map) { params.map = map; params.color = new THREE.Color(1, 1, 1); }
-                else if (m.map >= 0 && m.preview) params.color = srgb(m.preview);
-                if (bump) params.bumpMap = bump;
-                mat = new THREE.MeshPhysicalMaterial(params);
-            } else {
-                // Standard: its diffuse colour (with maps: the preview's), matte without a highlight, else roughness from its
-                // glossiness; other materials: the colour of the material preview
-                const color = m.color ? srgb(m.color) : new THREE.Color(0.7, 0.7, 0.7);
-                const roughness = m.kind === 'standard' ? (m.specularLevel > 0 ? Math.min(1, Math.max(0.05, 1 - m.glossiness)) : 1) : 0.5;
-                mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
-            }
-            // the edges map in the bump slot (max-parse.js edgeRounding) → rounded edges (file units; concave-only → both)
-            if (m.edges) Object.assign(mat.userData, { edgeRadius: m.edges.radius, edgeConcave: m.edges.corners === 1 ? 0 : 1 });
-            mat.name = m.name;
-            built.set(i, mat);
-            return mat;
-        };
-        // material of a face group: Multi/Sub-Object → sub-material by material ID (wraps like MAX over all its slots,
-        // the empty ones included); an empty slot → null (the node's wire colour, as without a material)
-        const resolve = (i, id) => {
-            const m = scene.materials[i];
-            if (m?.kind === 'multi') return m.sub.length && m.sub[id % m.sub.length] >= 0 ? resolve(m.sub[id % m.sub.length], id) : null;
-            return i >= 0 ? threeMaterial(i) : null;
-        };
-        const wire = new Map();   // no material: the object's wire colour (as in MAX' viewport)
-        const wireMaterial = c => {
-            const hex = new THREE.Color().fromArray(c).getHexString();
-            if (!wire.has(hex)) wire.set(hex, new THREE.MeshStandardMaterial({ name: `#${hex}`, color: srgb(c), roughness: 0.6, metalness: 0 }));
-            return wire.get(hex);
-        };
-        for (const m of scene.materials) if (m.kind === 'physical' || m.kind === 'plugin') { texture(m.map, true); texture(m.bumpMap, false); texture(m.roughnessMap, false); }
-        await idle();
-        loaded = true;
+        const { resolve, wireMaterial } = await maxMaterialSet(scene, manager, idle);
 
         const materialId = materialIdFactory(materialManager, scale, source.name);
         // only nodes that show something or hold such nodes (no lights, cameras, empty helpers)

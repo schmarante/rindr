@@ -40,7 +40,7 @@ export function initMaterialTransfer(materialManager) {
 export function materialDragData(id, manager) {
     const entry = manager?.get(id);
     if (!entry) return { id };
-    const def = manager.toJSON([id]).materials[0];
+    const def = manager.toJSON([id], { textures: false }).materials[0];
     const r = entry.def.render;
     if (r) {
         def.render = Object.fromEntries(RENDER_KEYS.filter(k => r[k] !== undefined).map(k => [k, r[k]]));
@@ -130,7 +130,7 @@ async function onMessage(m) {
 
 // a texture's picture as PNG (as loaded – its settings, flipY included, travel along); null: not readable here
 // (compressed textures, placeholders)
-async function textureBlob(tex) {
+export async function textureBlob(tex) {
     const img = tex?.image;
     if (!img || tex.isCompressedTexture || typeof OffscreenCanvas === 'undefined') return null;
     const w = img.naturalWidth || img.videoWidth || img.width, h = img.naturalHeight || img.videoHeight || img.height;
@@ -145,7 +145,7 @@ async function textureBlob(tex) {
     try { return await canvas.convertToBlob({ type: 'image/png' }); } catch { return null; }
 }
 
-function textureSettings(tex) {
+export function textureSettings(tex) {
     const s = Object.fromEntries(TEXTURE_KEYS.map(k => [k, tex[k]]));
     s.repeat = tex.repeat.toArray();
     s.offset = tex.offset.toArray();
@@ -155,7 +155,7 @@ function textureSettings(tex) {
     return s;
 }
 
-async function textureFrom(blob, s) {
+export async function textureFrom(blob, s) {
     const url = URL.createObjectURL(blob);
     try {
         const img = new Image();

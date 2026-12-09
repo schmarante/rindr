@@ -16,7 +16,8 @@ import { graphDrivenParams, NODE_TYPES, nodeLabel, paramLabel, optionLabel, port
 import { materialGroups, graphValue } from './material-groups.js';
 import { MATERIALS } from './config.js';
 import { MATERIAL_TYPES, materialType, typeAllowsGraph } from './material-types.js';
-import { MATERIAL_PRESETS, PRESET_CATEGORIES, presetName, presetCategoryLabel, libraryComplete, loadLibraryPresets } from './material-presets.js';
+import { MATERIAL_PRESETS, presetCategories, presetName, presetCategoryLabel, libraryComplete, loadLibraryPresets } from './material-presets.js';
+import { libraryEvents } from './material-libraries.js';
 import { t, has } from './i18n.js';
 import { colorField, SELECT, CHECKBOX } from './ui-controls.js';
 import { icon } from './icons.js';
@@ -54,6 +55,8 @@ const ACTION_ICONS = {
     merge: icon('merge', 'size-4'),             // a dashed circle moving into a solid one (merge identical ones)
     exportMtlx: icon('download', 'size-4'),     // MaterialX package of the material (materialx.js)
     importMtlx: icon('open', 'size-4'),         // MaterialX file / package into the scene
+    loadLibrary: icon('folder', 'size-4'),      // an own library package into the library tab (material-libraries.js)
+    exportLibrary: icon('download', 'size-4'),  // the scene's materials as a library package
     select: icon('select-objects', 'size-4'),   // dashed selection frame with a pointer
     assign: icon('assign', 'size-4'),           // the material ball with a curved arrow down onto the selection
     nodes: icon('nodes', 'size-4'),             // three connected nodes
@@ -117,7 +120,9 @@ export class MaterialPanel {
                 <button data-tab="scene" class="${TAB}">${t('materials.panel.tabs.scene')}</button>
                 <button data-tab="library" class="${TAB}">${t('materials.panel.tabs.library')}</button>
                 <select data-category class="${SELECT} ml-auto w-auto max-w-40" title="${t('materials.panel.categoryTitle')}" hidden></select>
-                ${this.editing ? `<button data-act="new" class="${ICON_BTN} ml-auto" title="${t('materials.panel.newTitle')}" aria-label="${t('materials.panel.newTitle')}">${ACTION_ICONS.create}</button>` : ''}
+                ${hooks.onLoadLibrary ? `<button data-act="load-library" class="${ICON_BTN}" title="${t('materials.libraries.loadTitle')}" aria-label="${t('materials.libraries.load')}" hidden>${ACTION_ICONS.loadLibrary}</button>` : ''}
+                ${hooks.onExportLibrary ? `<button data-act="export-library" class="${ICON_BTN} ml-auto" title="${t('materials.libraries.exportSceneTitle')}" aria-label="${t('materials.libraries.exportScene')}">${ACTION_ICONS.exportLibrary}</button>` : ''}
+                ${this.editing ? `<button data-act="new" class="${ICON_BTN}${hooks.onExportLibrary ? '' : ' ml-auto'}" title="${t('materials.panel.newTitle')}" aria-label="${t('materials.panel.newTitle')}">${ACTION_ICONS.create}</button>` : ''}
             </div>
             <div data-list class="${LIST}"></div>
             <div data-editor class="min-h-0 overflow-y-auto border-t border-white/10 px-3 py-2" hidden></div>
@@ -164,6 +169,8 @@ export class MaterialPanel {
             this.render({ keepEditor: true });
         });
         manager.addEventListener('change', () => this.render());
+        // own libraries added / removed: the library tab anew
+        libraryEvents.addEventListener('change', () => { if (this.tab === 'library') this.render({ keepEditor: true }); });
         manager.addEventListener('update', () => this.render({ keepEditor: true }));
         // while a mouse button is held (slider, colour picker, number drag – in the panel or the node editor) the
         // material previews keep their image; the new one is rendered on release (wish of the user)
@@ -204,6 +211,14 @@ export class MaterialPanel {
         this.render();
     }
 
+    /** the library tab on one category (an own library just loaded) */
+    showLibrary(category) {
+        this.tab = 'library';
+        this.category = category;
+        try { localStorage.setItem(CATEGORY_KEY, category); } catch { /* storage blocked */ }
+        this.render({ keepEditor: true });
+    }
+
     open(id, tab = this.tab) {
         this._setCurrent(id);
         this.tab = tab;
@@ -242,6 +257,10 @@ export class MaterialPanel {
         if (this.listPressed) { this.listStale = true; if (!keepEditor || !this.editor.contains(focusedIn(this.editor))) this._renderEditor(); return; }
         this.categorySelect.hidden = this.tab !== 'library';
         if (this.newButton) this.newButton.hidden = this.tab === 'library';
+        for (const [act, tab] of [['load-library', 'library'], ['export-library', 'scene']]) {
+            const b = this.root.querySelector(`[data-act="${act}"]`);
+            if (b) b.hidden = this.tab !== tab;
+        }
         // the rows are built anew: the previews asked for by the old ones are dropped (another category or tab – its
         // previews first; the new rows ask again for what is in view)
         this.thumbObserver?.disconnect();
@@ -303,14 +322,30 @@ export class MaterialPanel {
         if (!libraryComplete()) loadLibraryPresets().then(() => { if (this.tab === 'library') this.render({ keepEditor: true }); }).catch(err => console.warn('[Materials] library:', err));
         const frag = document.createDocumentFragment();
         // category filter (right of the tabs): all, or one category – only categories that have presets
-        const used = PRESET_CATEGORIES.filter(cat => MATERIAL_PRESETS.some(p => p.category === cat));
+        this.hooks.onLibraryShown?.();   // own libraries remembered in this browser (loaded once)
+        const used = presetCategories().filter(cat => MATERIAL_PRESETS.some(p => p.category === cat));
         if (this.category && !used.includes(this.category) && libraryComplete()) this.category = '';
         const options = [new Option(t('materials.panel.allCategories'), '', false, !this.category),
             ...used.map(cat => new Option(presetCategoryLabel(cat), cat, false, cat === this.category))];
         this.categorySelect.replaceChildren(...options);
         for (const cat of used) {
             if (this.category && cat !== this.category) continue;
-            frag.append(el('div', 'col-span-full px-2 pt-1.5 pb-0.5 text-[10px] uppercase tracking-wide text-white/40', presetCategoryLabel(cat)));
+            const head = el('div', 'col-span-full flex items-center gap-1 px-2 pt-1.5 pb-0.5 text-[10px] uppercase tracking-wide text-white/40', '');
+            head.append(el('span', 'min-w-0 flex-1 truncate', presetCategoryLabel(cat)));
+            // own library: assign by name, save its package, remove it (from this browser)
+            if (cat.startsWith('lib:')) {
+                const id = cat.slice(4);
+                for (const [act, ic, key] of [['library-assign', 'assign', 'assignByName'], ['library-save', 'download', 'save'], ['library-remove', 'delete', 'remove']]) {
+                    if (!this.hooks.onLibraryAction) break;
+                    const b = el('button', ICON_BTN + ' normal-case', '');
+                    b.innerHTML = icon(ic, 'size-3.5');
+                    Object.assign(b.dataset, { act, lib: id });
+                    b.title = t(`materials.libraries.${key}Title`);
+                    b.setAttribute('aria-label', t(`materials.libraries.${key}`));
+                    head.append(b);
+                }
+            }
+            frag.append(head);
             for (const p of MATERIAL_PRESETS.filter(p => p.category === cat)) {
                 const row = this._row(presetName(p.libraryId), p.params, JSON.stringify({ libraryId: p.libraryId }), this._libraryThumb(p));
                 row.dataset.library = p.libraryId;
@@ -685,6 +720,9 @@ export class MaterialPanel {
         if (act === 'checker') return this.thumbs?.setChecker(!this.thumbs.checker);
         if (act === 'merge') return this.hooks.onMergeDuplicates?.();
         if (act === 'import-mtlx') return this.hooks.onImportMaterials?.();
+        if (act === 'load-library') return this.hooks.onLoadLibrary?.();
+        if (act === 'export-library') return this.hooks.onExportLibrary?.();
+        if (act?.startsWith('library-')) return this.hooks.onLibraryAction?.(act.slice(8), e.target.closest('[data-act]').dataset.lib);
         if (act === 'export-mtlx' && this.current) return this.hooks.onExportMaterial?.(this.current);
         if (act === 'assign' && this.current) return this.hooks.onAssignToSelection?.(this.current);
         if (act === 'nodes' && this.current && this.editing) return this.hooks.onOpenNodeEditor?.(this.current);
