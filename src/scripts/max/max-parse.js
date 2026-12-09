@@ -15,7 +15,7 @@
 // lights (standard, photometric, a render plugin's area light: type, on, colour, intensity, cone, size),
 // Editable Mesh / Editable Poly (vertices, faces, smoothing groups, material IDs, UV channel 1), materials
 // (Physical Material, a render plugin's material and Standard parameters, Multi/Sub-Object, the 24×24 preview swatch of
-// any other material as colour) and
+// any other material as colour; a render plugin's edges map in a bump slot → rounded edges) and
 // bitmap file names. Modifiers are not evaluated: objects whose stack changes the geometry (Shell, Extrude,
 // TurboSmooth …) are left out and reported; Smooth / UVW Map are harmless and skipped.
 //
@@ -192,6 +192,7 @@ const CLASS = {
     pluginPlane: cid(0x10, 0x628140f6, 0x3bdb0e0c),   // a render plugin's infinite plane (the studio floor)
     matteShadow: cid(0xc00, 0x260), output: cid(0xc40, 0x100), tessellate: cid(0x810, 0xa3b26ff2),
     pluginRenderer: cid(0xf00, 0x73bab286, 0x77f8fd0c),   // the render plugin (version of the test files) – its settings
+    edgesTex: cid(0xc10, 0x275b64b5, 0x10d60363),        // a render plugin's edges map (rounded corners in a bump slot)
 };
 // standard lights (old parameter block in slot 0)
 const STANDARD_LIGHTS = new Map([
@@ -565,6 +566,20 @@ export async function describeMax(buffer, gunzip) {
             for (let ch = 0; ch < 3; ch++) sum[ch] += sc.b[img.start + (y * n + x) * 3 + ch];
         return k ? [sum[2], sum[1], sum[0]].map(v => v / k / 255) : null;
     };
+    // a render plugin's edges map in a bump slot: rounded corners (shading only) → { radius (file units), corners, amount }.
+    // Parameter block 2 (the reference after its placement): 0x00 world width, 0x03 pixel width, 0x04 width type
+    // (0 world, 1 pixels – the lines only, the radius is always in world units), 0x05 edge colour, 0x09 corners (0 convex
+    // and concave, 1 convex only, 2 concave only), 0x0a radius; 0x07/0x08 on in every file seen (one of them "same
+    // object only" – rounding only along edges of the object itself, what RINDR does anyway). Older versions without
+    // 0x0a round with the world width. Ids from files and material libraries (all with radius = world width).
+    // amount = the bump slot's amount (1 = full; kept for reference – RINDR's rounding has no strength)
+    const edgeRounding = (i, amount = 1) => {
+        if (i < 0 || idOf(i) !== CLASS.edgesTex) return null;
+        const pb = [...refs(i).values()].find(x => classOf(x)?.superId === 0x82);
+        const P = pb != null ? paramBlock(pb) : new Map();
+        const radius = pFloat(P, 0x0a, pFloat(P, 0x00, 0));
+        return radius > 0 ? { radius, corners: pInt(P, 0x09, 0), amount } : null;
+    };
     const materialName = c => { const base = sc.child(c, 0x0100) || sc.child(c, 0x4000); return base ? sc.text(sc.child(base, 0x4001)) : ''; };
     const material = i => {
         if (i < 0 || !objects[i]) return -1;
@@ -603,6 +618,9 @@ export async function describeMax(buffer, gunzip) {
             m.roughnessMap = map(0x68);
             m.bumpMap = map(0x82);
             m.cutoutMap = map(0x85);
+            // bump slot: on 0xb4, amount 0xe6 (0xe7 coating bump, 0xe8 displacement – order of the map slots 0x82–0x84)
+            const bump = P.get(0x82);
+            if (pInt(P, 0xb4, 1) && pFloat(P, 0xe6, 0.3) !== 0 && bump?.slot != null) m.edges = edgeRounding(ref(pb, bump.slot), pFloat(P, 0xe6, 0.3));
         } else if (id === CLASS.pluginMtl) {
             // a render plugin's material: parameter blocks 2 in its references (merged, the first wins) – 0x01 diffuse,
             // 0x02 reflection, 0x03 reflection glossiness, 0x08 Fresnel reflections, 0x3f reflection IOR (0x41 locked to
@@ -627,6 +645,7 @@ export async function describeMax(buffer, gunzip) {
             };
             m.map = on(0) ? texture(ref(i, 7)) : -1;
             m.bumpMap = on(3) ? texture(ref(i, 10)) : -1;
+            if (on(3) && pFloat(P, 0xc8 + 3, 30) !== 0) m.edges = edgeRounding(ref(i, 10), pFloat(P, 0xc8 + 3, 30) / 100);
         } else if (id === CLASS.standard) {
             // Standard: its shader (slot 2 – Blinn, Phong …) holds the colours in parameter block 2 (slot 0): 0x01 diffuse,
             // 0x09 specular level, 0x0a glossiness (fractions); maps in the Texmaps object (slot 1) – with any map the
@@ -637,6 +656,10 @@ export async function describeMax(buffer, gunzip) {
             m.color = mapped ? null : pColor(P, 0x01);
             m.specularLevel = pFloat(P, 0x09, 0);
             m.glossiness = pFloat(P, 0x0a, 0.1);
+            // Texmaps: map of slot k in reference 2k + 1 (2k: its amount controller), 0x5003 = bit mask of the maps that
+            // are on, 0x5100 + k = amount (fraction; only stored when not the default) – bump = slot 8
+            const tm = ref(i, 1), tc = objects[tm], mask = tc && sc.child(tc, 0x5003), amount = tc && sc.child(tc, 0x5108);
+            if (tm >= 0 && (!mask || sc.u32(mask) & 0x100) && !(amount && sc.f32(amount) === 0)) m.edges = edgeRounding(ref(tm, 17), amount ? sc.f32(amount) : 0.3);
         } else if (id === CLASS.matteShadow) {
             // Matte/Shadow (a floor for compositing): parameter block 2 in slot 0 – 0 opaque alpha, 3 receive shadows,
             // 4 affect alpha (the shadows go into the alpha channel), 5 shadow brightness, 6 shadow colour (order of the

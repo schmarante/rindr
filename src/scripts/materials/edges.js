@@ -225,7 +225,7 @@ export class EdgeSystem {
         if (this._busy || !this._queue.length) return;
         const { geometry, radius } = this._queue.shift();
         const rec = RECORDS.get(geometry);
-        if (!this._need.has(geometry)) { rec.pending = false; this._next(); return; }
+        if (!this._need.has(geometry)) { rec.pending = false; this._next(); this._settle(); return; }
         this._busy = true;
         const input = {
             positions: readXYZ(geometry.attributes.position),
@@ -250,14 +250,22 @@ export class EdgeSystem {
             this.stats.buildMs += result.stats.ms;
             this._dirty = true;
             this._rebuild ||= rebuild;
-            this._repack();
             this._next();
+            this._settle();
         }, err => {
             console.warn('[edges] build failed:', err);
             rec.pending = false;
             this._busy = false;
             this._next();
+            this._settle();
         });
+    }
+
+    // new blocks go to the GPU once the queue has run dry: a first build rotates triangle corners (new path tracer
+    // scene) – one repack per finished block meant a full scene rebuild and a new storage buffer per geometry (a CAD
+    // model with ~100 geometries: ~100 rebuilds within a minute, an HQ render restarting all the time)
+    _settle() {
+        if (!this._busy && !this._queue.length) this._repack();
     }
 
     _run(input) {

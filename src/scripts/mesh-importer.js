@@ -1537,6 +1537,8 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
                 const roughness = m.kind === 'standard' ? (m.specularLevel > 0 ? Math.min(1, Math.max(0.05, 1 - m.glossiness)) : 1) : 0.5;
                 mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
             }
+            // the edges map in the bump slot (max-parse.js edgeRounding) → rounded edges (file units; concave-only → both)
+            if (m.edges) Object.assign(mat.userData, { edgeRadius: m.edges.radius, edgeConcave: m.edges.corners === 1 ? 0 : 1 });
             mat.name = m.name;
             built.set(i, mat);
             return mat;
@@ -2024,6 +2026,8 @@ function convertMaterial(m, scale, meshScale = scale) {
         // anisotropy (KHR_materials_anisotropy: strength + direction, three.js keeps both – radians → degrees)
         if (m.anisotropy > 0) Object.assign(params, { anisotropy: m.anisotropy, anisotropyRotation: THREE.MathUtils.radToDeg(m.anisotropyRotation || 0) });
     }
+    // rounded edges (shading only, materials/edges.js) where the file has them: radius in scene units → mm
+    if (m.userData?.edgeRadius > 0) Object.assign(params, { edgeRadius: m.userData.edgeRadius * scale, edgeConcave: m.userData.edgeConcave ?? 1 });
     const maps = {};
     // only textures with a loaded image (missing files yield image = null -> path tracer crashes); a missing one is
     // remembered with its slot (render.missing – any format, USD fills it in usd-mdl.js): its image node shows a warning
