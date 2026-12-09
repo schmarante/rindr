@@ -10,7 +10,7 @@ import * as THREE from 'three/webgpu';
 import { boxProject, buildGeometryBVHs, importPool, readStepFile, releaseImportPool, UV_TILE } from './step-importer.js';
 import { importStlParts, stlLayout, colorOfCode } from './stl/stl-import.js';
 import { isBinaryFbx } from './fbx/fbx-parse.js';
-import { isCompoundFile } from './max/max-parse.js';
+import { isCompoundFile, maxTransformAt, TICKS_PER_SECOND } from './max/max-parse.js';
 import { isC4dFile } from './c4d/c4d-parse.js';
 import { creaseCornerNormals } from './crease-normals.js';
 import { kelvinRgb } from './kelvin.js';
@@ -1460,15 +1460,36 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
                 if (bump) params.bumpMap = bump;
                 if (rough && !m.roughnessInverted) params.roughnessMap = rough;
                 mat = new THREE.MeshPhysicalMaterial(params);
-            } else {
-                // Standard, plugin materials … : the colour of the material preview; a render plugin's material also its
-                // diffuse map and bump (the preview colour stays while the picture is missing)
-                mat = new THREE.MeshStandardMaterial({ color: m.color ? srgb(m.color) : new THREE.Color(0.7, 0.7, 0.7), roughness: 0.5, metalness: 0 });
-                if (m.kind === 'plugin') {
-                    const map = texture(m.map, true), bump = texture(m.bumpMap, false);
-                    if (map) { mat.map = map; mat.color.set(1, 1, 1); }
-                    if (bump) mat.bumpMap = bump;
+            } else if (m.kind === 'plugin') {
+                // a render plugin's material (max-parse.js): reflection with Fresnel → dielectric with its IOR; without
+                // Fresnel a strong reflection over a dark diffuse → metal in the reflection colour, a weaker one → partly
+                // metallic; refraction → transmission (fog colour → absorption); glossiness → roughness (a glossiness
+                // picture: 0.4 – its values are not read). Diffuse map and bump as Physical (a missing picture: the preview
+                // colour, else the diffuse colour).
+                const p = m.plugin, R = p.reflection, T = p.refraction, D = m.color || [0.5, 0.5, 0.5];
+                const lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                const clampIor = v => Math.min(2.333, Math.max(1, v || 1.5));
+                const params = { color: srgb(D), metalness: 0, roughness: p.glossinessMap ? 0.4 : Math.min(1, Math.max(0, 1 - p.glossiness)) };
+                if (!p.fresnel && lum(R) > 0.45 && lum(D) < 0.35) Object.assign(params, { metalness: 1, color: srgb(R) });
+                else if (!p.fresnel && lum(R) > 0.15) params.metalness = Math.min(1, lum(R));
+                else Object.assign(params, { specularIntensity: Math.min(1, lum(R)), ior: clampIor(p.ior) });
+                if (lum(R) < 0.02) params.roughness = Math.max(params.roughness, 0.8);
+                if (lum(T) > 0.05) {
+                    Object.assign(params, { transmission: Math.min(1, lum(T)), ior: clampIor(p.refractionIor), thickness: 1, color: new THREE.Color(1, 1, 1),
+                        roughness: Math.max(params.roughness, Math.min(1, 1 - p.refractionGlossiness)) });
+                    if (p.fog && lum(p.fog) < 0.98) Object.assign(params, { attenuationColor: srgb(p.fog), attenuationDistance: 1 / Math.max(p.fogMultiplier, 0.01) });
                 }
+                const map = texture(m.map, true), bump = texture(m.bumpMap, false);
+                if (map) { params.map = map; params.color = new THREE.Color(1, 1, 1); }
+                else if (m.map >= 0 && m.preview) params.color = srgb(m.preview);
+                if (bump) params.bumpMap = bump;
+                mat = new THREE.MeshPhysicalMaterial(params);
+            } else {
+                // Standard: its diffuse colour (with maps: the preview's), matte without a highlight, else roughness from its
+                // glossiness; other materials: the colour of the material preview
+                const color = m.color ? srgb(m.color) : new THREE.Color(0.7, 0.7, 0.7);
+                const roughness = m.kind === 'standard' ? (m.specularLevel > 0 ? Math.min(1, Math.max(0.05, 1 - m.glossiness)) : 1) : 0.5;
+                mat = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
             }
             mat.name = m.name;
             built.set(i, mat);
@@ -1506,17 +1527,20 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
         const world = [];
         const geometries = [], meshes = [];
         const cache = new Map();   // max geometry → our geometry indices (nodes sharing an object = instances)
+        // animated file: everything placed as at the clip's start (frame 0), otherwise as stored (the time it was saved at)
+        const anim = scene.animation;
+        const trAt = (m, tick) => (anim && m.transform.anim ? maxTransformAt(m.transform, tick) : m.transform);
+        const localAt = (m, tick) => { const tr = trAt(m, tick); return maxMatrix(tr.position, maxQuaternion(tr.rotation), tr.scale, tr.scaleAxis); };
+        const offsetOf = m => { const o = m.offset; return maxMatrix(o.position, new THREE.Quaternion(...o.quat), o.scale, o.scaleAxis); };
+        const meshNode = [];   // per mesh entry: its MAX node
         let instance = 0;
         scene.nodes.forEach((m, k) => {
-            const tr = m.transform;
-            const local = maxMatrix(tr.position, maxQuaternion(tr.rotation), tr.scale, tr.scaleAxis);
-            world[k] = new THREE.Matrix4().multiplyMatrices(m.parent >= 0 ? world[m.parent] : up, local);
+            world[k] = new THREE.Matrix4().multiplyMatrices(m.parent >= 0 ? world[m.parent] : up, localAt(m, 0));
             if (!keep[k]) return;
             ours[k] = nodes.length;
             nodes.push({ name: m.name, parent: m.parent >= 0 && ours[m.parent] >= 0 ? ours[m.parent] : (base ? 0 : -1) });
             if (m.geometry < 0 || !parts[m.geometry]?.length) return;
-            const o = m.offset;
-            const objectMatrix = new THREE.Matrix4().multiplyMatrices(world[k], maxMatrix(o.position, new THREE.Quaternion(...o.quat), o.scale, o.scaleAxis));
+            const objectMatrix = new THREE.Matrix4().multiplyMatrices(world[k], offsetOf(m));
             let gis = cache.get(m.geometry);
             if (!gis) {
                 const worldScale = objectMatrix.getMaxScaleOnAxis() * scale;
@@ -1530,30 +1554,59 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             const matrix = new THREE.Matrix4().multiplyMatrices(toMm, objectMatrix).toArray();
             for (const { gi, material } of gis) {
                 const src = m.material >= 0 ? resolve(m.material, material) : (m.wireColor ? wireMaterial(m.wireColor) : null);
-                meshes.push({ geometry: gi, matrix, materialId: materialId(src), name: m.name, node: ours[k], instance, key: `${instance}/${material}` });
+                // on a hidden layer: hidden in the Scene Graph (viewer.js hideFromFile), can be shown
+                meshes.push({ geometry: gi, matrix, materialId: materialId(src), name: m.name, node: ours[k], instance, key: `${instance}/${material}`, ...(m.hidden ? { hidden: true } : {}) });
+                meshNode.push(k);
             }
             instance++;
         });
         // cameras and lights: MAX looks / shines along local −Z with Y up; a Look At controller aims at its target node,
         // level to the world's up (Z in MAX, Y here) and rolled about the view axis
-        const aimed = (k, look) => {
-            const position = new THREE.Vector3().setFromMatrixPosition(world[k]);
-            const target = new THREE.Vector3().setFromMatrixPosition(world[look.target]);
+        const aimedFrom = (from, to, roll) => {
+            const position = new THREE.Vector3().setFromMatrixPosition(from);
+            const target = new THREE.Vector3().setFromMatrixPosition(to);
             const z = position.clone().sub(target).normalize();
             const x = new THREE.Vector3(0, 1, 0).cross(z);
             if (x.lengthSq() < 1e-12) x.set(1, 0, 0); else x.normalize();   // looking straight up/down
             const y = z.clone().cross(x);
-            const c = Math.cos(look.roll || 0), s = Math.sin(look.roll || 0);
+            const c = Math.cos(roll || 0), s = Math.sin(roll || 0);
             const xr = x.clone().multiplyScalar(c).addScaledVector(y, s), yr = y.multiplyScalar(c).addScaledVector(x, -s);
             return { matrix: new THREE.Matrix4().makeBasis(xr, yr, z).setPosition(position), target };
         };
+        const aimed = (k, look) => aimedFrom(world[k], world[look.target], trAt(scene.nodes[k], 0).lookAt?.roll ?? look.roll);
+        // the clip's sample times: frame steps from 0 to the last key / the end of the render range, up to 8 per frame
+        const end = anim ? Math.max(anim.ticks[anim.ticks.length - 1], anim.range?.[1] ?? 0) : 0;
+        const frames = anim ? Math.ceil(end / anim.ticksPerFrame - 1e-6) : 0;
+        const steps = Math.min(8, Math.max(1, Math.floor(4000 / Math.max(frames, 1))));
+        const ticks = frames > 0 ? Array.from({ length: frames * steps + 1 }, (_, i) => (i * anim.ticksPerFrame) / steps) : [];
+        const times = Float32Array.from(ticks, t => t / TICKS_PER_SECOND);
+        // nodes that move with the clip (animated themselves or below such a node)
+        const moving = new Uint8Array(n);
+        scene.nodes.forEach((m, k) => { moving[k] = ticks.length && (m.transform.anim || (m.parent >= 0 && moving[m.parent])) ? 1 : 0; });
+        const worldAt = (k, tick, memo) => (memo[k] ??= new THREE.Matrix4().multiplyMatrices(scene.nodes[k].parent >= 0 ? worldAt(scene.nodes[k].parent, tick, memo) : up, localAt(scene.nodes[k], tick)));
         const cameras = [];
         scene.nodes.forEach((m, k) => {
             if (!m.camera) return;
             const look = m.transform.lookAt;
-            const { matrix, target } = look && look.target >= 0 ? aimed(k, look) : { matrix: world[k], target: null };
-            cameras.push(importedCamera(m.name, matrix, { forward: FORWARD_MINUS_Z, up: UP_Y, target, distance: m.camera.distance,
-                fov: THREE.MathUtils.radToDeg(m.camera.fov), fovAxis: m.camera.fovAxis, aspect: scene.renderAspect, scale }));
+            const aims = look && look.target >= 0;
+            const { matrix, target } = aims ? aimed(k, look) : { matrix: world[k], target: null };
+            const options = { forward: FORWARD_MINUS_Z, up: UP_Y, distance: m.camera.distance, fov: THREE.MathUtils.radToDeg(m.camera.fov), fovAxis: m.camera.fovAxis, aspect: scene.renderAspect, scale };
+            const camera = importedCamera(m.name, matrix, { ...options, target });
+            // an animated camera (it or its target moves): its path over the clip (position, target, up in mm – viewer.js
+            // follows it while it is the active camera)
+            if (moving[k] || (aims && moving[look.target])) {
+                const track = { times: Array.from(times), position: [], target: [], up: [] };
+                const r = v => Math.round(v * 1e4) / 1e4;
+                for (const tick of ticks) {
+                    const memo = [];
+                    const pose = aims ? aimedFrom(worldAt(k, tick, memo), worldAt(look.target, tick, memo), trAt(m, tick).lookAt?.roll) : { matrix: worldAt(k, tick, memo), target: null };
+                    const c = importedCamera(m.name, pose.matrix, { ...options, target: pose.target });
+                    const at = c.target || c.position.map((v, q) => v + c.direction[q] * Math.max(m.camera.distance * scale, 1));
+                    track.position.push(...c.position.map(r)); track.target.push(...at.map(r)); track.up.push(...c.up.map(r));
+                }
+                camera.track = track;
+            }
+            cameras.push(camera);
         });
         // lights that are on (free lights: node · object offset)
         const lights = [];
@@ -1566,6 +1619,53 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             if (light) lights.push(light);
         });
         const result = { nodes, geometries, meshes, cameras, lights, animation: null };
+        // animation (keys of the file – max-parse.js maxTransformAt): a puppet of the kept node tree that animation.js
+        // drives (rigid parts: our mesh matrix = scale · puppet matrix of the mesh's object offset), the clip sampled in
+        // frame steps – the Euler channels per sample, so turns beyond 360° keep their sense; also a clip without parts
+        // moving when only the camera does (its timeline drives the camera's path)
+        if (ticks.length && (cameras.some(c => c.track) || meshNode.some(k => moving[k]))) {
+            const puppet = new THREE.Group();
+            puppet.name = 'MAX';
+            puppet.quaternion.setFromRotationMatrix(up);
+            const pnode = [], offsets = new Map();
+            scene.nodes.forEach((m, k) => {
+                if (!keep[k]) return;
+                const o = new THREE.Object3D();
+                o.name = `n${k}`;
+                localAt(m, 0).decompose(o.position, o.quaternion, o.scale);
+                (m.parent >= 0 && pnode[m.parent] ? pnode[m.parent] : puppet).add(o);
+                pnode[k] = o;
+            });
+            const tracks = [];
+            const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(), last = new THREE.Quaternion();
+            scene.nodes.forEach((m, k) => {
+                if (!keep[k] || !m.transform.anim || m.transform.lookAt) return;
+                const P = new Float32Array(ticks.length * 3), Q = new Float32Array(ticks.length * 4), S = new Float32Array(ticks.length * 3);
+                ticks.forEach((tick, i) => {
+                    localAt(m, tick).decompose(p, q, s);
+                    if (i && last.dot(q) < 0) q.set(-q.x, -q.y, -q.z, -q.w);   // the short way between samples
+                    last.copy(q);
+                    p.toArray(P, i * 3); q.toArray(Q, i * 4); s.toArray(S, i * 3);
+                });
+                tracks.push(new THREE.VectorKeyframeTrack(`n${k}.position`, times, P), new THREE.QuaternionKeyframeTrack(`n${k}.quaternion`, times, Q),
+                    new THREE.VectorKeyframeTrack(`n${k}.scale`, times, S));
+            });
+            const offsetObject = k => {
+                if (!offsets.has(k)) {
+                    const o = new THREE.Object3D();
+                    o.matrixAutoUpdate = false;
+                    o.matrix.copy(offsetOf(scene.nodes[k]));
+                    pnode[k].add(o);
+                    offsets.set(k, o);
+                }
+                return offsets.get(k);
+            };
+            const links = meshes.map((e, i) => (moving[meshNode[i]] && pnode[meshNode[i]]
+                ? { mesh: offsetObject(meshNode[i]), instance: -1, posed: false, geometry: e.geometry, sourceVertex: null, materialIndex: -1 } : { mesh: null }));
+            const clip = new THREE.AnimationClip(source.name.replace(/\.[^.]+$/, ''), times[times.length - 1], tracks);
+            clip.userData = { fps: anim.fps, frames };   // "frame n" = n / fps seconds
+            result.animation = { root: puppet, clips: [clip], scale, links };
+        }
         const u = scene.unsupported;
         if (u.nodes || u.objects.length) result.maxSkipped = { count: u.nodes, what: [...u.modifiers, ...u.objects].map(x => x.name) };
         if (u.approx?.length) result.maxApprox = { count: u.approx.reduce((a, x) => a + x.count, 0), what: u.approx.map(x => x.name) };

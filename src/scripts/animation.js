@@ -1,4 +1,4 @@
-// Animation of imported glTF/.fbx models.
+// Animation of imported glTF/.fbx/USD/MAX models.
 //
 // The importer bakes models into own meshes (absolute matrices, own buffers, skinning frozen). For animated
 // files it keeps the loader's source object as a "puppet": three.js' AnimationMixer drives it.
@@ -27,7 +27,7 @@ export class ModelAnimation {
         this.clips = clips;
         this.modelRoot = modelRoot;
         this.toMm = new THREE.Matrix4().makeScale(scale, scale, scale);
-        this.items = links.map((link, i) => ({ ...link, target: meshes[i] })).filter(it => it.target);
+        this.items = links.map((link, i) => ({ ...link, target: meshes[i] })).filter(it => it.target && it.mesh);   // (MAX: parts that never move have none)
         // container: puppet space → model space (mm)
         this.container = new THREE.Group();
         this.container.name = 'AnimationPuppet';

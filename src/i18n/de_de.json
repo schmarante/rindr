@@ -3261,6 +3261,7 @@
     },
     "cameraViews": {
         "name": "Kamera {n}",
+        "animated": "{name} (animiert)",
         "free": "Freie Kamera"
     },
     "animation": {

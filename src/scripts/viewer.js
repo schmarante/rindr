@@ -2715,6 +2715,8 @@ export async function createPlayer(options = {}) {
             }
         }
         activeView = view;
+        if (view.track && !to) setTrackPose(view, clipAnims()[0]?.anim.time ?? 0);   // an animated camera: its pose at the current time
+        trackShown = null;
         const target = to ?? (view.free ? freePose : view);
         if (target) flyToView(target);
         toUi.tree();
@@ -2735,6 +2737,36 @@ export async function createPlayer(options = {}) {
         if (!da.enabled && !db.enabled) return true;   // both sharp (a pinhole from a file has no further lens values)
         if (!!da.enabled !== !!db.enabled || !!da.autoFocus !== !!db.autoFocus || da.fStop !== db.fStop || da.blades !== db.blades) return false;
         return !!da.autoFocus || Math.abs((da.focusDistance ?? 0) - (db.focusDistance ?? 0)) <= Math.max(Math.abs(db.focusDistance ?? 0) * 1e-3, eps);
+    }
+    // Animated camera of a file (MAX – view.track: times in s, position / target in mm, roll per sample): while it is the active
+    // camera, it follows the time of the animation (playing, scrubbing, a scene state) – its saved pose becomes the one at
+    // that time, so it stays "saved"; orbiting away is free until the time changes again
+    let trackShown = null;   // { view, time } applied last
+    function setTrackPose(view, time) {
+        const tr = view.track, times = tr.times, n = times.length;
+        let i = 0;
+        while (i + 2 < n && times[i + 1] <= time) i++;
+        const u = n > 1 ? Math.min(Math.max((time - times[i]) / Math.max(times[i + 1] - times[i], 1e-9), 0), 1) : 0;
+        const j = Math.min(i + 1, n - 1);
+        const lerp = (list, k) => roundMm(list[i * 3 + k] + (list[j * 3 + k] - list[i * 3 + k]) * u);
+        view.position = [0, 1, 2].map(k => lerp(tr.position, k));
+        view.target = [0, 1, 2].map(k => lerp(tr.target, k));
+        const d = ((tr.roll[j] - tr.roll[i] + 540) % 360) - 180;
+        view.roll = tr.roll[i] + d * u;
+    }
+    function followCameraTrack() {
+        const view = activeView;
+        if (!view?.track || flight) return;
+        const time = clipAnims()[0]?.anim.time ?? 0;
+        if (trackShown?.view === view && trackShown.time === time) return;
+        trackShown = { view, time };
+        setTrackPose(view, time);
+        camera.position.fromArray(view.position);
+        controls.target.fromArray(view.target);
+        camera.userData.roll = view.roll;
+        controls.update();
+        applyCameraRoll();
+        pathTracing.updateCamera();
     }
     // per frame: does the active camera still show its saved state? (not during a flight – it ends on the state flown to)
     let cameraDirtyFrame = 0;
@@ -2800,6 +2832,7 @@ export async function createPlayer(options = {}) {
     // of its view ray nearest to it – also one whose target is implausibly close: some exporters put the point looked at
     // 1 unit ahead). Field of view: the file's frame (fovAxis, aspect = its render size) fits into the
     // window – the vertical angle shows its whole height and width. Loaded twice: no second copy.
+    const roundMm = v => Math.round(v * 1e3) / 1e3;
     function addImportedViews(cameras, root, boxCenter) {
         if (!cameras?.length) return;
         root.updateMatrixWorld(true);
@@ -2832,6 +2865,20 @@ export async function createPlayer(options = {}) {
                 const focal = 0.5 * (35 / Math.max(windowAspect, 1)) / Math.tan(THREE.MathUtils.degToRad(view.fov) / 2);
                 view.dof = { enabled: true, fStop: Math.min(Math.max(focal / (2 * c.aperture * scaleM), 0.1), 64), focusDistance: c.focusDistance * scaleM, blades: 0, autoFocus: false, showPlane: false };
             } else view.dof = { enabled: false };   // no lens in the file = a pinhole: depth of field off when it becomes active (it stayed on from the scene before)
+            // an animated camera (MAX): its path through the root like the pose, the roll per sample; it follows the clip's
+            // time while active (followCameraTrack)
+            if (c.track) {
+                const tr = c.track, n = tr.times.length;
+                const at = (list, i) => new THREE.Vector3().fromArray(list, i * 3);
+                const track = { times: tr.times, position: [], target: [], roll: [] };
+                for (let i = 0; i < n; i++) {
+                    const p = at(tr.position, i).applyMatrix4(m), q = at(tr.target, i).applyMatrix4(m);
+                    track.position.push(...p.toArray().map(roundMm)); track.target.push(...q.toArray().map(roundMm));
+                    track.roll.push(+rollFromUp(q.clone().sub(p), at(tr.up, i).transformDirection(m)).toFixed(4));
+                }
+                view.track = track;
+                view.name = t('cameraViews.animated', { name: view.name });
+            }
             if (cameraViews.some(v => v.name === view.name && new THREE.Vector3().fromArray(v.position).distanceTo(position) < 1e-3)) continue;
             added.push({ id: ++cameraViewSeq, ...view, fromFile: true });   // fromFile: leaves with the next main model
         }
@@ -5793,16 +5840,22 @@ export async function createPlayer(options = {}) {
     }
     // Stray objects of a model (outliers.js: far outside or far larger than the model – helper geometry, export errors):
     // box of the others, and the stray meshes hidden through the Scene Graph (checkbox off, can be shown again).
-    function boundsWithoutStray(meshes) {
+    // skip: indices of meshes the file hides (MAX: hidden layer) – they count neither for the box nor for finding stray ones
+    // (unless all are hidden); `skipped` = them when left out
+    function boundsWithoutStray(meshes, skip = null) {
         const boxes = meshes.map(m => new THREE.Box3().copy(localBox(m)).applyMatrix4(m.matrix));
-        const stray = findOutliers(boxes).outliers;
+        const left = skip?.size && skip.size < meshes.length ? meshes.map((_, i) => i).filter(i => !skip.has(i)) : null;
+        const found = findOutliers(left ? left.map(i => boxes[i]) : boxes).outliers;
+        const stray = left ? new Set([...found].map(j => left[j])) : found;
         // marked for everything else sized on the model (explode centres, contact shadow, clipping – modelBox)
         meshes.forEach((m, i) => { if (stray.has(i)) m.userData.stray = true; else delete m.userData.stray; });
         const box = new THREE.Box3();
-        boxes.forEach((b, i) => { if (!stray.has(i)) box.union(b); });
+        boxes.forEach((b, i) => { if (!stray.has(i) && !(left && skip.has(i))) box.union(b); });
         const size = Math.max(0, ...[...stray].map(i => boxes[i].getSize(new THREE.Vector3()).length()));
-        return { box, stray, size };
+        return { box, stray, size, skipped: left ? skip : null };
     }
+    // indices of the import result's meshes that the file hides (MAX: objects on a hidden layer)
+    const hiddenByFile = meshes => new Set(meshes.flatMap((m, i) => (m.hidden ? [i] : [])));
     // World box of the meshes below object without stray objects (Box3.setFromObject counts them, hidden or not)
     function modelBox(object) {
         const box = new THREE.Box3();
@@ -5814,9 +5867,9 @@ export async function createPlayer(options = {}) {
         });
         return box;
     }
-    function hideStray(meshes, stray, { name, size }) {
-        const set = new Set([...stray].map(i => meshes[i]));
-        // nodes holding nothing but stray meshes: hidden as nodes; other stray meshes on their own
+    // meshes hidden through the Scene Graph: nodes holding nothing but them as nodes (checkbox off, can be shown again),
+    // the others on their own → { keys, single }
+    function hideMeshes(set) {
         const keys = [];
         for (const [key, e] of sceneGraph.byKey) {
             if (e.kind !== 'node' || !e.object) continue;
@@ -5829,8 +5882,17 @@ export async function createPlayer(options = {}) {
         single.forEach(m => { m.visible = false; });
         sceneGraph.setHiddenModel([...sceneGraph.hiddenModel, ...keys]);
         updateTransformsAfterVisibility();
+        return { keys, single };
+    }
+    // objects the file itself hides (MAX: hidden layer): hidden as in the file, shown again in the Scene Graph
+    function hideFromFile(meshes, hidden) {
+        hideMeshes(new Set([...hidden].map(i => meshes[i])));
+    }
+    function hideStray(meshes, stray, { name, size }) {
+        // nodes holding nothing but stray meshes: hidden as nodes; other stray meshes on their own
+        const { keys, single } = hideMeshes(new Set([...stray].map(i => meshes[i])));
         showNotice({
-            id: 'stray', icon: 'info', title: t('outliers.title', { count: set.size }),
+            id: 'stray', icon: 'info', title: t('outliers.title', { count: stray.size }),
             message: t('outliers.message', { name: displayName(name), size: formatLength(size, getLocale()) }),
             actions: [{ label: t('outliers.show'), onClick: () => {
                 sceneGraph.setHiddenModel([...sceneGraph.hiddenModel].filter(k => !keys.includes(k)));
@@ -6039,9 +6101,11 @@ export async function createPlayer(options = {}) {
             }
             if (bbox.isEmpty()) throw new Error(t('status.noFaces'));
             // stray objects: out of the bounds (centre, camera, ground, shadows, scene size); hidden after the Scene Graph
-            const stray = boundsWithoutStray(meshList);
-            if (stray.stray.size) { bbox.copy(stray.box).union(volumeBounds(result.volumes)); console.warn(`[Load] ${stray.stray.size} stray object(s) left out (up to ${Math.round(stray.size)} mm)`); }
-            const shownMeshes = meshList.filter((_, i) => !stray.stray.has(i));
+            const fileHidden = hiddenByFile(meshes);
+            const stray = boundsWithoutStray(meshList, fileHidden);
+            if (stray.stray.size || stray.skipped) bbox.copy(stray.box).union(volumeBounds(result.volumes));
+            if (stray.stray.size) console.warn(`[Load] ${stray.stray.size} stray object(s) left out (up to ${Math.round(stray.size)} mm)`);
+            const shownMeshes = meshList.filter((_, i) => !stray.stray.has(i) && !stray.skipped?.has(i));
             // animated glTF/.fbx: play bar
             if (result.animation) addAnimation(new ModelAnimation(result.animation, meshList, root), 'main');
 
@@ -6121,6 +6185,7 @@ export async function createPlayer(options = {}) {
             model.missingTextures = missing || [];
             primaryContent = { name: model.name.replace(/\.[^.]+$/, ''), importNodes: nodes, groups: nodeGroups, partCounts, root };
             refreshSceneGraph();
+            if (fileHidden.size && !reload) hideFromFile(meshList, fileHidden);
             if (stray.stray.size && !reload) hideStray(meshList, stray.stray, { name: model.name, size: stray.size });
             if (cad && !reload) cadLoaded(cad, '', model.name);
             finishProgress();
@@ -6549,8 +6614,10 @@ export async function createPlayer(options = {}) {
                 if (b) bbox.union(new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
             }
             if (bbox.isEmpty()) throw new Error(t('status.noFaces'));
-            const stray = boundsWithoutStray(meshList);   // stray objects: out of the bounds, hidden (see loadModel)
-            if (stray.stray.size) bbox.copy(stray.box).union(volumeBounds(result.volumes));
+            const fileHidden = hiddenByFile(meshes);
+            const stray = boundsWithoutStray(meshList, fileHidden);   // stray objects: out of the bounds, hidden (see loadModel)
+            if (stray.stray.size || stray.skipped) bbox.copy(stray.box).union(volumeBounds(result.volumes));
+            const shown = (_, i) => !stray.stray.has(i) && !stray.skipped?.has(i);
             if (result.animation) addAnimation(new ModelAnimation(result.animation, meshList, root), id);
             // the model itself is centred on its own bounding box like the main model (as if loaded alone – its
             // zero point and position fields stay untouched); a placement group around it puts it to the right of
@@ -6574,7 +6641,7 @@ export async function createPlayer(options = {}) {
                 const gap = Math.max(...placed.map(b => { const [lo, hi] = along(b, right); return hi - lo; }), newMax - newMin) * 0.15;
                 placement.copy(right).multiplyScalar(oldMax + gap - newMin);
             }
-            placement.y = environment.groundY - (lowestPoint(meshList.filter((_, i) => !stray.stray.has(i)), bbox.min.y) + root.position.y);   // on the ground
+            placement.y = environment.groundY - (lowestPoint(meshList.filter(shown), bbox.min.y) + root.position.y);   // on the ground
             // IFC next to IFC: several files of one project (architecture, structure, MEP) share their coordinates →
             // placed exactly where they belong relative to the first IFC model instead of beside it
             const ref = root.userData.ifcOrigin && ifcReference();
@@ -6584,7 +6651,7 @@ export async function createPlayer(options = {}) {
             // scanned floor below (ray down against the splats)
             if (splatMesh?.userData.environment && !ref) {
                 const spot = scanSpotFor(centred);
-                placement.set(spot.x, spot.y - (lowestPoint(meshList.filter((_, i) => !stray.stray.has(i)), bbox.min.y) + root.position.y), spot.z);
+                placement.set(spot.x, spot.y - (lowestPoint(meshList.filter(shown), bbox.min.y) + root.position.y), spot.z);
             }
             if (savedPlacement) placement.fromArray(savedPlacement);   // from the scene file
             root.userData.base = { nodes: nodes.length, meshes: meshList.length };   // instances are appended after (duplicate.js)
@@ -6603,6 +6670,7 @@ export async function createPlayer(options = {}) {
                 content: { name, importNodes: nodes, groups, partCounts, root, id, warn: (result.missing || []).length } });
             updateSceneExtent();   // floor/dome/shadows for all models
             refreshSceneGraph();
+            if (fileHidden.size) hideFromFile(meshList, fileHidden);
             if (stray.stray.size) hideStray(meshList, stray.stray, { name, size: stray.size });
             if (result.cad) cadLoaded(result.cad, prefix, name);
             exploder.refresh();   // exploded: the new model explodes too
@@ -7786,6 +7854,7 @@ export async function createPlayer(options = {}) {
         batcher.newFrame();
         batcher.maxWait = loadRender.active ? IMPORT_BATCH_MS : 0;
         stepAnimation(frameStart);
+        followCameraTrack();
         stepPoseBlend(frameStart);
         updateFlight();
         updateSplatSpin(frameStart);

@@ -771,3 +771,69 @@ export function sweepSplines(splines, { thickness = 1, sides = 12, angle = 0, re
     }
     return { P, faces };
 }
+
+// --- Normal (flip / unify) ---
+
+/**
+ * Normal modifier on a triangle list: unify = consistent winding per connected part (faces across a shared edge run
+ * it in opposite directions), each closed part then facing outwards (signed volume); flip = every face turned round.
+ * tri (and tuv, the UV corners in the same order) changed in place; returns whether anything turned.
+ */
+export function normalFaces(P, tri, { unify = false, flip = false }, tuv = null) {
+    const nf = tri.length / 3;
+    const turn = new Uint8Array(nf);
+    if (unify) {
+        // undirected edge → faces using it
+        const edges = new Map();
+        const key = (a, b) => (a < b ? `${a},${b}` : `${b},${a}`);
+        for (let f = 0; f < nf; f++) for (let k = 0; k < 3; k++) {
+            const e = key(tri[f * 3 + k], tri[f * 3 + (k + 1) % 3]);
+            const list = edges.get(e);
+            if (list) list.push(f); else edges.set(e, [f]);
+        }
+        // does face f run the edge a → b (as stored, before turning)?
+        const runs = (f, a, b) => { for (let k = 0; k < 3; k++) if (tri[f * 3 + k] === a && tri[f * 3 + (k + 1) % 3] === b) return true; return false; };
+        const seen = new Uint8Array(nf);
+        for (let s = 0; s < nf; s++) {
+            if (seen[s]) continue;
+            const part = [s];
+            seen[s] = 1;
+            for (let q = 0; q < part.length; q++) {
+                const f = part[q];
+                for (let k = 0; k < 3; k++) {
+                    // the edge as face f runs it after its turn
+                    let a = tri[f * 3 + k], b = tri[f * 3 + (k + 1) % 3];
+                    if (turn[f]) [a, b] = [b, a];
+                    for (const g of edges.get(key(a, b))) {
+                        if (seen[g]) continue;
+                        seen[g] = 1;
+                        if (runs(g, a, b)) turn[g] = 1;   // same direction: g faces the other way
+                        part.push(g);
+                    }
+                }
+            }
+            // closed part wound inwards → all of it round (signed volume against its centroid)
+            let cx = 0, cy = 0, cz = 0;
+            for (const f of part) for (let k = 0; k < 3; k++) { const v = tri[f * 3 + k] * 3; cx += P[v]; cy += P[v + 1]; cz += P[v + 2]; }
+            cx /= part.length * 3; cy /= part.length * 3; cz /= part.length * 3;
+            let signed = 0, total = 0;
+            for (const f of part) {
+                const a = tri[f * 3] * 3, b = tri[f * 3 + (turn[f] ? 2 : 1)] * 3, c = tri[f * 3 + (turn[f] ? 1 : 2)] * 3;
+                const ax = P[a] - cx, ay = P[a + 1] - cy, az = P[a + 2] - cz, bx = P[b] - cx, by = P[b + 1] - cy, bz = P[b + 2] - cz;
+                const qx = P[c] - cx, qy = P[c + 1] - cy, qz = P[c + 2] - cz;
+                const v = ax * (by * qz - bz * qy) - ay * (bx * qz - bz * qx) + az * (bx * qy - by * qx);
+                signed += v; total += Math.abs(v);
+            }
+            if (total > 0 && signed / total < -0.5) for (const f of part) turn[f] ^= 1;
+        }
+    }
+    let any = false;
+    for (let f = 0; f < nf; f++) {
+        if (!(turn[f] ^ (flip ? 1 : 0))) continue;
+        any = true;
+        const o = f * 3;
+        let x = tri[o + 1]; tri[o + 1] = tri[o + 2]; tri[o + 2] = x;
+        if (tuv) { x = tuv[o + 1]; tuv[o + 1] = tuv[o + 2]; tuv[o + 2] = x; }
+    }
+    return any;
+}

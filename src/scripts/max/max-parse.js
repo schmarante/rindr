@@ -8,12 +8,14 @@
 //     0x2035: count + (slot, index) pairs)
 //   - system unit: the Scene object (class 2222:0) > 0x8520 (u32 unit, f32 scale); "FileAssetMetaData3": external
 //     files (GUID → path)
-// Read here: nodes (name, parent, transform from Position/Rotation/Scale or Look At controllers, object offset, wire colour),
+// Read here: nodes (name, parent, transform from Position/Rotation/Scale or Look At controllers, object offset, wire colour,
+// hidden layer; keys of Bezier Float / Bezier Scale controllers → maxTransformAt),
 // cameras (free, target, physical, a render plugin's physical camera: field of view and its axis, target distance;
 // render output aspect),
 // lights (standard, photometric, a render plugin's area light: type, on, colour, intensity, cone, size),
 // Editable Mesh / Editable Poly (vertices, faces, smoothing groups, material IDs, UV channel 1), materials
-// (Physical Material parameters, Multi/Sub-Object, the 24×24 preview swatch of any other material as colour) and
+// (Physical Material, a render plugin's material and Standard parameters, Multi/Sub-Object, the 24×24 preview swatch of
+// any other material as colour) and
 // bitmap file names. Modifiers are not evaluated: objects whose stack changes the geometry (Shell, Extrude,
 // TurboSmooth …) are left out and reported; Smooth / UVW Map are harmless and skipped.
 //
@@ -23,7 +25,7 @@
 // scales to mm), Z up.
 
 import { creaseCornerNormals } from '../crease-normals.js';
-import { readShape, extrude, shell, primitive, polyToRaw, gizmoSpace, bend, ffd, noise, editPoly, turboSmooth, capHoles, sweepSplines, unwrapUVs } from './max-modifiers.js';
+import { readShape, extrude, shell, primitive, polyToRaw, gizmoSpace, bend, ffd, noise, editPoly, turboSmooth, capHoles, sweepSplines, unwrapUVs, normalFaces } from './max-modifiers.js';
 
 const CFB_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
@@ -177,9 +179,10 @@ const CLASS = {
     node: cid(0x1, 0x1), editableMesh: cid(0x10, 0xe44f10b3), triMesh: cid(0x10, 0x9), editablePoly: cid(0x10, 0x1bf8338d, 0x192f6098),
     prs: cid(0x9008, 0x2005), lookAt: cid(0x9008, 0x2006), positionXYZ: cid(0x900b, 0x118f7e02, 0xffee238a), eulerXYZ: cid(0x900c, 0x2012),
     positionList: cid(0x900b, 0x4b4b1002), rotationList: cid(0x900c, 0x4b4b1003), scaleList: cid(0x900d, 0x4b4b1004),
-    physical: cid(0xc00, 0x3d6b1cec, 0xdeadc001), multiSub: cid(0xc00, 0x200), bitmap: cid(0xc10, 0x240), uvGen: cid(0xc20, 0x100),
+    scaleXYZ: cid(0x900d, 0x118f7c01, 0xfeee238b), layer: cid(0x10f0, 0x7e9858fe, 0x1dba1df0),
+    physical: cid(0xc00, 0x3d6b1cec, 0xdeadc001), multiSub: cid(0xc00, 0x200), standard: cid(0xc00, 0x2), bitmap: cid(0xc10, 0x240), uvGen: cid(0xc20, 0x100),
     pluginMtl: cid(0xc00, 0x37bf3f2f, 0x7034695c),   // a render plugin's material: its maps as own references (see material)
-    smooth: cid(0x810, 0xf8613), uvwMap: cid(0x810, 0xf72b1), unwrap: cid(0x810, 0x2df2e3a, 0x72ba4e1f), text: cid(0x40, 0x1993),
+    smooth: cid(0x810, 0xf8613), normal: cid(0x810, 0xf8614), uvwMap: cid(0x810, 0xf72b1), unwrap: cid(0x810, 0x2df2e3a, 0x72ba4e1f), text: cid(0x40, 0x1993),
     extrude: cid(0x810, 0xa0), shell: cid(0x810, 0x3b9b1a16, 0x6d84e8d0), bend: cid(0x810, 0x10), ffd4: cid(0x810, 0x21325596, 0x2cd10bd8),
     turboSmooth: cid(0x810, 0xd727b3e, 0x491d29a7), meshSmooth: cid(0x810, 0x32, 0x7f9e), noise: cid(0x810, 0xf997b124), editPoly: cid(0x810, 0x79aa6e1d, 0x71a075b7), optimize: cid(0x810, 0xc4d31),
     freeCamera: cid(0x20, 0x1001), targetCamera: cid(0x20, 0x1002), physicalCamera: cid(0x20, 0x46697218, 0x28e8008d),
@@ -318,6 +321,41 @@ export async function describeMax(buffer, gunzip) {
         return (keys && sc.child(keys, id)) || sc.child(c, id);
     };
     const floatValue = i => { const v = valueChunk(i, 0x2501); return v && sc.size(v) >= 4 ? sc.f32(v) : 0; };
+    // keys: Bezier Float 0x2525 – 28 bytes per key: i32 time (ticks, 4800 per second), u32 flags (tangent type in bits
+    // 7–9, out bits 10–12: 0 smooth, 1 linear, 2 step, 3 fast, 4 slow, 5 custom, 6 flat, 7 auto – the test files: 5 with
+    // stored tangents 0), f32 value, f32 in / out tangent (slope per tick, assumed), f32 in / out length (fraction of the
+    // interval, < 0 = ⅓); Bezier Scale 0x2528 – 148 bytes per key: time, flags, scale xyz, axis quaternion, tangents (not
+    // read). Other key chunks (linear, TCB …: not in a test file yet) → reported as controllers whose keys are not read.
+    const keyTicks = new Set();   // times of all keys that change a value (ticks)
+    const keyChunk = (i, id) => valueChunk(i, id);
+    const otherKeys = i => {
+        const c = objects[i];
+        const holder = c && (sc.child(c, 0x7127) || c);
+        return !!holder && sc.children(holder).some(k => !k.container && k.id >= 0x2520 && k.id <= 0x2531 && k.id !== 0x2525 && k.id !== 0x2528 && sc.size(k) > 0);
+    };
+    // float channel: { v } (constant) or { v, keys: { t, v, inT, outT, inL, outL, inType, outType } } (changing)
+    const floatChannel = i => {
+        const v = floatValue(i);
+        const k = i >= 0 ? keyChunk(i, 0x2525) : null;
+        const n = k ? Math.floor(sc.size(k) / 28) : 0;
+        if (!n) {
+            if (i >= 0 && otherKeys(i) && reportControllers) count(unsupported.controllers, `${classOf(i)?.name || '?'} (keys)`);
+            return { v };
+        }
+        const dv = sc.dv;
+        const keys = { t: [], v: [], inT: [], outT: [], inL: [], outL: [], inType: [], outType: [] };
+        for (let j = 0, o = k.start; j < n; j++, o += 28) {
+            const flags = dv.getUint32(o + 4, true);
+            keys.t.push(dv.getInt32(o, true));
+            keys.v.push(dv.getFloat32(o + 8, true));
+            keys.inT.push(dv.getFloat32(o + 12, true)); keys.outT.push(dv.getFloat32(o + 16, true));
+            keys.inL.push(dv.getFloat32(o + 20, true)); keys.outL.push(dv.getFloat32(o + 24, true));
+            keys.inType.push((flags >>> 7) & 7); keys.outType.push((flags >>> 10) & 7);
+        }
+        if (keys.v.every(x => x === keys.v[0])) return { v: keys.v[0] };   // keys that change nothing
+        for (const t of keys.t) keyTicks.add(t);
+        return { v, keys };
+    };
     const position = i => {
         if (i < 0) return [0, 0, 0];
         const id = idOf(i);
@@ -327,6 +365,7 @@ export async function describeMax(buffer, gunzip) {
             for (const [, x] of refs(i)) { if (classOf(x)?.superId !== 0x900b) continue; const q = position(x); p[0] += q[0]; p[1] += q[1]; p[2] += q[2]; }
             return p;
         }
+        if (otherKeys(i) && reportControllers) count(unsupported.controllers, `${classOf(i)?.name || '?'} (keys)`);
         const v = valueChunk(i, 0x2503);   // Bezier / linear / TCB position: point3
         if (v && sc.size(v) >= 12) return sc.floats(v, 3);
         if (reportControllers) count(unsupported.controllers, classOf(i)?.name || '?');
@@ -341,6 +380,7 @@ export async function describeMax(buffer, gunzip) {
             return { euler: [0, 1, 2].map(k => floatValue(ref(i, k))), order: o && sc.size(o) >= 4 ? sc.u32(o) : 0 };
         }
         if (id === CLASS.rotationList) return { list: [...refs(i).values()].filter(x => classOf(x)?.superId === 0x900c).map(rotation) };
+        if (otherKeys(i) && reportControllers) count(unsupported.controllers, `${classOf(i)?.name || '?'} (keys)`);
         const v = valueChunk(i, 0x2504);   // Bezier / linear / TCB rotation: quaternion (MAX: opposite angle sense)
         if (v && sc.size(v) >= 16) { const [x, y, z, w] = sc.floats(v, 4); return { quat: [-x, -y, -z, w] }; }
         if (reportControllers) count(unsupported.controllers, classOf(i)?.name || '?');
@@ -349,6 +389,7 @@ export async function describeMax(buffer, gunzip) {
     // scale: [x, y, z] + axis quaternion
     const scale = i => {
         if (i < 0) return { scale: [1, 1, 1], axis: [0, 0, 0, 1] };
+        if (idOf(i) === CLASS.scaleXYZ) return { scale: [0, 1, 2].map(k => floatValue(ref(i, k))), axis: [0, 0, 0, 1] };   // three float controllers
         if (idOf(i) === CLASS.scaleList) {
             const s = [1, 1, 1];
             for (const [, x] of refs(i)) { if (classOf(x)?.superId !== 0x900d) continue; const q = scale(x).scale; s[0] *= q[0]; s[1] *= q[1]; s[2] *= q[2]; }
@@ -358,6 +399,54 @@ export async function describeMax(buffer, gunzip) {
         if (v && sc.size(v) >= 28) { const f = sc.floats(v, 7); return { scale: f.slice(0, 3), axis: [-f[3], -f[4], -f[5], f[6]] }; }
         return { scale: [1, 1, 1], axis: [0, 0, 0, 1] };
     };
+    // animated controllers (null = constant – the values above): the importer samples them (maxTransformAt)
+    //   position: { xyz: [channel × 3] } | { list: [position node | { fixed: [x, y, z] }] }
+    //   rotation: { euler: [channel × 3], order } | { list: [rotation node | { fixed: rotation }] }
+    //   scale: { xyz: [channel × 3] } | { bezier: [{ t, step, linear, scale, axis }] } | { list: [scale node | { fixed: { scale, axis } }] }
+    const positionAnim = i => {
+        const id = idOf(i);
+        if (id === CLASS.positionXYZ) { const xyz = [0, 1, 2].map(k => floatChannel(ref(i, k))); return xyz.some(c => c.keys) ? { xyz } : null; }
+        if (id === CLASS.positionList) {
+            const list = [...refs(i).values()].filter(x => classOf(x)?.superId === 0x900b).map(x => positionAnim(x) || { fixed: position(x) });
+            return list.some(x => !x.fixed) ? { list } : null;
+        }
+        return null;
+    };
+    const rotationAnim = i => {
+        const id = idOf(i);
+        if (id === CLASS.eulerXYZ) {
+            const euler = [0, 1, 2].map(k => floatChannel(ref(i, k)));
+            if (!euler.some(c => c.keys)) return null;
+            const o = sc.child(objects[i], 0x1003);
+            return { euler, order: o && sc.size(o) >= 4 ? sc.u32(o) : 0 };
+        }
+        if (id === CLASS.rotationList) {
+            const list = [...refs(i).values()].filter(x => classOf(x)?.superId === 0x900c).map(x => rotationAnim(x) || { fixed: rotation(x) });
+            return list.some(x => !x.fixed) ? { list } : null;
+        }
+        return null;
+    };
+    const scaleAnim = i => {
+        const id = idOf(i);
+        if (id === CLASS.scaleXYZ) { const xyz = [0, 1, 2].map(k => floatChannel(ref(i, k))); return xyz.some(c => c.keys) ? { xyz } : null; }
+        if (id === CLASS.scaleList) {
+            const list = [...refs(i).values()].filter(x => classOf(x)?.superId === 0x900d).map(x => scaleAnim(x) || { fixed: scale(x) });
+            return list.some(x => !x.fixed) ? { list } : null;
+        }
+        const k = i >= 0 ? keyChunk(i, 0x2528) : null;
+        const n = k ? Math.floor(sc.size(k) / 148) : 0;
+        if (n < 2) return null;
+        const keys = [];
+        for (let j = 0, o = k.start; j < n; j++, o += 148) {
+            const flags = sc.dv.getUint32(o + 4, true), out = (flags >>> 10) & 7;
+            const f = Array.from({ length: 7 }, (_, q) => sc.dv.getFloat32(o + 8 + q * 4, true));
+            keys.push({ t: sc.dv.getInt32(o, true), step: out === 2, linear: out === 1, scale: f.slice(0, 3), axis: [-f[3], -f[4], -f[5], f[6]] });
+        }
+        const same = (a, b) => a.every((x, q) => x === b[q]);
+        if (keys.every(x => same(x.scale, keys[0].scale) && same(x.axis, keys[0].axis))) return null;
+        for (const x of keys) keyTicks.add(x.t);
+        return { bezier: keys };
+    };
     let reportControllers = true;   // only for nodes that are shown (lights, cameras … do not matter)
     const transform = (i, report) => {
         reportControllers = report;
@@ -365,10 +454,21 @@ export async function describeMax(buffer, gunzip) {
     };
     const transformOf = i => {
         const id = idOf(i);
-        if (id === CLASS.prs) { const s = scale(ref(i, 2)); return { position: position(ref(i, 0)), rotation: rotation(ref(i, 1)), scale: s.scale, scaleAxis: s.axis }; }
+        if (id === CLASS.prs) {
+            const s = scale(ref(i, 2));
+            const out = { position: position(ref(i, 0)), rotation: rotation(ref(i, 1)), scale: s.scale, scaleAxis: s.axis };
+            const anim = { position: positionAnim(ref(i, 0)), rotation: rotationAnim(ref(i, 1)), scale: scaleAnim(ref(i, 2)) };
+            if (anim.position || anim.rotation || anim.scale) out.anim = anim;
+            return out;
+        }
         // Look At (target cameras/lights): 0 target node, 1 position, 2 roll (radians), 3 scale – the orientation follows
         // from the target (the importer builds it; lookAt.target: object index here, node index in the result)
-        if (id === CLASS.lookAt) return { position: position(ref(i, 1)), rotation: { quat: [0, 0, 0, 1] }, scale: [1, 1, 1], scaleAxis: [0, 0, 0, 1], lookAt: { target: ref(i, 0), roll: floatValue(ref(i, 2)) } };
+        if (id === CLASS.lookAt) {
+            const out = { position: position(ref(i, 1)), rotation: { quat: [0, 0, 0, 1] }, scale: [1, 1, 1], scaleAxis: [0, 0, 0, 1], lookAt: { target: ref(i, 0), roll: floatValue(ref(i, 2)) } };
+            const roll = floatChannel(ref(i, 2)), anim = { position: positionAnim(ref(i, 1)), roll: roll.keys ? roll : null };
+            if (anim.position || anim.roll) out.anim = anim;
+            return out;
+        }
         if (i >= 0 && reportControllers) count(unsupported.controllers, classOf(i)?.name || '?');
         return { position: [0, 0, 0], rotation: { quat: [0, 0, 0, 1] }, scale: [1, 1, 1], scaleAxis: [0, 0, 0, 1] };
     };
@@ -494,14 +594,42 @@ export async function describeMax(buffer, gunzip) {
             m.bumpMap = map(0x82);
             m.cutoutMap = map(0x85);
         } else if (id === CLASS.pluginMtl) {
-            // a render plugin's material: its parameters are not read (colour from the preview below); maps as its own
-            // references – slot 7 the diffuse map, slot 10 bump (seen: the same picture with blur 0.1, a bump's)
+            // a render plugin's material: parameter blocks 2 in its references (merged, the first wins) – 0x01 diffuse,
+            // 0x02 reflection, 0x03 reflection glossiness, 0x08 Fresnel reflections, 0x3f reflection IOR (0x41 locked to
+            // the refraction IOR 0x09), 0x05 refraction, 0x06 refraction glossiness, 0x17 / 0x18 fog colour / multiplier,
+            // 0x19 translucency (0x25 its colour); its maps as own references from slot 7 (diffuse, reflection,
+            // refraction, bump, reflection glossiness, …) with "on" 0x96 + n and amount (%) 0xc8 + n – ids decoded from
+            // a material library of the plugin (docs/material-library.md)
             m.kind = 'plugin';
-            m.map = texture(ref(i, 7));
-            m.bumpMap = texture(ref(i, 10));
+            const P = new Map();
+            for (const [, x] of [...refs(i)].sort((a, b) => a[0] - b[0])) {
+                if (classOf(x)?.superId !== 0x82) continue;   // parameter block 2
+                for (const [k, v] of paramBlock(x)) if (!P.has(k)) P.set(k, v);
+            }
+            const on = n => pInt(P, 0x96 + n, 1) !== 0 && ref(i, 7 + n) >= 0;
+            m.color = pColor(P, 0x01);
+            m.plugin = {
+                reflection: pColor(P, 0x02) || [0, 0, 0], glossiness: pFloat(P, 0x03, 1), fresnel: pInt(P, 0x08, 1) !== 0,
+                ior: pInt(P, 0x41, 1) ? pFloat(P, 0x09, 1.6) : pFloat(P, 0x3f, 1.6),
+                refraction: pColor(P, 0x05) || [0, 0, 0], refractionGlossiness: pFloat(P, 0x06, 1), refractionIor: pFloat(P, 0x09, 1.6),
+                fog: pColor(P, 0x17), fogMultiplier: pFloat(P, 0x18, 1), translucency: pInt(P, 0x19, 0), translucencyColor: pColor(P, 0x25),
+                glossinessMap: on(4),   // a picture for the glossiness (its values are not known here)
+            };
+            m.map = on(0) ? texture(ref(i, 7)) : -1;
+            m.bumpMap = on(3) ? texture(ref(i, 10)) : -1;
+        } else if (id === CLASS.standard) {
+            // Standard: its shader (slot 2 – Blinn, Phong …) holds the colours in parameter block 2 (slot 0): 0x01 diffuse,
+            // 0x09 specular level, 0x0a glossiness (fractions); maps in the Texmaps object (slot 1) – with any map the
+            // preview colour (it shows them)
+            m.kind = 'standard';
+            const P = paramBlock(ref(ref(i, 2), 0));
+            const mapped = [...refs(ref(i, 1))].some(([, x]) => classOf(x)?.superId === 0xc10);
+            m.color = mapped ? null : pColor(P, 0x01);
+            m.specularLevel = pFloat(P, 0x09, 0);
+            m.glossiness = pFloat(P, 0x0a, 0.1);
         }
         m.preview = swatch(c);   // colour of MAX' material preview (shows the look with its maps)
-        if (!m.color) m.color = m.preview;   // other materials (Standard, plugin materials …)
+        if (!m.color) m.color = m.preview;   // other materials, Standard with maps
         return index;
     };
 
@@ -547,6 +675,11 @@ export async function describeMax(buffer, gunzip) {
             const c = objects[x], base = sc.child(c, 0x0200), off = sc.child(c, 0x0400);
             if (!base || sc.size(base) !== 64 * 12) return null;
             return { type: 'ffd', name, dim: 4, base: sc.floats(base, 192), offsets: off && sc.size(off) === 64 * 12 ? sc.floats(off, 192) : null, box: ctx.box, space: gizmo() };
+        }
+        if (id === CLASS.normal) {
+            // Normal: parameter block 1 in slot 0 – 0 unify, 1 flip
+            const P = paramBlock1(ref(x, 0));
+            return { type: 'normal', name, unify: !!P.get(0), flip: !!P.get(1) };
         }
         if (BY_NAME[name]) return { ...BY_NAME[name], name };
         if (id === CLASS.unwrap) {
@@ -795,14 +928,24 @@ export async function describeMax(buffer, gunzip) {
         }
         return null;
     };
-    // render output size (render settings: 0x0110 > 0x2000 > 0x0190 width, 0x0200 height, 0x0210 pixel aspect) → aspect
-    let renderAspect = null;
+    // render output size (render settings: 0x0110 > 0x2000 > 0x0190 width, 0x0200 height, 0x0210 pixel aspect) → aspect;
+    // 0x0110 / 0x0120 there: start / end of the frames to render (ticks)
+    let renderAspect = null, renderRange = null;
     objects.forEach((c, i) => {
         if (renderAspect || idOf(i) !== CLASS.renderSettings) return;
         const out = sc.child(sc.child(c, 0x0110), 0x2000);
         const w = sc.child(out, 0x0190), h = sc.child(out, 0x0200), pa = sc.child(out, 0x0210);
         if (w && h && sc.size(w) >= 4 && sc.size(h) >= 4 && sc.u32(h) > 0) renderAspect = sc.u32(w) / sc.u32(h) * (pa && sc.size(pa) >= 4 && sc.f32(pa) > 0 ? sc.f32(pa) : 1);
+        const t0 = sc.child(out, 0x0110), t1 = sc.child(out, 0x0120);
+        if (t0 && t1 && sc.size(t0) >= 4 && sc.size(t1) >= 4) renderRange = [sc.i32(t0), sc.i32(t1)];
     });
+    // layers (Layer Manager's Base Layer objects, a node's reference slot 6): 0x1020 flags – 0x100000 hidden (a layer
+    // switched off in a test file: its objects, in view, are missing from the reference render; all other layers 0)
+    const hiddenLayer = x => {
+        if (x < 0 || idOf(x) !== CLASS.layer) return false;
+        const f = sc.child(objects[x], 0x1020);
+        return !!f && sc.size(f) >= 4 && (sc.u32(f) & 0x100000) !== 0;
+    };
 
     // --- nodes ---
     const nodes = [], nodeOf = new Map();
@@ -827,6 +970,7 @@ export async function describeMax(buffer, gunzip) {
             camera: kind === SUPER.camera ? cameraOf(obj) : null,
             light: kind === SUPER.light ? lightOf(obj) : null,
             material: material(ref(i, 3)),
+            hidden: hiddenLayer(ref(i, 6)),
             wireColor: wire && sc.size(wire) >= 3 ? [sc.b[wire.start], sc.b[wire.start + 1], sc.b[wire.start + 2]].map(v => v / 255) : null,
         };
         nodeOf.set(i, nodes.push(node) - 1);
@@ -857,13 +1001,93 @@ export async function describeMax(buffer, gunzip) {
     }
     const plain = map => [...map].map(([name, n]) => ({ name, count: n }));
     return {
-        unitMm, renderAspect, nodes: sorted, materials, textures, geometries, library,
+        unitMm, renderAspect, nodes: sorted, materials, textures, geometries, library, animation: timeBase(keyTicks, renderRange),
         unsupported: { nodes: unsupported.nodes, modifiers: plain(unsupported.modifiers), objects: plain(unsupported.objects), controllers: plain(unsupported.controllers), approx: plain(unsupported.approx) },
         chunks: sc, objects,   // for buildMaxGeometry (not transferable – stays in the worker)
     };
 }
 
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+
+// --- animation ---
+
+export const TICKS_PER_SECOND = 4800;   // MAX' time unit (the Scene object's 0x8510 holds 4800 in every test file)
+/**
+ * Time base of the keys: { ticks (sorted key times), range (render start / end, ticks), ticksPerFrame, fps } or null without
+ * keys. The frame rate is not located in the file yet – taken from the key times: the first of 30, 25, 24, 60, 50 fps
+ * whose frame length (ticks) divides every key time and the render range (test files: all on multiples of 160 = 30 fps);
+ * none fits → 30 (MAX' default).
+ */
+function timeBase(keyTicks, range) {
+    if (!keyTicks.size) return null;
+    const ticks = [...keyTicks].sort((a, b) => a - b);
+    const all = [...ticks, ...(range || [])];
+    const fps = [30, 25, 24, 60, 50].find(f => all.every(t => t % (TICKS_PER_SECOND / f) === 0)) ?? 30;
+    return { ticks, range, fps, ticksPerFrame: TICKS_PER_SECOND / fps };
+}
+
+// tangent types of a Bezier key (flags, see floatChannel)
+const LINEAR = 1, STEP = 2, CUSTOM = 5, FLAT = 6;
+/** Value of a float channel ({ v } or { v, keys } from describeMax) at a time (ticks) */
+export function evalChannel(c, tick) {
+    const k = c.keys;
+    if (!k) return c.v;
+    const n = k.t.length;
+    if (tick <= k.t[0]) return k.v[0];
+    if (tick >= k.t[n - 1]) return k.v[n - 1];
+    let j = 0;
+    while (j + 2 < n && k.t[j + 1] <= tick) j++;
+    const t0 = k.t[j], t1 = k.t[j + 1], dt = t1 - t0, u = (tick - t0) / dt;
+    const v0 = k.v[j], v1 = k.v[j + 1];
+    if (k.outType[j] === STEP) return v0;
+    // slope (per tick) leaving key a / arriving at key b by tangent type: custom = stored, linear = towards the
+    // neighbour, flat = 0, smooth / auto / fast / slow = through the neighbours (Catmull–Rom, ends flat – assumed)
+    const slope = (a, type, stored, linearTo) => {
+        if (type === CUSTOM) return stored;
+        if (type === LINEAR) return linearTo;
+        if (type === FLAT || a === 0 || a === n - 1) return 0;
+        return (k.v[a + 1] - k.v[a - 1]) / (k.t[a + 1] - k.t[a - 1]);
+    };
+    const lin = (v1 - v0) / dt;
+    if (k.outType[j] === LINEAR && k.inType[j + 1] === LINEAR) return v0 + (v1 - v0) * u;
+    const len = l => (l > 0 && l < 1 ? l : 1 / 3);
+    const p1 = v0 + slope(j, k.outType[j], k.outT[j], lin) * dt * len(k.outL[j]);
+    const p2 = v1 - slope(j + 1, k.inType[j + 1], k.inT[j + 1], lin) * dt * len(k.inL[j + 1]);
+    const w = 1 - u;
+    return w * w * w * v0 + 3 * w * w * u * p1 + 3 * w * u * u * p2 + u * u * u * v1;
+}
+
+/**
+ * A node's transform (describeMax: position, rotation, scale, scaleAxis, lookAt, anim) at a time (ticks): the animated
+ * controllers evaluated, everything else as stored. Rotations stay Euler angles (turns beyond 360° keep their sense).
+ */
+export function maxTransformAt(tr, tick) {
+    const a = tr.anim;
+    if (!a) return tr;
+    const pos = p => (p.fixed ? p.fixed : p.xyz ? p.xyz.map(c => evalChannel(c, tick))
+        : p.list.reduce((s, x) => { const q = pos(x); return [s[0] + q[0], s[1] + q[1], s[2] + q[2]]; }, [0, 0, 0]));
+    const rot = r => (r.fixed ? r.fixed : r.euler ? { euler: r.euler.map(c => evalChannel(c, tick)), order: r.order } : { list: r.list.map(rot) });
+    const scl = s => {
+        if (s.fixed) return s.fixed;
+        if (s.xyz) return { scale: s.xyz.map(c => evalChannel(c, tick)), axis: [0, 0, 0, 1] };
+        if (s.list) return { scale: s.list.map(scl).reduce((p, q) => [p[0] * q.scale[0], p[1] * q.scale[1], p[2] * q.scale[2]], [1, 1, 1]), axis: [0, 0, 0, 1] };
+        const k = s.bezier, n = k.length;
+        if (tick <= k[0].t) return { scale: k[0].scale, axis: k[0].axis };
+        if (tick >= k[n - 1].t) return { scale: k[n - 1].scale, axis: k[n - 1].axis };
+        let j = 0;
+        while (j + 2 < n && k[j + 1].t <= tick) j++;
+        const u = (tick - k[j].t) / (k[j + 1].t - k[j].t);
+        // tangents not read: eased between the keys (flat), linear / step keys as such
+        const e = k[j].step ? 0 : k[j].linear ? u : u * u * (3 - 2 * u);
+        return { scale: k[j].scale.map((x, q) => x + (k[j + 1].scale[q] - x) * e), axis: k[j].axis };
+    };
+    const out = { ...tr };
+    if (a.position) out.position = pos(a.position);
+    if (a.rotation) out.rotation = rot(a.rotation);
+    if (a.scale) { const s = scl(a.scale); out.scale = s.scale; out.scaleAxis = s.axis; }
+    if (a.roll && tr.lookAt) out.lookAt = { ...tr.lookAt, roll: evalChannel(a.roll, tick) };
+    return out;
+}
 
 // --- geometry ---
 
@@ -1036,9 +1260,12 @@ export function buildMaxGeometry(described, g) {
     const { chunks: sc, objects, geometries } = described;
     const entry = geometries[g];
     let raw;
-    if (entry.shape || entry.primitive || entry.stack?.length) raw = evaluateStack(sc, objects, entry);
+    // a mesh from the file under nothing but Normal modifiers: turned on its faces, UVs and material IDs kept
+    const onlyNormal = !entry.shape && !entry.primitive && entry.stack?.every(op => op.type === 'normal' || op.type === 'none');
+    if (!onlyNormal && (entry.shape || entry.primitive || entry.stack?.length)) raw = evaluateStack(sc, objects, entry);
     else {
         raw = readFaces(sc, objects[entry.object], entry.poly);
+        if (raw && onlyNormal) for (const op of entry.stack) if (op.type === 'normal') normalFaces(raw.P, raw.tri, op, raw.tuv);
         if (raw) raw.cornerN = creaseCornerNormals(raw.P, raw.tri);   // smoothing by angle (30°), not the file's groups
     }
     if (!raw || !raw.tri.length) return [];
@@ -1158,6 +1385,11 @@ function evaluateStack(sc, objects, entry, { cage = false } = {}) {
         if (op.type === 'turbosmooth') { asPoly(); if (poly) poly = turboSmooth(poly, op.iterations); continue; }   // smooth everywhere (as MAX), UVs along
         if (op.type === 'capholes') { if (poly) poly = { ...capHoles(poly), crease: poly.crease }; else if (tris) tris = capHoles(tris); continue; }
         if (op.type === 'none') continue;
+        if (op.type === 'normal') {
+            asTris();
+            if (tris && normalFaces(tris.P, tris.tri = Uint32Array.from(tris.tri), op)) tris.N = creaseCornerNormals(tris.P, tris.tri);
+            continue;
+        }
         if (op.type === 'unwrap') {
             // polygons: its UVs at once when its stored mesh matches (TurboSmooth above carries them on); triangle
             // meshes: tried at the end
