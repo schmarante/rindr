@@ -593,6 +593,7 @@ function bindAcrossLayers(root, data, stage) {
     for (const clip of out) {
         if (shift) for (const track of clip.tracks) track.shift(-shift);
         clip.resetDuration();
+        if (stage.fps) clip.userData = { ...clip.userData, fps: stage.fps };   // the play bar counts frames
     }
     root.animations = out;
     root.traverse(o => { delete o.userData.usdLayers; });

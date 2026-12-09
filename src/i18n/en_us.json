@@ -3269,7 +3269,8 @@
         "pause": "Pause (Space)",
         "timeline": "Timeline",
         "clip": "Animation",
-        "clipName": "Animation {n}"
+        "clipName": "Animation {n}",
+        "frames": "Frame {current} / {total}"
     },
     "dialog": {
         "ok": "OK",

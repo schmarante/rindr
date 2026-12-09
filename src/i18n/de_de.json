@@ -3269,7 +3269,8 @@
         "pause": "Pause (Leertaste)",
         "timeline": "Zeitleiste",
         "clip": "Animation",
-        "clipName": "Animation {n}"
+        "clipName": "Animation {n}",
+        "frames": "Bild {current} / {total}"
     },
     "dialog": {
         "ok": "OK",

@@ -70,7 +70,7 @@ import { GroundProjection } from './ground.js';
 import { BackgroundDome } from './background-dome.js';
 import { CodeBackground, CodePass } from './code-look.js';
 import { ContactShadow } from './contact-shadow.js';
-import { ModelAnimation, createPlaybar, showPlaybar } from './animation.js';
+import { ModelAnimation, createPlaybar, showPlaybar, clipFps } from './animation.js';
 import * as dialogs from './dialog.js';
 import { showNotice as showPageNotice } from './notice.js';
 import { gpuLabel, looksIntegrated } from './gpu-info.js';
@@ -3140,7 +3140,7 @@ export async function createPlayer(options = {}) {
         const list = clipAnims();
         const first = list[0]?.anim;
         toUi.playbar(first ? { visible: true, playing: animPlaying, time: first.time, duration: Math.max(...list.map(a => a.anim.duration)),
-            clips: first.clips.map(c => c.name), clipIndex: first.clipIndex } : { visible: false });
+            fps: clipFps(first.clips[first.clipIndex]), clips: first.clips.map(c => c.name), clipIndex: first.clipIndex } : { visible: false });
     }
     // pause playing/scrubbing: pose into our meshes, puppet out of the scene
     function stopAnimation() {

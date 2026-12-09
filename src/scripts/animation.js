@@ -415,13 +415,16 @@ const ICON_PAUSE = icon('pause', 'size-3.5');
  * @param {HTMLElement} root
  * @param {{ onPlay(playing: boolean), onScrub(t: number), onScrubEnd(), onClip(index: number) }} handlers
  */
-/** a play bar (createPlaybar) shows a state { visible, playing, time, duration, clips, clipIndex } (viewer.js updatePlaybar) */
+/** frame rate of a clip for the play bar: from the file where it says (MAX, USD – clip.userData.fps), else 30 */
+export const clipFps = clip => clip?.userData?.fps > 0 ? clip.userData.fps : 30;
+
+/** a play bar (createPlaybar) shows a state { visible, playing, time, duration, fps, clips, clipIndex } (viewer.js updatePlaybar) */
 export function showPlaybar(bar, state) {
     if (!bar) return;
     bar.setVisible(state.visible);
     if (!state.visible) return;
     bar.setPlaying(state.playing);
-    bar.setTime(state.time, state.duration);
+    bar.setTime(state.time, state.duration, state.fps);
     bar.setClips(state.clips, state.clipIndex);
 }
 
@@ -459,10 +462,13 @@ export function createPlaybar(root, { onPlay, onScrub, onScrubEnd, onClip }, { t
         setVisible(v) { root.hidden = !v; },
         setPlaying,
         get playing() { return playing; },
-        setTime(current, duration) {
+        // frames, not seconds: frame n of the file = n / fps (the slider snaps to whole frames – a render of frame n
+        // shows what the file's frame n shows)
+        setTime(current, duration, fps = 30) {
             slider.max = duration || 1;
+            slider.step = 1 / fps;
             if (!scrubbing) slider.value = current;
-            time.textContent = `${current.toFixed(1)} / ${duration.toFixed(1)}\u00a0s`;
+            time.textContent = t('animation.frames', { current: Math.round(current * fps), total: Math.round(duration * fps) });
         },
         setClips(names, index) {
             clips.replaceChildren(...names.map((n, i) => new Option(n || t('animation.clipName', { n: i + 1 }), i)));
