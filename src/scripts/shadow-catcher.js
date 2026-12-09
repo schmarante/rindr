@@ -18,6 +18,9 @@
 //   bounce   = colour bleeding: x = strength (0 = off, scales the bounce seen by the camera), y = π / E_total –
 //              every ground hit sends a ray upwards; where it hits the model the path continues with the albedo
 //              HDRI floor colour × y (≤ 0.9), so the model's light tints the ground, over all bounces
+//   floor    = what reflections see of the ground: w 0 – the HDRI below the horizon (dome floor); w 1 – rgb, the floor
+//              in the colour the camera sees it (the plain backdrop, linear) × its shadow – a MAX Matte/Shadow floor
+//              (reference renders: the metal's reflection pattern fits a uniform floor of about that brightness best)
 import * as THREE from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { getLights } from 'three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js';
@@ -28,6 +31,7 @@ export const SHADOW_CATCHER = {
     lights: uniform(new THREE.Vector4()),
     lights2: uniform(new THREE.Vector4()),
     bounce: uniform(new THREE.Vector4()),
+    floor: uniform(new THREE.Vector4()),
 };
 playerUniforms(SHADOW_CATCHER);   // each player's own shadow catcher (player-slots.js)
 
@@ -40,9 +44,11 @@ const luminance = c => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
  * @param {{ enabled: boolean, strength?: number, bounce?: number, environmentShadow?: boolean }} o  bounce = colour bleeding
  *   strength (0 = off); environmentShadow false: only the lamps cast shadow – the HDRI's light counts as arriving
  *   everywhere: (E_env + E_lamps · V) / E_total = mix(1, V_lamps, E_lamps / E_total), i.e. the lamps alone with the strength
- *   scaled by their share (a MAX Matte/Shadow floor receives the shadows of lights only)
+ *   scaled by their share (a MAX Matte/Shadow floor receives the shadows of lights only); reflectedFloor (linear colour or
+ *   null): the ground in reflections in this colour × its shadow instead of the HDRI below the horizon
  */
-export function updateShadowCatcher(scene, envIrradiance, { enabled, strength = 1, bounce = 1, point = new THREE.Vector3(), environmentShadow = true }) {
+export function updateShadowCatcher(scene, envIrradiance, { enabled, strength = 1, bounce = 1, point = new THREE.Vector3(), environmentShadow = true, reflectedFloor = null }) {
+    SHADOW_CATCHER.floor.value.set(reflectedFloor?.r ?? 0, reflectedFloor?.g ?? 0, reflectedFloor?.b ?? 0, reflectedFloor ? 1 : 0);
     let eEnv = scene.environment && envIrradiance ? luminance(envIrradiance) * scene.environmentIntensity : 0;
     if (!environmentShadow) {
         const eLamps = getLights(scene).slice(0, MAX_LIGHTS).reduce((s, light) => s + irradianceAt(light, point) * luminance(light.color), 0);

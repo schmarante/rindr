@@ -29,6 +29,8 @@ export function createEnvironment(ctx) {
         groundBounce: 1,     // colour bleeding: light of the model onto the ground (HQ only), 0 = off, 1 = matte ground
         groundEnvShadow: true, // the HDRI casts shadow too (HQ); off = shadows of the lamps only, the HDRI's light counts as
                              // unshadowed (a MAX Matte/Shadow floor – mesh-importer.js maxStudio)
+        groundReflectBackdrop: false, // reflections see the ground in the backdrop's colour with its shadow (HQ, HDRI not shown);
+                             // off = the HDRI below the horizon (a MAX Matte/Shadow floor: on)
         // ground reflection + bad weather (ground-reflection.js, path tracer only) – on the same disc, also without the shadow
         reflection: false,
         reflectionStrength: 0.5,
@@ -174,6 +176,9 @@ export function createEnvironment(ctx) {
             ground.shadow = this.ground;
             ground.bounce = this.groundBounce;
             ground.envShadow = this.groundEnvShadow;
+            // the ground in reflections in the backdrop's colour (its mean, as scene radiance) instead of the HDRI below the horizon
+            const ramp = this.groundReflectBackdrop && !showHdri ? backdropLook()?.ramp : null;
+            ground.reflectedFloor = ramp ? rampMean(ramp) : null;
             GROUND_SURFACE.params.value.set(this.reflection ? this.reflectionStrength : 0, this.reflectionBlur, this.wet ? 1 : 0, this.puddles);
             GROUND_SURFACE.params2.value.set(Math.max(this.puddleSize * this.modelSize, 1e-6), this.centerX, this.centerZ, showHdri ? 1 : 0);
             // ground disc: ring spacing relative to the model size (pure tessellation, no projection any more)
@@ -197,4 +202,11 @@ export function createEnvironment(ctx) {
         },
     };
     return environment;
+}
+
+// mean colour of a backdrop ramp (backgroundRamp: rgb triples, scene radiance)
+function rampMean(ramp) {
+    const c = new THREE.Color(0, 0, 0), n = ramp.length / 3;
+    for (let i = 0; i < ramp.length; i += 3) { c.r += ramp[i]; c.g += ramp[i + 1]; c.b += ramp[i + 2]; }
+    return c.multiplyScalar(1 / n);
 }

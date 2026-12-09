@@ -146,11 +146,13 @@ export function extrude(splines, { amount = 0, segments = 1, capStart = true, ca
     const dz = amount / segs, up = amount >= 0;
     for (const { closed, pts } of outlines) {
         const n = pts.length, edges = closed ? n : n - 1;
-        // normal of each edge (in the plane): edge direction × Z
+        // normal of each edge (in the plane): edge direction × Z – the same side for both extrusion directions (a negative
+        // amount only turns the winding, which keeps the faces facing that side; a flipped shading normal there made
+        // reflections pass through the surface – bright cooler fins in a studio test file)
         const en = [];
         for (let i = 0; i < edges; i++) {
             const d = sub(pts[(i + 1) % n].p, pts[i].p);
-            en.push(norm(up ? [d[1], -d[0], 0] : [-d[1], d[0], 0]));
+            en.push(norm([d[1], -d[0], 0]));
         }
         const at = (i, e) => {   // normal at point i on edge e
             const prev = closed ? (i - 1 + edges) % edges : i - 1;

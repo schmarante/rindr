@@ -2170,6 +2170,7 @@
                 "softness": "Boden-Weichheit",
                 "bounce": "Farbübertrag",
                 "envShadow": "Schatten vom HDRI",
+                "reflectBackdrop": "Boden in Spiegelungen",
                 "lightBoost": "Licht-Boost"
             },
             "dome": "Boden abflachen",
@@ -2182,6 +2183,8 @@
             "bounce": "Farbübertrag",
             "envShadow": "Schatten vom HDRI",
             "envShadowTitle": "Auch das HDRI wirft Schatten (nur HQ); aus: nur die Lampen",
+            "reflectBackdrop": "Spiegelbild: Boden in Hintergrundfarbe",
+            "reflectBackdropTitle": "Spiegelungen zeigen den Boden in der Hintergrundfarbe mit seinem Schatten (nur HQ); aus: das HDRI unter dem Horizont",
             "ownHdris": "Eigene (HDRI-Editor)",
             "newHdri": "+ Neues HDRI…",
             "newHdriTitle": "Eigenes HDRI im HDRI-Editor anlegen (Vorlage: Studio)",

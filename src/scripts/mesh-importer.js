@@ -1541,11 +1541,12 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             built.set(i, mat);
             return mat;
         };
-        // material of a face group: Multi/Sub-Object → sub-material by material ID (wraps like MAX)
+        // material of a face group: Multi/Sub-Object → sub-material by material ID (wraps like MAX over all its slots,
+        // the empty ones included); an empty slot → null (the node's wire colour, as without a material)
         const resolve = (i, id) => {
             const m = scene.materials[i];
-            if (m?.kind === 'multi') return m.sub.length ? resolve(m.sub[id % m.sub.length], id) : null;
-            return threeMaterial(i);
+            if (m?.kind === 'multi') return m.sub.length && m.sub[id % m.sub.length] >= 0 ? resolve(m.sub[id % m.sub.length], id) : null;
+            return i >= 0 ? threeMaterial(i) : null;
         };
         const wire = new Map();   // no material: the object's wire colour (as in MAX' viewport)
         const wireMaterial = c => {
@@ -1599,7 +1600,7 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             }
             const matrix = new THREE.Matrix4().multiplyMatrices(toMm, objectMatrix).toArray();
             for (const { gi, material } of gis) {
-                const src = m.material >= 0 ? resolve(m.material, material) : (m.wireColor ? wireMaterial(m.wireColor) : null);
+                const src = (m.material >= 0 ? resolve(m.material, material) : null) ?? (m.wireColor ? wireMaterial(m.wireColor) : null);
                 // on a hidden layer: hidden in the Scene Graph (viewer.js hideFromFile), can be shown
                 meshes.push({ geometry: gi, matrix, materialId: materialId(src), name: m.name, node: ours[k], instance, key: `${instance}/${material}`, ...(m.hidden ? { hidden: true } : {}) });
                 meshNode.push(k);

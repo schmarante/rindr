@@ -5,7 +5,7 @@
 						// chosen by its share of the unshadowed irradiance), one shadow ray, result 0 or 1 – the
 						// mean over the samples is exactly (irradiance with occluders) / (irradiance without).
 						// Seen in reflections (bounce > 0) it shows the dome floor (environment colour via
-						// domeDirection) with the shadow – like a geometry dome. Without MIS: next
+						// domeDirection) with the shadow – like a geometry dome – or (floor.w) the backdrop colour. Without MIS: next
 						// event estimation never reaches it (its shadow rays are blocked by the catcher), so the
 						// light from below comes only through these hits.
 						if ( materialInfo.matte != 0 ) {
@@ -116,7 +116,10 @@
 
 								} else {
 
-									scBase = ${ clampPathContributionFunc }( ${ sampleEnvColor }( scLookup ).rgb * scShadow * scSurf.z * throughputColor, bounce );
+									// seen in a reflection: the HDRI below the horizon (dome floor), or – floor.w – the floor in
+									// the colour the camera sees it (the backdrop) with its shadow, like the matte floor of a MAX file
+									let scFloor = select( ${ sampleEnvColor }( scLookup ).rgb, ${ __SC.floor }.rgb, ${ __SC.floor }.w > 0.5 );
+									scBase = ${ clampPathContributionFunc }( scFloor * scShadow * scSurf.z * throughputColor, bounce );
 									resultColor += vec4f( scBase * ( 1.0 - scSurf.x ), 0.0 );
 
 								}

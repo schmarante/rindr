@@ -517,6 +517,8 @@ export async function describeMax(buffer, gunzip) {
     const pFloat = (P, id, d) => { const p = P.get(id); return p && p.end - p.at >= 4 && !isColor(p.type) ? sc.dv.getFloat32(p.at, true) : d; };
     const pInt = (P, id, d) => { const p = P.get(id); return p && p.end - p.at >= 4 ? sc.dv.getInt32(p.at, true) : d; };
     const pColor = (P, id) => { const p = P.get(id); return p && isColor(p.type) && p.end - p.at >= 12 ? [0, 1, 2].map(k => sc.dv.getFloat32(p.at + k * 4, true)) : null; };
+    // number of entries of a table parameter (type with 0x800 – u32 count, then the entries) of parameter block i
+    const tabCount = (i, id) => { const p = paramBlock(i).get(id); return p && (p.type & 0x800) && p.end - p.at >= 4 ? sc.dv.getUint32(p.at, true) : 0; };
     // texture of a map (Bitmap: file name via the asset GUID); other maps → null
     // texture of a map (Bitmap): file name via the asset GUID (0x1260 > 0x0002 in its parameter block → FileAssetMetaData3)
     // or, in older files without that stream (MAX 2009), the path in the parameter block's bitmap info (0x0003 > 0x1230);
@@ -573,8 +575,13 @@ export async function describeMax(buffer, gunzip) {
         materialOf.set(i, index);
         if (id === CLASS.multiSub) {
             m.kind = 'multi';
-            const slots = [...refs(i)].filter(([s, x]) => s > 0 && classOf(x)?.superId === 0xc00).sort((a, b) => a[0] - b[0]);
-            m.sub = slots.map(([, x]) => material(x));
+            // sub-materials by slot (reference slot n = sub n − 1), empty slots kept as -1: the parameter block's material
+            // list (param 0) can be longer than the filled slots (a Multi/Sub with 10 entries of which 3 are set) – a
+            // face's ID picks its slot modulo that count; compacting the filled ones shifted every slot after a gap
+            const slots = [...refs(i)].filter(([s, x]) => s > 0 && classOf(x)?.superId === 0xc00);
+            const count = Math.max(tabCount(ref(i, 0), 0), ...slots.map(([s]) => s));
+            m.sub = new Array(count).fill(-1);
+            for (const [s, x] of slots) m.sub[s - 1] = material(x);
         } else if (id === CLASS.physical) {
             // Physical Material parameter ids (order of its parameter block)
             const pb = ref(i, 0), P = paramBlock(pb);
@@ -1334,7 +1341,9 @@ export function buildMaxGeometry(described, g) {
     else {
         raw = readFaces(sc, objects[entry.object], entry.poly);
         if (raw && onlyNormal) for (const op of entry.stack) if (op.type === 'normal') normalFaces(raw.P, raw.tri, op, raw.tuv);
-        if (raw) raw.cornerN = creaseCornerNormals(raw.P, raw.tri);   // smoothing by angle (30°), not the file's groups
+        // smoothing by angle (30°), not the file's groups; normals stored in the file (CAD imports) win where they exist –
+        // what MAX shows (the angle rule tilted the corners of long thin triangles towards chamfers within 30°: streaks)
+        if (raw) raw.cornerN = fileNormals(raw, creaseCornerNormals(raw.P, raw.tri), !entry.stack?.some(op => op.type === 'normal'));
     }
     if (!raw || !raw.tri.length) return [];
     const { P, tri, tuv, uvs, mat } = raw;
@@ -1527,6 +1536,31 @@ function readUnwrap(sc, { tv, fc, pts }) {
 
 // Normal per corner of raw faces: explicit normal, otherwise the faces at the vertex sharing a smoothing group
 // with the corner's face (none: flat)
+/**
+ * Explicit normals of the file (0x23a0, per corner) over the angle-smoothed ones `CN`: only for a mesh as stored (no
+ * modifier moved or turned its faces) and only where the stored normal lies on the face's side (≥ 0.2 along its
+ * normal – a broken one keeps the computed normal). CN is changed in place.
+ */
+function fileNormals({ P, tri, normals: NS, normalIndex: NI }, CN, asStored) {
+    if (!asStored || !NI || !NS) return CN;
+    for (let f = 0; f < tri.length / 3; f++) {
+        const a = tri[f * 3] * 3, b = tri[f * 3 + 1] * 3, c = tri[f * 3 + 2] * 3;
+        const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+        const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+        const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+        const fl = Math.hypot(fx, fy, fz);
+        if (!(fl > 0)) continue;
+        for (let k = 0; k < 3; k++) {
+            const i = f * 3 + k, ni = NI[i];
+            if (ni === 0xffffffff) continue;
+            const nx = NS[ni * 3], ny = NS[ni * 3 + 1], nz = NS[ni * 3 + 2], nl = Math.hypot(nx, ny, nz);
+            if (!(nl > 0) || (nx * fx + ny * fy + nz * fz) / (nl * fl) < 0.2) continue;
+            CN[i * 3] = nx / nl; CN[i * 3 + 1] = ny / nl; CN[i * 3 + 2] = nz / nl;
+        }
+    }
+    return CN;
+}
+
 function cornerNormals({ P, tri, sg, normals: NS, normalIndex: NI }) {
     const nv = P.length / 3, nf = tri.length / 3;
     const CN = new Float32Array(tri.length * 3);

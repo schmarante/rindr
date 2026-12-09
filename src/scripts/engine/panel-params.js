@@ -23,7 +23,7 @@ const copy = v => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const ENV_FULL = new Set(['on', 'ground', 'background', 'backdrop']);
 const ENV_GEOMETRY = new Set(['groundRadius', 'groundSoftness']);
 const ENV_KEYS = ['on', 'hdri', 'intensity', 'lightBoost', 'background', 'backdrop', 'mirror', 'ground', 'groundRadius', 'groundSoftness',
-    'groundBounce', 'groundEnvShadow', 'dome', 'domeShift', 'groundHeight', 'domeRadius', 'reflection', 'reflectionStrength', 'reflectionBlur', 'wet',
+    'groundBounce', 'groundEnvShadow', 'groundReflectBackdrop', 'dome', 'domeShift', 'groundHeight', 'domeRadius', 'reflection', 'reflectionStrength', 'reflectionBlur', 'wet',
     'puddles', 'puddleSize'];
 const DOF_KEYS = ['enabled', 'fStop', 'focusDistance', 'blades', 'autoFocus', 'showPlane', 'focusSet'];
 const LOOK_KEYS = ['temperature', 'tint', 'contrast', 'saturation'];

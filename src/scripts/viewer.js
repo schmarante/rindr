@@ -7206,7 +7206,8 @@ export async function createPlayer(options = {}) {
     // only, no colour bleeding), `backdrop` – a plain colour behind everything (the HDRI lights but is not seen), `rotation`
     // / `mirror` of the panorama; `keep` – its HDR is missing: floor and backdrop only, RINDR's HDRI and lights stay
     async function applyImportedEnvironment(env) {
-        Object.assign(environment, { ground: !!env.floor?.shadow, reflection: false, wet: false, dome: false, groundEnvShadow: !env.floor?.matte });
+        Object.assign(environment, { ground: !!env.floor?.shadow, reflection: false, wet: false, dome: false, groundEnvShadow: !env.floor?.matte,
+            groundReflectBackdrop: !!(env.floor?.matte && env.backdrop) });
         if (env.floor?.matte) environment.groundBounce = 0;
         if (env.backdrop) environment.backdrop = { type: 'solid', colors: [env.backdrop], look: { curve: 'none', exposure: 1 } };
         if (env.keep) {

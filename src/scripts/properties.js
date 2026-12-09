@@ -634,7 +634,10 @@ export class PropertiesPanel {
             // off: shadows of the lamps only, the HDRI's light unshadowed (HQ – a MAX Matte/Shadow floor)
             this._checkRow(t('properties.environment.envShadow'), t('properties.environment.envShadowTitle'), env.groundEnvShadow,
                 v => tracked(t('properties.environment.undo.envShadow'), null, 'groundEnvShadow')(v)),
-        ]);
+            // reflections see the ground in the backdrop's colour (HQ – a MAX Matte/Shadow floor), else the HDRI below the horizon
+            !env.background && this._checkRow(t('properties.environment.reflectBackdrop'), t('properties.environment.reflectBackdropTitle'), env.groundReflectBackdrop,
+                v => tracked(t('properties.environment.undo.reflectBackdrop'), null, 'groundReflectBackdrop')(v)),
+        ].filter(Boolean));
         // flattened ground: HDRI height, floor height (distortion), sphere size (= where the floor ends)
         section('env-dome', 'dome', () => [
             range('domeShift', 'properties.environment.height', 'properties.environment.undo.height', 'env-dome-shift', -0.5, 0.9, 0.01),

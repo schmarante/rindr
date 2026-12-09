@@ -2170,6 +2170,7 @@
                 "softness": "Floor softness",
                 "bounce": "Colour bleeding",
                 "envShadow": "Shadow from the HDRI",
+                "reflectBackdrop": "Floor in reflections",
                 "lightBoost": "Light boost"
             },
             "dome": "Flatten ground",
@@ -2182,6 +2183,8 @@
             "bounce": "Colour bleeding",
             "envShadow": "Shadow from the HDRI",
             "envShadowTitle": "The HDRI casts shadow too (HQ only); off: the lamps only",
+            "reflectBackdrop": "Reflected floor in background colour",
+            "reflectBackdropTitle": "Reflections show the floor in the background colour with its shadow (HQ only); off: the HDRI below the horizon",
             "ownHdris": "Custom (HDRI editor)",
             "newHdri": "+ New HDRI…",
             "newHdriTitle": "Create a custom HDRI in the HDRI editor (template: studio)",
