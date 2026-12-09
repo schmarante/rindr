@@ -575,7 +575,7 @@ export async function describeMax(buffer, gunzip) {
     // and concave, 1 convex only, 2 concave only), 0x0a radius; 0x07/0x08 on in every file seen (one of them "same
     // object only" – rounding only along edges of the object itself, what RINDR does anyway). Older versions without
     // 0x0a round with the world width. Ids from files and material libraries (all with radius = world width).
-    // amount = the bump slot's amount (1 = full; kept for reference – RINDR's rounding has no strength)
+    // amount = the bump slot's amount (1 = full) – RINDR's edgeStrength (it scales the tilt like the bump)
     const edgeRounding = (i, amount = 1) => {
         if (i < 0 || idOf(i) !== CLASS.edgesTex) return null;
         const pb = [...refs(i).values()].find(x => classOf(x)?.superId === 0x82);

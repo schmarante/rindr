@@ -1,9 +1,10 @@
 // Rounded edges (shading only): within a radius around sharp edges the shading normal turns towards the neighbouring
 // face as if the edge were a fillet – the geometry and the silhouette stay sharp. Material parameter `edgeRadius`
-// (scene units, mm for CAD; 0 = off), `edgeConcave` (inner edges too).
+// (scene units, mm for CAD; 0 = off), `edgeStrength` (0…1, scales the tilt like a bump amount), `edgeConcave` (inner
+// edges too).
 //
 // Raster and path tracer evaluate the same WGSL function (EDGE_WGSL) on the same data – they agree exactly:
-//   - per geometry a block of precomputed data (edges-build.js, in a worker – edges-worker.js): the sharp edge
+//   - per geometry a block of precomputed data (edges-build.js, in workers – edges-worker.js): the sharp edge
 //     segments with the normals of both sides, and per vertex the list of segments that can reach the triangles
 //     this vertex is the first (provoking) vertex of. All blocks live in one storage buffer (EDGE_DATA); a geometry's
 //     block start is its "base" (raster: per-object uniform; path tracer: a spare field of its transform)
@@ -18,6 +19,8 @@ import { storage, uniform, varying, vertexIndex, positionGeometry, normalGeometr
     dFdx, dFdy, vec3, float, select, faceDirection } from 'three/tsl';
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { EDGE_SHAPE } from './edges-build.js';
+import { workersWithin } from '../memory-budget.js';
+import { debugLog } from '../log.js';
 
 export const EDGE_NONE = 0xffffffff;   // base of a geometry without data
 const MAX_LIST = 48;                  // segments per list the shader looks at
@@ -33,10 +36,11 @@ export const EDGE_DATA = storage(new THREE.StorageBufferAttribute(new Float32Arr
 
 /**
  * Normal of a point near sharp edges, object space. p, n = position and interpolated normal; vertex = the triangle's
- * first vertex; base = block start (EDGE_NONE: none); radius = fillet radius in object units, < 0 = convex edges only.
+ * first vertex; base = block start (EDGE_NONE: none); radius = fillet radius in object units, < 0 = convex edges only;
+ * strength = scale of the tilt (a bump amount: the slope of the fillet's height field, 1 = the full fillet).
  */
 export const EDGE_WGSL = wgslTagFn/* wgsl */`
-    fn rindrEdgeNormal( p: vec3f, n: vec3f, vertex: u32, base: u32, radius: f32 ) -> vec3f {
+    fn rindrEdgeNormal( p: vec3f, n: vec3f, vertex: u32, base: u32, radius: f32, strength: f32 ) -> vec3f {
 
         let nn = normalize( n );
         if ( base == ${ EDGE_NONE }u || radius == 0.0 ) {
@@ -46,16 +50,17 @@ export const EDGE_WGSL = wgslTagFn/* wgsl */`
         }
         let r = abs( radius );
         let concave = radius > 0.0;
-        let tv = ${ EDGE_DATA }[ base + vertex / 2u ];
+        // vertex table and list entries hold integers as their bits (edges-build.js)
+        let tv = bitcast<vec4u>( ${ EDGE_DATA }[ base + vertex / 2u ] );
         let info = select( tv.xy, tv.zw, ( vertex & 1u ) == 1u );
-        let start = u32( info.x );
-        let count = min( u32( info.y ), ${ MAX_LIST }u );
+        let start = info.x;
+        let count = min( info.y, ${ MAX_LIST }u );
         var tilt = vec3f( 0.0 );
         for ( var i = 0u; i < count; i ++ ) {
 
             let s = start + i;
-            let slot = ${ EDGE_DATA }[ base + s / 4u ];
-            let rec = base + u32( slot[ s % 4u ] );
+            let slot = bitcast<vec4u>( ${ EDGE_DATA }[ base + s / 4u ] );
+            let rec = base + slot[ s % 4u ];
             let r0 = ${ EDGE_DATA }[ rec ];
             let r1 = ${ EDGE_DATA }[ rec + 1u ];
             let r2 = ${ EDGE_DATA }[ rec + 2u ];
@@ -94,7 +99,8 @@ export const EDGE_WGSL = wgslTagFn/* wgsl */`
             let other = select( na, nb, da >= db );
             let c = clamp( dot( own, other ), - 1.0, 1.0 );
             let half = 0.5 * acos( c );
-            let band = r * min( tan( half ), ${ f(EDGE_SHAPE.tanMax) } );
+            // at most half the narrower side's width (|c1| - 1, edges-build.js: strips between two edges, slivers)
+            let band = min( r * min( tan( half ), ${ f(EDGE_SHAPE.tanMax) } ), length( c1 ) - 1.0 );
             let perp = other - own * c;
             let pl = length( perp );
             if ( d >= band || pl < 1e-6 ) {
@@ -107,7 +113,7 @@ export const EDGE_WGSL = wgslTagFn/* wgsl */`
             tilt += perp * ( sphi * inverseSqrt( max( 1.0 - sphi * sphi, 1e-6 ) ) / pl );
 
         }
-        return normalize( nn + tilt );
+        return normalize( nn + tilt * strength );
 
     }
 `;
@@ -132,16 +138,16 @@ const EDGE_BASE = uniform(EDGE_NONE, 'uint').onObjectUpdate(({ object }) => edge
 
 /**
  * Raster: the view-space normal `normal` (normal maps included) with the edge rounding applied. radius = uniform,
- * world units, < 0 = convex edges only. Object → view via the screen derivatives of the position (works for
- * instanced/batched meshes, whose instance matrix the fragment shader does not know).
+ * world units, < 0 = convex edges only; strength = uniform (0…1). Object → view via the screen derivatives of the
+ * position (works for instanced/batched meshes, whose instance matrix the fragment shader does not know).
  */
-export function edgeNormalView(normal, radius) {
+export function edgeNormalView(normal, radius, strength) {
     const dxo = dFdx(positionGeometry), dyo = dFdy(positionGeometry);
     const dxv = dFdx(positionView), dyv = dFdy(positionView);
     const lo = dxo.dot(dxo).add(dyo.dot(dyo)), lv = dxv.dot(dxv).add(dyv.dot(dyv));
     const scale = lv.div(lo.max(1e-30)).sqrt();   // world/view units per object unit (uniform scale)
     const no = normalGeometry.normalize();
-    const bent = EDGE_WGSL(positionGeometry, no, EDGE_VERTEX, EDGE_BASE, radius.div(scale.max(1e-30)));
+    const bent = EDGE_WGSL(positionGeometry, no, EDGE_VERTEX, EDGE_BASE, radius.div(scale.max(1e-30)), strength);
     // bent = a·dxo + b·dyo + c·no  →  view: (a·dxv + b·dyv) / scale + c·normalViewGeometry
     const cyn = dyo.cross(no), cnx = no.cross(dxo), cxy = dxo.cross(dyo);
     const det = dxo.dot(cyn);
@@ -163,28 +169,51 @@ function maxScale(m) {
     return Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10])) || 1;
 }
 
-function readXYZ(attr) {
-    if (!attr) return null;
-    if (!attr.isInterleavedBufferAttribute && attr.itemSize === 3 && attr.array instanceof Float32Array) return attr.array.slice();
-    const out = new Float32Array(attr.count * 3);
-    for (let i = 0; i < attr.count; i++) { out[i * 3] = attr.getX(i); out[i * 3 + 1] = attr.getY(i); out[i * 3 + 2] = attr.getZ(i); }
+// shared = into a SharedArrayBuffer (one copy for all workers of a split build – cross-origin isolated pages only)
+function copyOf(array, shared) {
+    if (!shared) return array.slice();
+    const out = new array.constructor(new SharedArrayBuffer(array.byteLength));
+    out.set(array);
     return out;
 }
 
+function readXYZ(attr, shared) {
+    if (!attr) return null;
+    if (!attr.isInterleavedBufferAttribute && attr.itemSize === 3 && attr.array instanceof Float32Array) return copyOf(attr.array, shared);
+    const out = new Float32Array(attr.count * 3);
+    for (let i = 0; i < attr.count; i++) { out[i * 3] = attr.getX(i); out[i * 3 + 1] = attr.getY(i); out[i * 3 + 2] = attr.getZ(i); }
+    return shared ? copyOf(out, true) : out;
+}
+
+// workers: geometries are built side by side, one from SPLIT triangles by several workers (the flood – the expensive
+// part – split among them); as many as the memory budget allows (docs/memory.md), at most half the cores, 4
+const SPLIT = 400_000;
+const WORKER_BYTES = 256 * 2 ** 20;
+const BYTES_PER_TRIANGLE = 120;   // a worker's arrays for a geometry it prepares (topology, lists, input copies)
+
 export class EdgeSystem {
-    /** @param {() => THREE.Object3D[]} getRoots  model roots */
-    constructor(getRoots) {
+    /**
+     * @param {() => THREE.Object3D[]} getRoots  model roots
+     * @param {() => number|undefined} [maxBytes]  largest storage buffer the device binds (all blocks share one)
+     */
+    constructor(getRoots, maxBytes) {
         this.getRoots = getRoots;
+        this.maxBytes = maxBytes;
         this._scan = true;
         this._need = new Map();      // geometry → radius in its own units (most of its meshes)
         this._queue = [];
-        this._busy = false;
-        this._worker = null;
-        this._jobs = new Map();
+        this._running = 0;           // builds in flight
+        this._workers = null;        // [{ worker, idle }] (false: no workers – built on the main thread)
+        this._jobs = new Map();      // message id → handler
         this._jobId = 0;
         this.onChange = null;        // (rebuild) – new data; rebuild = triangle corners rotated (path tracer scene)
         this.stats = { geometries: 0, vec4: 0, buildMs: 0 };
         systems.add(this);
+    }
+
+    /** builds in flight or waiting */
+    get busy() {
+        return this._running > 0 || this._queue.length > 0;
     }
 
     /** materials, assignments or the model changed – search again on the next update */
@@ -221,23 +250,60 @@ export class EdgeSystem {
         this._next();
     }
 
+    _pool() {
+        if (this._workers === null) {
+            const cores = globalThis.navigator?.hardwareConcurrency || 4;
+            const size = workersWithin(WORKER_BYTES, 0, Math.max(1, Math.min(4, Math.floor(cores / 2))));
+            this._workers = [];
+            try {
+                for (let i = 0; i < size; i++) {
+                    const worker = new Worker(new URL('./edges-worker.js', import.meta.url), { type: 'module', name: 'edges' });
+                    worker.onmessage = ({ data }) => this._jobs.get(data.id)?.(data);
+                    this._workers.push({ worker, idle: true });
+                }
+            } catch {
+                for (const w of this._workers) w.worker.terminate();
+                this._workers = false;
+            }
+        }
+        return this._workers;
+    }
+
+    // start what the idle workers can take, in order: a big geometry waits until enough of them are idle
     _next() {
-        if (this._busy || !this._queue.length) return;
-        const { geometry, radius } = this._queue.shift();
-        const rec = RECORDS.get(geometry);
-        if (!this._need.has(geometry)) { rec.pending = false; this._next(); this._settle(); return; }
-        this._busy = true;
+        const pool = this._pool();
+        while (this._queue.length) {
+            const { geometry, radius } = this._queue[0];
+            const rec = RECORDS.get(geometry);
+            if (!this._need.has(geometry)) { this._queue.shift(); rec.pending = false; continue; }
+            const triangles = geometry.index ? geometry.index.count / 3 : geometry.attributes.position.count / 3;
+            let parts = 1;
+            if (pool) {
+                const idle = pool.filter(w => w.idle);
+                const want = triangles >= SPLIT ? Math.min(pool.length, Math.ceil(triangles / SPLIT), workersWithin(triangles * BYTES_PER_TRIANGLE, 0, pool.length)) : 1;
+                if (idle.length < want && (this._running || !idle.length)) return;
+                parts = Math.min(want, idle.length);
+            } else if (this._running) return;
+            this._queue.shift();
+            this._build(geometry, radius, rec, parts);
+        }
+        this._settle();
+    }
+
+    _build(geometry, radius, rec, parts) {
+        this._running++;
+        const shared = parts > 1 && !!globalThis.crossOriginIsolated;
         const input = {
-            positions: readXYZ(geometry.attributes.position),
-            normals: readXYZ(geometry.attributes.normal),
-            index: geometry.index ? geometry.index.array.slice() : null,
+            positions: readXYZ(geometry.attributes.position, shared),
+            normals: readXYZ(geometry.attributes.normal, shared),
+            index: geometry.index ? copyOf(geometry.index.array, shared) : null,
             radius, rotate: !rec.rotated,
         };
         const indexVersion = geometry.index?.version;
-        this._run(input).then(result => {
+        const done = () => { this._running--; this._next(); };
+        this._run(input, parts).then(result => {
             rec.pending = false;
-            this._busy = false;
-            if (geometry.index && geometry.index.version !== indexVersion) { this._enqueue(geometry, radius); return; }   // changed meanwhile
+            if (geometry.index && geometry.index.version !== indexVersion) { this._enqueue(geometry, radius); done(); return; }   // changed meanwhile
             let rebuild = false;
             if (result.index) {
                 geometry.index.array.set(result.index);
@@ -250,14 +316,11 @@ export class EdgeSystem {
             this.stats.buildMs += result.stats.ms;
             this._dirty = true;
             this._rebuild ||= rebuild;
-            this._next();
-            this._settle();
+            done();
         }, err => {
             console.warn('[edges] build failed:', err);
             rec.pending = false;
-            this._busy = false;
-            this._next();
-            this._settle();
+            done();
         });
     }
 
@@ -265,35 +328,74 @@ export class EdgeSystem {
     // scene) – one repack per finished block meant a full scene rebuild and a new storage buffer per geometry (a CAD
     // model with ~100 geometries: ~100 rebuilds within a minute, an HQ render restarting all the time)
     _settle() {
-        if (!this._busy && !this._queue.length) this._repack();
+        if (!this._running && !this._queue.length) this._repack();
     }
 
-    _run(input) {
-        if (!this._worker) {
-            try {
-                this._worker = new Worker(new URL('./edges-worker.js', import.meta.url), { type: 'module', name: 'edges' });
-                this._worker.onmessage = ({ data }) => {
-                    const job = this._jobs.get(data.id);
-                    this._jobs.delete(data.id);
-                    if (data.error) job?.reject(new Error(data.error)); else job?.resolve(data.result);
-                };
-            } catch {
-                this._worker = false;
-            }
-        }
-        if (!this._worker) return import('./edges-build.js').then(m => m.buildEdgeData(input));
+    // one geometry on `parts` idle workers (1: whole; more: each floods its part, the first assembles)
+    _run(input, parts) {
+        const pool = this._workers;
+        if (!pool) return import('./edges-build.js').then(m => m.buildEdgeData(input));
+        const workers = pool.filter(w => w.idle).slice(0, parts);
+        for (const w of workers) w.idle = false;
         const id = ++this._jobId;
         return new Promise((resolve, reject) => {
-            this._jobs.set(id, { resolve, reject });
-            const transfer = [input.positions.buffer, input.index?.buffer, input.normals?.buffer].filter(Boolean);
-            this._worker.postMessage({ id, input }, transfer);
+            const floods = [];
+            let waiting = workers.length, failed = false;
+            const finish = (fn, value) => {
+                this._jobs.delete(id);
+                for (const w of workers) w.idle = true;
+                fn(value);
+            };
+            const assemble = () => workers[0].worker.postMessage({ id, assemble: floods }, floods.flatMap(f => [f.t.buffer, f.e.buffer, f.d.buffer, f.limits.buffer]));
+            this._jobs.set(id, data => {
+                if (failed) return;
+                if (data.error) {
+                    failed = true;
+                    if (workers.length > 1) workers[0].worker.postMessage({ id, cancel: true });
+                    finish(reject, new Error(data.error));
+                } else if (data.result) finish(resolve, data.result);
+                else {
+                    if (data.flood) floods.push(data.flood);
+                    if (--waiting === 0) assemble();
+                }
+            });
+            if (workers.length === 1) {
+                const transfer = [input.positions.buffer, input.index?.buffer, input.normals?.buffer].filter(Boolean);
+                workers[0].worker.postMessage({ id, input }, transfer);
+                return;
+            }
+            // shared buffers go to every worker as they are; otherwise each gets a copy (the last one the original)
+            const shared = typeof SharedArrayBuffer !== 'undefined' && input.positions.buffer instanceof SharedArrayBuffer;
+            workers.forEach((w, part) => {
+                const last = part === workers.length - 1 && !shared;
+                const transfer = last ? [input.positions.buffer, input.index?.buffer, input.normals?.buffer].filter(Boolean) : [];
+                w.worker.postMessage({ id, input, part, parts: workers.length }, transfer);
+            });
         });
     }
 
     // all blocks of the geometries in use – by every player's system – into one buffer (new bases); onChange when anything
     // changed (every system: the bases of its geometries may have moved)
     _repack() {
-        const list = [...new Set([...systems].flatMap(s => [...s._need.keys()]))].filter(g => RECORDS.get(g)?.data);
+        let list = [...new Set([...systems].flatMap(s => [...s._need.keys()]))].filter(g => RECORDS.get(g)?.data);
+        // the device's binding limit (WebGPU's default 128 MB on many devices): the smallest blocks first, the rest
+        // stays without rounding
+        const limit = (this.maxBytes?.() || 128 * 2 ** 20) / 16;
+        let sum = 0;
+        for (const g of list) sum += RECORDS.get(g).data.length / 4;
+        if (sum > limit) {
+            const fit = new Set();
+            sum = 0;
+            for (const g of [...list].sort((a, b) => RECORDS.get(a).data.length - RECORDS.get(b).data.length)) {
+                const n = RECORDS.get(g).data.length / 4;
+                if (sum + n > limit) break;
+                sum += n;
+                fit.add(g);
+            }
+            if (!this._warned) debugLog('[edges]', list.length - fit.size, 'geometries left without rounded edges: edge data exceeds the device limit');
+            this._warned = true;
+            list = list.filter(g => fit.has(g));
+        }
         const same = list.length === packed.length && list.every((g, i) => g === packed[i]);
         if (same && !this._dirty) return;
         this._dirty = false;

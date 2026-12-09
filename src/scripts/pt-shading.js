@@ -101,7 +101,7 @@ const RINDR_MEMBERS = {
     coatDarkening: 'float', coatAnisotropy: 'float', coatAnisotropyRotation: 'float',
     mediumTint: 'float',   // 1: the glass lobe does not tint (accurate subsurface – the medium brings the colour)
     ...Object.fromEntries(RINDR_MAPS.map(k => [k, 'int'])),
-    rindrPad0: 'int',
+    edgeStrength: 'float',   // rounded edges (edges.js): the tilt's scale – the radius rides in anisotropyRotation
     ...Object.fromEntries(RINDR_MAPS.map(k => [`${k}Transform`, 'mat3'])),
 };
 const LIBRARY_LENGTH = libraryMaterialStruct.getLength();
@@ -496,6 +496,7 @@ export class RindrShadingModel extends GLTFShadingModel {
             floats[at('coatAnisotropy')] = field(m, 'coatAnisotropy', 0);
             floats[at('coatAnisotropyRotation')] = field(m, 'coatAnisotropyRotation', 0);
             floats[at('mediumTint')] = field(m, 'mediumTint', 0);
+            floats[at('edgeStrength')] = field(m, 'edgeStrength', 1);
             for (const key of RINDR_MAPS) {
                 data[at(key)] = this.getTextureDescriptor(m, key);
                 this.writeTextureMatrixToArray(m, key, floats, at(`${key}Transform`));

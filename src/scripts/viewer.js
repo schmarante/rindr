@@ -970,7 +970,7 @@ export async function createPlayer(options = {}) {
     }
     // rounded edges (edges.js): per-geometry edge data (worker) for materials with an edge radius – new data = new
     // material buffers; rotated triangle corners (first build of a geometry) = new path tracer scene
-    const edges = new EdgeSystem(() => [rootGroup, ...extraModels.map(x => x.root)]);
+    const edges = new EdgeSystem(() => [rootGroup, ...extraModels.map(x => x.root)], () => renderer?.backend?.device?.limits?.maxStorageBufferBindingSize);
     edges.onChange = rebuild => {
         wake('edges');   // (its worker's result)
         if (rebuild) { invalidatePathTracing(); updatePathTracingScene(); }
@@ -7427,7 +7427,8 @@ export async function createPlayer(options = {}) {
         history.transaction(t('materials.libraries.assignUndo'), () => {
             for (const entry of materialManager.list) {
                 const m = byName.get(norm(entry.def.name));
-                if (!m || entry.def.libraryId === libraries.libraryPresetId(id, m.id)) continue;
+                // the library's own material in its current revision stays; an older revision's copy is replaced
+                if (!m || (entry.def.libraryId === libraries.libraryPresetId(id, m.id) && entry.def.library?.revision === lib.revision)) continue;
                 const target = materialManager.fromLibrary(libraries.libraryPresetId(id, m.id));
                 if (!target) continue;
                 for (const mesh of allModelMeshes()) if (mesh.material?.userData?.materialId === entry.def.id) assignMaterial(mesh, target.def.id, { force: true, quiet: true });

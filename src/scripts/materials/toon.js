@@ -133,8 +133,9 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         this._marbleColor = own(this, '_marbleColorValue', 'color', new THREE.Color(0.2, 1, 0.45));
         this._marbleScale = own(this, '_marbleScaleValue', 'float', 10);
         this._marbleIntensity = own(this, '_marbleIntensityValue', 'float', 1);
-        this.edges = false;    // cache key (normal node); radius as a uniform
+        this.edges = false;    // cache key (normal node); radius and strength as uniforms
         this._edgeRadius = own(this, '_edgeRadiusValue', 'float', 0);
+        this._edgeStrength = own(this, '_edgeStrengthValue', 'float', 1);
         // OpenPBR extras the path tracer reads (rindr-openpbr in astro.config.mjs): diffuse roughness (EON), coat IOR
         // and colour; the raster tints what lies below the coat with its colour (setupDiffuseColor)
         this.diffuseRoughness = 0;
@@ -170,13 +171,15 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
     }
 
     /**
-     * Rounded edges (edges.js): radius in scene units (mm for CAD; 0 = off), concave (> 0) = inner edges too. Shading
-     * only – the normal turns towards the neighbouring face within the radius. Raster: setupNormal; path tracer:
-     * the signed radius in the stand-in's anisotropyRotation (anisotropy stays 0, so the library ignores it).
+     * Rounded edges (edges.js): radius in scene units (mm for CAD; 0 = off), concave (> 0) = inner edges too, strength
+     * 0…1 scales the normal's tilt (like a bump amount; 0 = off). Shading only – the normal turns towards the
+     * neighbouring face within the radius. Raster: setupNormal; path tracer: the signed radius in the stand-in's
+     * anisotropyRotation (anisotropy stays 0, so the library ignores it), the strength in RINDR's edgeStrength field.
      */
-    setEdges(radius, concave) {
-        const on = radius > 0;
+    setEdges(radius, concave, strength = 1) {
+        const on = radius > 0 && strength > 0;
         this._edgeRadius.value = on ? (concave > 0 ? radius : -radius) : 0;
+        this._edgeStrength.value = on ? Math.min(strength, 1) : 1;
         if (on) this.userData.edges = { radius, concave: concave > 0 };
         else delete this.userData.edges;
         if (on !== this.edges) {
@@ -185,14 +188,15 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         }
         const pt = this.userData.ptStandIn ?? {};
         delete pt.anisotropyRotation;
-        if (on) Object.assign(pt, { anisotropy: 0, anisotropyRotation: this._edgeRadius.value });
+        delete pt.edgeStrength;
+        if (on) Object.assign(pt, { anisotropy: 0, anisotropyRotation: this._edgeRadius.value, edgeStrength: this._edgeStrength.value });
         else delete pt.anisotropy;
         if (Object.keys(pt).length) this.userData.ptStandIn = pt; else delete this.userData.ptStandIn;
     }
 
     setupNormal(builder) {
         const normal = super.setupNormal(builder);
-        return this.edges ? edgeNormalView(normal, this._edgeRadius) : normal;
+        return this.edges ? edgeNormalView(normal, this._edgeRadius, this._edgeStrength) : normal;
     }
 
     /**

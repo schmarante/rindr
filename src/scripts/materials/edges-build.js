@@ -10,27 +10,37 @@
 //    and no gap on the outside. Free ends (a corner where other edges meet) are cut square.
 // 3. Per triangle: the sharp edges whose band can reach it (flood fill from the edge's two triangles over smooth
 //    neighbours, exact segment–triangle distance) – works on coarse CAD meshes where a box face is two triangles.
+//    The same flood measures how far each side's surface reaches across the segment (its triangles clipped to the
+//    segment's slab, largest distance from the edge line): a fillet cannot be wider than half the narrower side – a
+//    strip between two sharp edges (a fine groove, a thin rib, the wall of a tiny step, a sliver triangle folded back
+//    in a CAD tessellation) shares its width between its two edges. Without it the bands of both edges overlapped
+//    (tilts added up: smeared grooves) and a sliver's two edges turned the neighbouring face's normal by up to 90° over
+//    the full band (dark patches along edges).
 // 4. The fragment shader / path tracer only knows its triangle through the provoking (first) vertex: each triangle's
 //    list goes to its first vertex, lists of triangles sharing one first vertex are merged. On the first build the
 //    triangles' corners are rotated (winding kept) so that the lists spread over many vertices – otherwise the
 //    centre of a triangle fan collected every edge of the face.
 //
 // Block layout (vec4 units, relative to the block start, see EDGE_WGSL in edges.js):
-//   [vertex table: (list start, count) per vertex, 2 floats each] [list entries: record index] [records: 6 vec4]
+//   [vertex table: (list start, count) per vertex, 2 words each] [list entries: record index] [records: 6 vec4]
+//   – table and entries are integers stored as their bits (the shader bitcasts them: floats were exact only up to 2^24,
+//   a CAD geometry with 6 million triangles needs ~29 million words), the records floats
 //   record: (p0, c0.x) (p1, c0.y) (c0.z, c1) (na0, nb1.x) (na1, nb1.y) (nb0, nb1.z); c0/c1 = cut plane normals
-//   pointing into the segment, length 2 = concave edge (the shader only tests their sign). The first three vec4
-//   decide whether the point is in reach – the normals are only read then.
+//   pointing into the segment (the shader tests their sign); |c0| = 2: concave edge, |c1| = 1 + the band's limit
+//   (half the narrower side's width, object units). The first three vec4 decide whether the point is in reach – the
+//   normals are only read then.
 
 export const EDGE_SHAPE = {
     sharpAngle: 10,     // normal jump (degrees) from which an edge counts as sharp
     jointAngle: 60,     // consecutive segments turning less than this share a bisector cut (one curved edge)
     tanMax: 2,          // band width = radius × tan(half turning angle), at most radius × tanMax (acute wedges)
     slack: 1.2,         // lists reach a bit further – a bisector domain can extend past the segment's end
-    maxScalars: 1 << 24,   // block size limit (list offsets are stored as floats)
+    maxScalars: 1 << 26,   // block size limit (256 MB; the whole buffer must also fit the device – edges.js _repack)
     perTriangle: 24,       // nearest segments kept per triangle
     perEdge: 4096,         // triangles one segment may reach (fine meshes with a large radius)
     budget: [4e6, 30],     // distance tests per geometry (minimum, per triangle) – beyond that the remaining (shortest)
                            // edges are skipped: meshes full of tiny junk edges stay bounded
+    noLimit: 1e18,         // band limit of an edge whose sides reach past the band (|c1| - 1 in the record)
 };
 export const RECORD_VEC4 = 6;
 
@@ -41,7 +51,16 @@ export const RECORD_VEC4 = 6;
  * @returns {{ data: Float32Array|null, index: Uint32Array|Uint16Array|null, stats: object }}  data = block (null:
  *   no sharp edges or too big), index = rotated index (null: unchanged)
  */
-export function buildEdgeData({ positions, normals, index, radius, rotate }) {
+export function buildEdgeData(input) {
+    const ctx = prepareEdges(input);
+    return assembleEdges(ctx, ctx.E.length ? [floodEdges(ctx, 0, 1)] : []);
+}
+
+// A big geometry is built by several workers (edges-worker.js): each prepares the same edges (deterministic), floods
+// every parts-th of them (floodEdges – the expensive part) and hands its pairs to the one that assembles the block.
+
+/** sharp edges of a geometry, their joints and the mesh topology – everything the flood and the block need */
+export function prepareEdges({ positions, normals, index, radius, rotate }) {
     const t0 = Date.now();
     const nv = positions.length / 3;
     const nt = index ? index.length / 3 : nv / 3;
@@ -95,17 +114,23 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
     // mesh edges between welded positions: half-edge h = t * 3 + k (corner k → k + 1); partner[h] = other half-edge,
     // -1 = open, -2 = more than two triangles
     const partner = new Int32Array(nt * 3).fill(-1);
-    const edgeMap = new Map();
-    for (let t = 0; t < nt; t++) {
-        for (let k = 0; k < 3; k++) {
-            const a = weld[corner(t, k)], b = weld[corner(t, (k + 1) % 3)];
-            if (a === b) { partner[t * 3 + k] = -2; continue; }
-            const key = a < b ? a * nw + b : b * nw + a;
-            const h = t * 3 + k, other = edgeMap.get(key);
-            if (other === undefined) edgeMap.set(key, h);
-            else if (other >= 0 && partner[other] === -1) { partner[other] = h; partner[h] = other; }
-            else { if (other >= 0) { const o = partner[other]; if (o >= 0) partner[o] = -2; partner[other] = -2; } partner[h] = -2; edgeMap.set(key, -1); }
-        }
+    // half-edges by their start position (CSR); the half-edges on one mesh edge = those of its start running to its
+    // end and those of its end running back (a Map keyed by position pairs took 1.6 s for 1.8 million triangles)
+    const fromW = h => weld[corner((h / 3) | 0, h % 3)], toW = h => weld[corner((h / 3) | 0, (h % 3 + 1) % 3)];
+    const hStart = new Int32Array(nw + 1);
+    for (let h = 0; h < nt * 3; h++) { const a = fromW(h); if (a === toW(h)) partner[h] = -2; else hStart[a + 1]++; }
+    for (let w = 0; w < nw; w++) hStart[w + 1] += hStart[w];
+    const hList = new Int32Array(hStart[nw]), hCur = hStart.slice(0, nw);
+    for (let h = 0; h < nt * 3; h++) if (partner[h] !== -2) hList[hCur[fromW(h)]++] = h;
+    const group = [];
+    for (let h = 0; h < nt * 3; h++) {
+        if (partner[h] !== -1) continue;   // degenerate, paired or non-manifold already
+        const a = fromW(h), b = toW(h);
+        group.length = 0;
+        for (let i = hStart[a]; i < hStart[a + 1]; i++) if (toW(hList[i]) === b) group.push(hList[i]);
+        for (let i = hStart[b]; i < hStart[b + 1]; i++) if (toW(hList[i]) === a) group.push(hList[i]);
+        if (group.length === 2) { partner[group[0]] = group[1]; partner[group[1]] = group[0]; }
+        else if (group.length > 2) for (const g of group) partner[g] = -2;
     }
 
     // sharp edges (one per pair of half-edges, stored from the lower half-edge)
@@ -135,7 +160,8 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
         sharpOf[h] = id; sharpOf[g] = id;
     }
     const stats = { triangles: nt, vertices: nv, welded: nw, sharpEdges: E.length };
-    if (!E.length) return { data: null, index: null, stats: { ...stats, ms: Date.now() - t0 } };
+    const ctx = { positions, index, radius, rotate, nv, nt, corner, partner, sharpOf, E, stats, t0 };
+    if (!E.length) return ctx;
 
     // joints: a welded position with exactly two sharp edges that continue each other (same pair of side normals,
     // small turn) → bisector cut; everything else square
@@ -168,7 +194,16 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
         if (!e.c0) e.c0 = u;
         if (!e.c1) e.c1 = [-u[0], -u[1], -u[2]];
     }
+    return ctx;
+}
 
+/**
+ * The triangles every part-th sharp edge (longest first) can reach, with their distance, and the edges' band limits.
+ * @returns {{ t: Int32Array, e: Int32Array, d: Float32Array, limits: Float32Array, tests: number, skipped: number }}
+ *   limits per edge id (-1: not this part's or skipped)
+ */
+export function floodEdges(ctx, part, parts) {
+    const { positions, radius, nt, corner, partner, sharpOf, E } = ctx;
     // triangle neighbours over smooth manifold edges (the flood fill stays on the edge's own surfaces)
     const near = (t, k) => { const g = partner[t * 3 + k]; return g >= 0 && sharpOf[t * 3 + k] < 0 ? (g / 3) | 0 : -1; };
 
@@ -182,36 +217,78 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
         pairsT[np] = t; pairsE[np] = e; pairsD[np++] = d;
     };
     const stamp = new Int32Array(nt).fill(-1);
-    const stack = [];
+    const stack = [], sides = [];
     let tests = 0, skipped = 0;
-    const budget = Math.max(EDGE_SHAPE.budget[0], EDGE_SHAPE.budget[1] * nt);
+    const budget = Math.max(EDGE_SHAPE.budget[0], EDGE_SHAPE.budget[1] * nt) / parts;
+    const limits = new Float32Array(E.length).fill(-1);
     const byLength = E.map((e, id) => id).sort((a, b) => dist2(E[b].p0, E[b].p1) - dist2(E[a].p0, E[a].p1));
-    byLength.forEach(id => {
+    byLength.forEach((id, i) => {
+        if (i % parts !== part) return;
         const e = E[id];
         if (tests > budget) { skipped++; return; }
         const half = 0.5 * Math.acos(Math.max(-1, Math.min(1, e.minDot)));
         const reach = radius * Math.min(Math.tan(half), EDGE_SHAPE.tanMax) * EDGE_SHAPE.slack;
         const sA = (e.h / 3) | 0, sB = (e.g / 3) | 0;
-        for (const s of [sA, sB]) if (stamp[s] !== id) { stamp[s] = id; stack.push(s); }
+        // how far each side's surface reaches across the segment (the flood never crosses the edge itself)
+        const width = [0, 0];
+        let open = false;
+        if (stamp[sA] !== id) { stamp[sA] = id; stack.push(sA); sides.push(0); }
+        if (stamp[sB] !== id) { stamp[sB] = id; stack.push(sB); sides.push(1); }
         let count = 0;
         while (stack.length) {
-            const t = stack.pop();
+            const t = stack.pop(), side = sides.pop();
+            const a = corner(t, 0) * 3, b = corner(t, 1) * 3, c = corner(t, 2) * 3;
             let d = 0;
             if (t !== sA && t !== sB) {
                 tests++;
-                d = segmentTriangleDistance(e.p0, e.p1, positions, corner(t, 0) * 3, corner(t, 1) * 3, corner(t, 2) * 3, reach);
+                // a small triangle: its centre's distance less its size bounds the distance from below – close enough
+                // for the reach and the ranking, a fraction of the exact test's cost (fine CAD meshes: 135 million
+                // tests on 6 million triangles)
+                const cx = (positions[a] + positions[b] + positions[c]) / 3, cy = (positions[a + 1] + positions[b + 1] + positions[c + 1]) / 3,
+                    cz = (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3;
+                const size = Math.sqrt(Math.max(
+                    (positions[a] - cx) ** 2 + (positions[a + 1] - cy) ** 2 + (positions[a + 2] - cz) ** 2,
+                    (positions[b] - cx) ** 2 + (positions[b + 1] - cy) ** 2 + (positions[b + 2] - cz) ** 2,
+                    (positions[c] - cx) ** 2 + (positions[c + 1] - cy) ** 2 + (positions[c + 2] - cz) ** 2));
+                d = size < reach * 0.25 ? Math.max(0, pointSegmentDistance(cx, cy, cz, e.p0, e.p1) - size)
+                    : segmentTriangleDistance(e.p0, e.p1, positions, a, b, c, reach);
                 if (d > reach) continue;
             }
             push(t, id, d);
-            if (++count >= EDGE_SHAPE.perEdge) { stack.length = 0; break; }
+            const x = slabExtent(e.p0, e.p1, positions, a, b, c);
+            if (x > width[side]) width[side] = x;
+            // fine meshes with a large radius: the flood stops early – the width stays unknown (no limit)
+            if (++count >= EDGE_SHAPE.perEdge) { open = true; stack.length = 0; sides.length = 0; break; }
             for (let k = 0; k < 3; k++) {
                 const n = near(t, k);
-                if (n >= 0 && stamp[n] !== id) { stamp[n] = id; stack.push(n); }
+                if (n >= 0 && stamp[n] !== id) { stamp[n] = id; stack.push(n); sides.push(side); }
             }
         }
+        // a side whose surface ends within the reach (at another sharp edge, a sliver's far corner): the fillet takes at
+        // most half of it; reaching past the reach = no limit
+        const narrow = Math.min(width[0], width[1]);
+        limits[id] = open || narrow >= reach ? EDGE_SHAPE.noLimit : narrow / 2;
     });
+    return { t: pairsT.slice(0, np), e: pairsE.slice(0, np), d: pairsD.slice(0, np), limits, tests, skipped };
+}
+
+/** the block from the floods of all parts (any order) */
+export function assembleEdges(ctx, floods) {
+    const { nv, nt, rotate, E, stats, t0 } = ctx;
+    let { index } = ctx;
+    if (!E.length) return { data: null, index: null, stats: { ...stats, ms: Date.now() - t0 } };
+    let np = 0, tests = 0, skipped = 0;
+    for (const f of floods) { np += f.t.length; tests += f.tests; skipped += f.skipped; }
+    const pairsT = new Int32Array(np), pairsE = new Int32Array(np), pairsD = new Float32Array(np);
+    let o = 0;
+    for (const f of floods) {
+        pairsT.set(f.t, o); pairsE.set(f.e, o); pairsD.set(f.d, o);
+        o += f.t.length;
+        for (let id = 0; id < E.length; id++) if (f.limits[id] >= 0) E[id].limit = f.limits[id];
+    }
     stats.tests = tests;
     if (skipped) stats.skippedEdges = skipped;
+    if (floods.length > 1) stats.parts = floods.length;
 
     // per triangle lists (CSR), the nearest perTriangle segments
     const tStart = new Int32Array(nt + 1);
@@ -225,9 +302,18 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
     for (let t = 0; t < nt; t++) {
         let a = tStart[t], b = tStart[t + 1];
         if (b - a > EDGE_SHAPE.perTriangle) {
-            const sorted = Array.from(order.subarray(a, b)).sort((x, y) => pairsD[x] - pairsD[y]);
-            order.set(sorted, a);
-            b = a + EDGE_SHAPE.perTriangle;
+            // the nearest perTriangle to the front (insertion into the sorted head – a full sort per triangle took 16 s
+            // on a 6-million-triangle CAD geometry)
+            const k = EDGE_SHAPE.perTriangle;
+            for (let i = a + 1; i < b; i++) {
+                const x = order[i], dx = pairsD[x];
+                if (i >= a + k && dx >= pairsD[order[a + k - 1]]) continue;
+                let j = Math.min(i, a + k - 1);
+                if (i >= a + k) order[i] = order[j];   // the head's last one drops out
+                for (; j > a && pairsD[order[j - 1]] > dx; j--) order[j] = order[j - 1];
+                order[j] = x;
+            }
+            b = a + k;
         }
         for (let i = a; i < b; i++) tList[w++] = pairsE[order[i]];
         kept[t + 1] = w;
@@ -293,21 +379,21 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
     const total = (recStart + records * RECORD_VEC4) * 4;
     Object.assign(stats, { entries: entries.length, records, maxList, vec4: total / 4 });
     if (total > EDGE_SHAPE.maxScalars) return { data: null, index: outIndex, stats: { ...stats, tooBig: true, ms: Date.now() - t0 } };
-    const data = new Float32Array(total);
+    const data = new Float32Array(total), words = new Uint32Array(data.buffer);
     for (let v = 0; v < nv; v++) {
         if (!listOf[v * 2 + 1]) continue;
-        data[v * 2] = listStart + listOf[v * 2];
-        data[v * 2 + 1] = listOf[v * 2 + 1];
+        words[v * 2] = listStart + listOf[v * 2];
+        words[v * 2 + 1] = listOf[v * 2 + 1];
     }
-    for (let i = 0; i < entries.length; i++) data[listStart + i] = recStart + entries[i] * RECORD_VEC4;
+    for (let i = 0; i < entries.length; i++) words[listStart + i] = recStart + entries[i] * RECORD_VEC4;
     E.forEach((e, id) => {
         const r = used[id];
         if (r < 0) return;
         const o = (recStart + r * RECORD_VEC4) * 4;
-        const s = e.convex ? 1 : 2;
+        const s = e.convex ? 1 : 2, l = 1 + (e.limit ?? EDGE_SHAPE.noLimit);
         const put = (k, v, w) => { data[o + k * 4] = v[0]; data[o + k * 4 + 1] = v[1]; data[o + k * 4 + 2] = v[2]; data[o + k * 4 + 3] = w; };
         put(0, e.p0, e.c0[0] * s); put(1, e.p1, e.c0[1] * s);
-        data[o + 8] = e.c0[2] * s; data[o + 9] = e.c1[0] * s; data[o + 10] = e.c1[1] * s; data[o + 11] = e.c1[2] * s;
+        data[o + 8] = e.c0[2] * s; data[o + 9] = e.c1[0] * l; data[o + 10] = e.c1[1] * l; data[o + 11] = e.c1[2] * l;
         put(3, e.na0, e.nb1[0]); put(4, e.na1, e.nb1[1]); put(5, e.nb0, e.nb1[2]);
     });
     stats.ms = Date.now() - t0;
@@ -316,9 +402,53 @@ export function buildEdgeData({ positions, normals, index, radius, rotate }) {
 
 const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 
+function pointSegmentDistance(x, y, z, p0, p1) {
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2], px = x - p0[0], py = y - p0[1], pz = z - p0[2];
+    const uu = ux * ux + uy * uy + uz * uz;
+    const t = uu > 1e-30 ? Math.min(1, Math.max(0, (px * ux + py * uy + pz * uz) / uu)) : 0;
+    return Math.hypot(px - ux * t, py - uy * t, pz - uz * t);
+}
+
 // --- geometry helpers (allocation free – called millions of times on big meshes) ---
 
 const T = new Float64Array(9);   // triangle corners
+const C = new Float64Array(30);  // clipped polygon (two passes of up to 5 corners)
+
+// largest distance from the line p0–p1 of the triangle at positions[a|b|c] clipped to the segment's slab (0 ≤ along
+// ≤ 1) – how far a surface reaches across the edge; 0 when the triangle lies outside the slab
+function slabExtent(p0, p1, positions, a, b, c) {
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2], uu = ux * ux + uy * uy + uz * uz;
+    if (uu <= 1e-30) return 0;
+    for (let k = 0; k < 3; k++) { C[k] = positions[a + k]; C[3 + k] = positions[b + k]; C[6 + k] = positions[c + k]; }
+    let inside = true;
+    for (let i = 0; i < 9 && inside; i += 3) { const t = ((C[i] - p0[0]) * ux + (C[i + 1] - p0[1]) * uy + (C[i + 2] - p0[2]) * uz) / uu; inside = t >= 0 && t <= 1; }
+    // clip against along ≥ 0, then along ≤ 1 (Sutherland–Hodgman; polygon in C[0…], output after it)
+    let n = 3, src = 0;
+    for (let pass = inside ? 2 : 0; pass < 2; pass++) {
+        const dst = src === 0 ? 15 : 0;
+        let m = 0;
+        const f = i => { const o = src + i * 3, t = ((C[o] - p0[0]) * ux + (C[o + 1] - p0[1]) * uy + (C[o + 2] - p0[2]) * uz) / uu; return pass === 0 ? t : 1 - t; };
+        for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n, fi = f(i), fj = f(j), oi = src + i * 3, oj = src + j * 3;
+            if (fi >= 0 && m < 5) { C[dst + m * 3] = C[oi]; C[dst + m * 3 + 1] = C[oi + 1]; C[dst + m * 3 + 2] = C[oi + 2]; m++; }
+            if ((fi >= 0) !== (fj >= 0) && m < 5) {
+                const s = fi / (fi - fj);
+                for (let k = 0; k < 3; k++) C[dst + m * 3 + k] = C[oi + k] + (C[oj + k] - C[oi + k]) * s;
+                m++;
+            }
+        }
+        n = m; src = dst;
+        if (!n) return 0;
+    }
+    let best = 0;
+    for (let i = 0; i < n; i++) {
+        const o = src + i * 3, px = C[o] - p0[0], py = C[o + 1] - p0[1], pz = C[o + 2] - p0[2];
+        const t = (px * ux + py * uy + pz * uz) / uu;
+        const d = Math.hypot(px - ux * t, py - uy * t, pz - uz * t);
+        if (d > best) best = d;
+    }
+    return best;
+}
 
 // shortest distance between segment p0–p1 and the triangle at positions[a|b|c] (segments piercing the inside are not
 // expected – a sharp edge lies on the surface); early out when even the bounding boxes are further apart than `limit`

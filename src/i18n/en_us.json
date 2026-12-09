@@ -279,6 +279,7 @@
             "soapSwirl": "Swirls",
             "soapScale": "Swirl size",
             "edgeRadius": "Edge radius",
+            "edgeStrength": "Rounding strength",
             "edgeConcave": "Inner edges",
             "diffuseRoughness": "Diffuse roughness",
             "specularColor": "Specular colour",

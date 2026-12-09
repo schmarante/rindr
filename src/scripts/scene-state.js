@@ -86,7 +86,14 @@ function modelState(rm, sceneGraph) {
     const rootXf = rm.root.userData.xf;
     // root: translation relative to the automatic centring
     if (rootXf) transforms.model = { offset: vecs(rootXf.offset.clone().sub(rm.root.userData.centerOffset || new THREE.Vector3())), rotation: rot(rootXf), ...scaleOf(rootXf) };
-    rm.nodeGroups.forEach((g, i) => { const xf = g.userData.xf; if (xf) transforms['n' + i] = { offset: vecs(xf.offset), rotation: rot(xf), ...scaleOf(xf) }; });
+    // parts: only moved ones (restoring a scene gives parts an untouched transform – thousands of empty entries)
+    rm.nodeGroups.forEach((g, i) => {
+        const xf = g.userData.xf;
+        if (!xf) return;
+        const tr = { offset: vecs(xf.offset), rotation: rot(xf), ...scaleOf(xf) };
+        if (!tr.scale && [...tr.offset, ...tr.rotation].every(x => x === 0)) return;
+        transforms['n' + i] = tr;
+    });
     // UV mapping per object (uv-mapping.js): model root 'model', groups 'n<i>'
     const mappings = {};
     if (rm.root.userData.mapping) mappings.model = { ...rm.root.userData.mapping };
