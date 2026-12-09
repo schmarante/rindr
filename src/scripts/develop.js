@@ -1,20 +1,29 @@
 // Develop (camera panel "Image" → "Develop"): the controls of a raw developer over the finished picture – parametric
-// tone curve, clarity, vibrance, sharpening. They work on display values (after the renderer's tone mapping curve +
+// black / white point, tone curve, clarity, vibrance, sharpening. They work on display values (after the renderer's tone mapping curve +
 // exposure, sRGB-encoded 0…1), like the style filters: lens-effects.js routes the HDR picture into the style filter's
 // target (end()), finish() calls render() here, which tone maps per pixel itself and draws the developed picture onto
 // the canvas (renderer tone mapping off for the rest of the frame) or into `out` for a style filter after it.
 //
 // Order (as in a raw developer): exposure → white balance → contrast/saturation (scene-linear, lens-effects.js before
-// the tone mapping) → tone mapping → tone curve → clarity → vibrance → sharpening. Clarity and vibrance look at the
+// the tone mapping) → tone mapping → black / white point + tone curve → clarity → vibrance → sharpening. Clarity and vibrance look at the
 // result of the curve (the mid-tones they weight are those of the finished picture); sharpening comes last so it
 // sharpens what is shown and is not amplified by the curve.
 //
+// - Black / white point (levels, before the curve): display value `blackPoint` % becomes 0, `whitePoint` % becomes 1,
+//   linear between, clamped to 0…1: v' = clamp((v − black) / (white − black)). White > 100 % = no input reaches white
+//   (input 1 → (1 − black)/(white − black) < 1: the top is lowered instead of clipped – the curve's highlights can lift
+//   it again); black < 0 = no input reaches black (raised, faded blacks). Part of the tone function with the curve.
 // - Tone curve (parametric): four regions on the value axis split at s1/s2/s3 (default 25/50/75 %): shadows, darks,
 //   lights, highlights. Each slider (−100…+100) moves the curve at its region's centre by ±AMP × region width, the
 //   ends 0 and 1 stay; a monotone cubic (Fritsch–Carlson, slopes on the CPU) through the six points – neighbouring
-//   regions overlap smoothly, the curve never turns back. Applied hue-preserving: the largest and the smallest
-//   channel go through the curve, the middle one keeps its relative position between them (no hue shift, saturation
-//   changes like with a per-channel curve, no channel leaves 0…1).
+//   regions overlap smoothly, the curve never turns back.
+// - Colour mode of the tone function (levels + curve), `curveColor`:
+//   'hue' (default): hue-preserving – the largest and the smallest channel go through it, the middle one keeps its
+//     relative position between them (no hue shift, saturation changes like with a per-channel curve, no channel
+//     leaves 0…1).
+//   'channels': per channel in a wide working space, as raw developers do: display sRGB → linear → ProPhoto (ROMM)
+//     primaries (D50, Bradford) → sRGB transfer → tone function on R, G, B each → back. A steep curve saturates and
+//     shifts strong colours a little (a saturated blue loses red, darkens), greys are the same as in 'hue'.
 // - Clarity (−100…+100): large-radius unsharp mask on the luminance – base = Gauss with σ = CLARITY_RADIUS × image
 //   height (resolution independent: preview and a 10 000 px export look the same; a crop/bucket rendered with a view
 //   offset uses the height of the whole picture), the difference soft-limited (halo limit h·d/(h+|d|)) and weighted to
@@ -33,6 +42,7 @@ import { Fn, texture, uniform, uv, vec2, vec3, vec4, float, clamp, select, dot, 
 
 export const NEUTRAL_DEVELOP = {
     clarity: 0, vibrance: 0,
+    blackPoint: 0, whitePoint: 100, curveColor: 'hue',
     curveShadows: 0, curveDarks: 0, curveLights: 0, curveHighlights: 0, curveSplit1: 25, curveSplit2: 50, curveSplit3: 75,
     sharpen: 0, sharpenRadius: 1, sharpenDetail: 25,
 };
@@ -44,6 +54,18 @@ const CLARITY_HALO = 0.08;     // clarity: soft limit of the local difference (d
 const CLARITY_TAPS = 12;       // Gauss taps to each side at the chosen mip level (σ 2.5…5 texels)
 const SHARPEN_TAPS = 9;        // sharpening taps to each side (σ ≤ 3 px)
 const LUMA = vec3(0.2126, 0.7152, 0.0722);
+// linear sRGB (D65) ↔ linear ProPhoto/ROMM (D50, Bradford adaptation); rows sum to 1 (white stays white)
+export const SRGB_TO_PROPHOTO = [
+    [0.5293459, 0.3300728, 0.1405813],
+    [0.0983744, 0.8734609, 0.0281647],
+    [0.0168832, 0.1176725, 0.8654443],
+];
+export const PROPHOTO_TO_SRGB = [
+    [2.0340757, -0.7273341, -0.3067416],
+    [-0.2288135, 1.2317304, -0.0029169],
+    [-0.0085698, -0.1532866, 1.1618564],
+];
+const mat = (rows, c) => vec3(...rows.map(r => dot(vec3(...r), c)));
 
 /** Knots of the parametric curve: x, y and slopes (monotone cubic, Fritsch–Carlson) */
 export function curveKnots(d) {
@@ -81,7 +103,21 @@ export function developActive(d) {
 }
 
 function curveActive(d) {
-    return d.curveShadows !== 0 || d.curveDarks !== 0 || d.curveLights !== 0 || d.curveHighlights !== 0;
+    return d.curveShadows !== 0 || d.curveDarks !== 0 || d.curveLights !== 0 || d.curveHighlights !== 0
+        || Number(d.blackPoint) !== 0 || Number(d.whitePoint) !== 100;
+}
+
+/** black / white point (display values 0…1); white at least 1 % above black */
+export function levels(d) {
+    const black = Math.min(Math.max(Number(d.blackPoint) || 0, -50), 50) / 100;
+    const white = Math.max(Math.min(Math.max(Number(d.whitePoint ?? 100), 50), 200) / 100, black + 0.01);
+    return { black, white };
+}
+
+/** The tone function on the CPU: levels, then the curve (one channel, display value 0…1) */
+export function toneValue(d, knots, v) {
+    const { black, white } = levels(d);
+    return curveValue(knots, (v - black) / (white - black));
 }
 
 const target = (opts = {}) => new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, ...opts });
@@ -99,6 +135,7 @@ export class Develop {
         for (const [k, t] of Object.entries({ luma: this.luma, blurA: this.blurA, blurB: this.blurB, out: this.out, sharpH: this.sharpH, out2: this.out2 })) t.texture.name = 'Develop.' + k;
         this.input = texture(null);    // HDR picture (the style filter's target)
         this.u = {
+            black: uniform(0), invRange: uniform(1),
             kx: [0, 1, 2, 3, 4, 5].map(() => uniform(0)), ky: [0, 1, 2, 3, 4, 5].map(() => uniform(0)), km: [0, 1, 2, 3, 4, 5].map(() => uniform(1)),
             clarity: uniform(0), lod: uniform(0), sigma: uniform(3), lowTexel: uniform(new THREE.Vector2()),
             vibrance: uniform(0),
@@ -117,6 +154,9 @@ export class Develop {
         const d = this.values, u = this.u;
         const k = curveKnots(d);
         for (let i = 0; i < 6; i++) { u.kx[i].value = k.x[i]; u.ky[i].value = k.y[i]; u.km[i].value = k.m[i]; }
+        const { black, white } = levels(d);
+        u.black.value = black;
+        u.invRange.value = 1 / (white - black);
         u.clarity.value = d.clarity / 100;
         u.vibrance.value = d.vibrance / 100;
         u.sharpen.value = d.sharpen / 100;
@@ -135,9 +175,10 @@ export class Develop {
         return clamp(sRGBTransferOETF(toneMapping(curve, toneMappingExposure, vec4(this.input.sample(p).rgb, 1)).rgb), 0, 1);
     }
 
-    /** the parametric curve (one cubic segment, picked by selects) */
-    _curve(v) {
+    /** the parametric curve (one cubic segment, picked by selects) after the black / white point */
+    _curve(v0) {
         const { kx, ky, km } = this.u;
+        const v = clamp(v0.sub(this.u.black).mul(this.u.invRange), 0, 1);
         const pick = arr => {
             let r = arr[4];
             for (let i = 3; i >= 0; i--) r = select(v.lessThan(kx[i + 1]), arr[i], r);
@@ -151,8 +192,14 @@ export class Develop {
             .add(y1.mul(t2.mul(3).sub(t3.mul(2)))).add(h.mul(m1).mul(t3.sub(t2)));
     }
 
-    /** hue-preserving curve: largest + smallest channel through the curve, the middle one keeps its place between */
-    _applyCurve(c) {
+    /** the tone function in the colour mode `mode` ('hue' | 'channels', see top) */
+    _applyCurve(c, mode) {
+        if (mode === 'channels') {
+            const p = sRGBTransferOETF(mat(SRGB_TO_PROPHOTO, sRGBTransferEOTF(c)));
+            const t = vec3(this._curve(p.r), this._curve(p.g), this._curve(p.b));
+            return clamp(sRGBTransferOETF(max(mat(PROPHOTO_TO_SRGB, sRGBTransferEOTF(t)), 0)), 0, 1);
+        }
+        // hue-preserving: largest + smallest channel through the curve, the middle one keeps its place between
         const hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b));
         const hi2 = this._curve(hi), lo2 = this._curve(lo);
         const t = c.sub(lo).div(max(hi.sub(lo), 1e-6));
@@ -197,7 +244,8 @@ export class Develop {
         r.getDrawingBufferSize(this._size);
         const W = this._size.x, H = this._size.y;
         u.texel.value.set(1 / W, 1 / H);
-        const clarity = d.clarity !== 0, sharpen = d.sharpen !== 0, curveOn = curveActive(d), vib = d.vibrance !== 0;
+        const clarity = d.clarity !== 0, sharpen = d.sharpen !== 0, vib = d.vibrance !== 0;
+        const curveOn = curveActive(d) && (d.curveColor === 'channels' ? 'channels' : 'hue');   // shader variant
         const autoClear = r.autoClear;
         r.autoClear = true;
         if (clarity) {
@@ -213,7 +261,7 @@ export class Develop {
             u.lowTexel.value.set(1 / lw, 1 / lh);
             this._pass(this._material(`luma|${curve}|${curveOn}`, () => Fn(() => {
                 let c = this._show(curve, uv());
-                if (curveOn) c = this._applyCurve(c);
+                if (curveOn) c = this._applyCurve(c, curveOn);
                 return vec4(vec3(dot(c, LUMA)), 1);
             })()), this.luma);
             const blur = (src, dir, level) => Fn(() => {
@@ -233,7 +281,7 @@ export class Develop {
         // main pass: curve → clarity → vibrance
         const developed = c0 => {
             let c = c0;
-            if (curveOn) c = this._applyCurve(c);
+            if (curveOn) c = this._applyCurve(c, curveOn);
             if (clarity) {
                 const l = dot(c, LUMA);
                 const dl = l.sub(texture(this.blurB.texture, uv()).r);

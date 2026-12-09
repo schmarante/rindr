@@ -1008,6 +1008,12 @@ export class PropertiesPanel {
             draggable(input, { perPixel: () => 0.3, min: 5, max: 95, step: 1, onDrag: v => set(v) });
             return input;
         });
+        // colour mode of black/white point + curve: hue-preserving or per channel in a wide working space
+        const colorMode = el('select', SELECT);
+        for (const k of ['hue', 'channels']) colorMode.append(new Option(t(`properties.develop.curveColors.${k}`), k));
+        colorMode.value = l.curveColor === 'channels' ? 'channels' : 'hue';
+        colorMode.title = t('properties.develop.curveColorTitle');
+        colorMode.onchange = () => params.set({ curveColor: colorMode.value }, { undo: { label: t('properties.develop.undo.curveColor') } });
         const reset = el('button', BUTTON + ' mt-0.5', t('properties.develop.reset'));
         reset.onclick = () => {
             params.set({ ...NEUTRAL_DEVELOP }, { undo: { label: t('properties.develop.undo.reset'), always: true } });
@@ -1017,10 +1023,13 @@ export class PropertiesPanel {
             range('clarity', -100, 100, 1),
             range('vibrance', -100, 100, 1),
             heading('curve'),
+            this._row(t('properties.develop.curveColor'), colorMode),
+            range('whitePoint', 50, 150, 0.1),
             range('curveHighlights', -100, 100, 1),
             range('curveLights', -100, 100, 1),
             range('curveDarks', -100, 100, 1),
             range('curveShadows', -100, 100, 1),
+            range('blackPoint', -20, 50, 0.1),
             this._row(t('properties.develop.splits'), ...splits),
             heading('sharpening'),
             range('sharpen', 0, 150, 1),
