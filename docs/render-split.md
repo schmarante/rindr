@@ -359,7 +359,7 @@ schon. Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.m
 Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
 
 Stand Stufe 6: Render-Rechner-Starter in `clients/` – Windows `clients/windows/RINDR-Render.exe` (Quelle
-`rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset; die Exe ist nicht in git),
+`rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset; aus WSL immer mit `clients/windows/build-wsl.sh`: `cmd.exe` baut nicht in einem WSL-Pfad, das Skript baut im Windows-Temp-Ordner (`rindr-render-build`) und legt Exe samt `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` nach `clients/windows` – ohne die Werkzeuge daneben läuft die Exe ohne Beschleuniger; Exe und Werkzeuge sind nicht in git),
 Linux `clients/linux/rindr-render.sh`; je eine `LIESMICH.txt`. Beide nehmen den Kopplungs-Link (als Argument oder
 eingefügt) und erkennen daran, was dieser Rechner wird: `…?engine#pair=…` die Engine eines entfernten 3D-Fensters,
 `…?render-client#pair=…` ein Render-Slave des verteilten Renderns (Link aus „Rechner koppeln …“ des Masters, auch auf der
