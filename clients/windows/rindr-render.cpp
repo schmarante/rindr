@@ -265,7 +265,13 @@ int wmain(int argc, wchar_t** argv) {
         // (a node in its own profile: two programs with different options cannot share one)
         wo.userDataDir = folder(CSIDL_LOCAL_APPDATA) + (node ? L"\\RINDR-Render\\node" : managerRole ? L"\\RINDR-Render\\manager" : L"\\RINDR-Render\\window");
         wo.browserArguments = L"--force_high_performance_gpu --use-webgpu-power-preference=default-high-performance"
-            L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
+            L" --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
+            // WebGPU's shader cache: the GPU process holds it in memory (6 MB, doubled by AggressiveShaderCacheLimits –
+            // its size switch never reaches the GPU process) and fills it at start from the disk cache newest first, so a
+            // disk cache larger than that memory lost exactly the newest kernels (the path tracer's megakernel compiled
+            // anew at every start, ~20 s). The disk cache kept well below the memory (2 × 3 MB, which also counts the
+            // large keys): the oldest kernels go from the disk, all on it are there after a start.
+            L" --enable-features=AggressiveShaderCacheLimits --gpu-disk-cache-size-kb=3072";
         if (!debugPort.empty()) wo.browserArguments += L" --remote-debugging-port=" + debugPort;
         wo.accelerator = accel;
         wo.devTools = devTools;
