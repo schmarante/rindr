@@ -681,7 +681,7 @@ export class PathTracingView {
         try {
             // the page's engine for this view (another player's HQ stops; not while that one holds it – stays not ready)
             if (!this.claim()) return;
-            // path tracer usually preloaded already; the environment table comes from a worker
+            // path tracer usually preloaded already (the library builds the environment table on the GPU)
             await this.load();
             // wait one frame so the status display becomes visible (hidden tab – render client: no frames, no display)
             if (!document.hidden) await new Promise(resolve => requestAnimationFrame(resolve));
@@ -1010,6 +1010,10 @@ export class PathTracingView {
         // variant render() picks (a pass job's – holdPassKernel), the camera, the size
         this._usePassKernel(this._passHold === true);
         this._applyCamera();
+        // the picture keeps the job's samples; the view's own count from its next restart (a light-pass or distributed job
+        // left the view at the job's 16 samples – setMaxSamplesLater below)
+        const own = this._maxSamplesLater ?? this._settings.maxSamples;
+        this._maxSamplesLater = null;
         pt.maxSamples = samples;
         pt.setSize(w, h);
         backend.setSize(w, h);
@@ -1042,6 +1046,7 @@ export class PathTracingView {
         // build for a picture it does not trace
         if (backend.compiling) backend._renderTask = null;
         pt._lastSampleCounts = { min: samples, max: samples, avg: samples, finished: 1, samplesPerSecond: 0, renderTime: 0, elapsedTime: 0 };
+        this.setMaxSamplesLater(own);
         this._injected = this._restarts;
         this._restarted = false;   // no first sample (it would build the kernel)
         this._holdShown = false;

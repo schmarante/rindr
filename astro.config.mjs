@@ -1494,7 +1494,7 @@ function progressPatch() {
 }
 
 // the path tracer's patches in their order (later ones build on earlier ones). Dropped with three-gpu-pathtracer 0.0.30
-// because the library does it now (docs/pathtracer.md "Update auf three-gpu-pathtracer 0.0.30"): the camera ray from far
+// because the library does it now (docs/pathtracer.md "Bibliothek und RINDRs Anpassungen"): the camera ray from far
 // away, the atlas capacity, the emitters' next event estimation (its light tree of emissive triangles), the scattering
 // media (its random walk), the perf patch (env table on the GPU, frame budget only with its adaptiveFrameBudget; its
 // timing and size sync are switched off from pathtracer.js – canMeasureFrameTime, synchronizeRenderSize).

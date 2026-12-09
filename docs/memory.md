@@ -63,7 +63,7 @@ Wie ein Task-Manager: wie viele Worker laufen und wie stark sie ausgelastet sind
 - Takt 100 ms – gemessen (RTX 3080, STEP-Import mit 9 Workern, je 8 s Haupt-Thread): eine Aktualisierung ≈ 0,25 ms Skript; 250/100 ms praktisch kostenlos, 50 ms +0,3 s Skript, jedes Bild +0,3 s Skript + 0,26 s Layout/Style (~8 % des Bildbudgets, auf schwachen Geräten zu viel) und die Auslastung springt dann nur zwischen 0 und 100 %; langsamer zeigt zu wenig.
 - Gleiche Namen nummeriert (STEP-Pool), höchstens 16 Kacheln, beendete zusammengefasst (Anzahl, gerechnete Sekunden). Mit `?debug` öffnet das Einstellungsmenü beim Start (viewer.js).
 - Worker der three.js-Loader (Draco/KTX2: klassisch/Blob) ohne Messung, nur Nachrichten. Speicher je Worker aus `measureUserAgentSpecificMemory` (Aufschlüsselung `DedicatedWorkerGlobalScope` nach URL = Blob-URL des Bootstraps) – kommt erst mit der Seitenmessung (Browser misst bei der nächsten Speicherbereinigung, erste Werte nach ~20–40 s).
-- Alle eigenen `new Worker` haben einen `name` (step, grass, cloud, env-cdf, hdr-decode, studio-hdri, hdri-editor, fbx, max, ifc, splat-load/-parse/-sort) – erscheint auch in den DevTools.
+- Alle eigenen `new Worker` haben einen `name` (step, grass, cloud, hdr-decode, studio-hdri, hdri-editor, fbx, max, ifc, splat-load/-parse/-sort …) – erscheint auch in den DevTools.
 - Fallstrick: Vite bettet kleine Dateien als `data:`-URL ein – die CSP des Builds blockiert `import` von `data:` im Worker → Sonde per `?url&no-inline`.
 - Beobachtung: nach einem STEP-Import bleiben die Pool-Worker leben (9 bei 24 Kernen, kleines Testmodell).
 - Prüfskripte: Scratchpad `wmon.js` (Import, Gras, HQ – Zeilen des Panels), `wmon2.js` (nach 25 s), `wmem.js` (Rohdaten der Speicher-Aufschlüsselung).

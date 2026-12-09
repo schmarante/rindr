@@ -469,7 +469,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   vor `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
   2,8–2,9 s statt 3,2–3,4 s – bei dieser kleinen Szene wenig, der Gewinn wächst mit schweren Materialien, Auflösung und
   Samplezahl.
-- three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10 (Megakernel neu geschrieben, `docs/pathtracer.md` „Update“):
+- three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10 (Megakernel neu geschrieben, `docs/pathtracer.md` „Bibliothek und RINDRs Anpassungen“):
   - Datenlayout: ein gepackter Geometrie-Puffer `bvh_geometry` (je Geometrie ein Index- und ein Vertex-Block, Dreiecks-
     und Vertex-Indizes relativ dazu; Vertex-Stride nach `attributeLayout`, die Position zuerst), Objekt-Datensätze
     `bvh_objects` (Matrix, Inverse, `visible`, `indexOffset`, `attributesOffset`, `materialIndex`, `visibleToShadowRays`,

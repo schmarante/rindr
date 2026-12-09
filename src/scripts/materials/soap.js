@@ -8,8 +8,8 @@
 //    scene size) and drainage (thinner where the surface faces up, thicker below) – the bands of a real bubble
 //  - both sides of the skin count (double sided): a closed object shows its front and back film
 // Raster: three.js' iridescence and transmission with the thickness as a node; path tracer: the same physics is in
-// three-gpu-pathtracer (matched IOR + thin film, GltfCompliantMaterial), only the thickness comes from the same noise
-// (soap-pt.js, rindr-soap in astro.config.mjs; ptVolume 5).
+// three-gpu-pathtracer (matched IOR + thin film, GLTFShadingModel), only the thickness comes from the same noise
+// (soap-pt.js through RINDR's shading model pt-shading.js, the film bounce budget rindr-soap in astro.config.mjs; ptVolume 5).
 import { Fn, uniform, float, clamp, positionWorld, normalWorldGeometry } from 'three/tsl';
 import { woolNoise } from './wool.js';
 
