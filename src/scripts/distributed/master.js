@@ -192,12 +192,14 @@ export class RenderMaster {
      * scene goes to every free client – keepScene: the scene of the job before (unchanged – e.g. the second pass of a
      * transparent image), clients holding it start at once. The own computer starts at once when it renders along;
      * localOnly: only the own computer (a render with light passes without distributing – the buckets carry them).
+     * frame: the picture's frame in the master's view when its aspect differs ({ zoom, gauge } of the camera – viewer.js
+     * applyExportScale; the own computer's camera has it already).
      */
-    start({ fullW, fullH, samples, bucketSize, matte = null, keepScene = false, passes = false, localOnly = false }) {
+    start({ fullW, fullH, samples, bucketSize, matte = null, keepScene = false, passes = false, localOnly = false, frame = null }) {
         const previous = keepScene ? this.job : null;
         this.cancel();
         const queue = makeBuckets(fullW, fullH, bucketSize);
-        this.job = { jobId: newId(), sceneId: previous?.sceneId ?? newId(), fullW, fullH, samples, matte, passes, localOnly, queue, pending: new Map(), done: 0, doneIds: new Set(), bucketMs: 0, bucketsTimed: 0,
+        this.job = { jobId: newId(), sceneId: previous?.sceneId ?? newId(), fullW, fullH, samples, matte, passes, localOnly, frame, queue, pending: new Map(), done: 0, doneIds: new Set(), bucketMs: 0, bucketsTimed: 0,
             total: queue.length, t0: performance.now(), finished: false, perClient: new Map(),
             scene: localOnly ? null : previous?.scene ?? this.hooks.captureScene() };
         for (const c of this.clients.values()) {
@@ -235,7 +237,7 @@ export class RenderMaster {
             const bucket = job.queue.shift();
             c.bucket = bucket;
             job.pending.set(bucket.id, { bucket, client: c.id, progress: 0, color: c.color, name: c.name, since: performance.now() });
-            this._send(c.id, { type: 'job', jobId: job.jobId, sceneId: job.sceneId, bucket, fullW: job.fullW, fullH: job.fullH, samples: job.samples, matte: job.matte, passes: job.passes });
+            this._send(c.id, { type: 'job', jobId: job.jobId, sceneId: job.sceneId, bucket, fullW: job.fullW, fullH: job.fullH, samples: job.samples, matte: job.matte, passes: job.passes, frame: job.frame });
         }
         this.hooks.onChange?.();
     }

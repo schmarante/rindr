@@ -254,7 +254,7 @@ export async function startManager(hooks) {
         r.append(dot, text, el('span', 'shrink-0 text-white/60', state), ...extra);
         return r;
     };
-    const jobDetail = job => [job.from, job.meta.viewWidth ? `${Math.round(job.meta.viewWidth * (job.meta.scale || 1))} px` : '',
+    const jobDetail = job => [job.from, job.meta.width && job.meta.height ? `${job.meta.width} × ${job.meta.height}` : '',
         (job.meta.format || 'png').toUpperCase(), `${job.meta.samples} spp`].filter(Boolean).join(' · ');
     function draw() {
         panel.replaceChildren();

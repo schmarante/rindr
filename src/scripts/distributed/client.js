@@ -154,6 +154,7 @@ export class RenderClient {
                 signal: abort.signal,
                 matte: msg.matte ?? null,
                 passes: msg.passes || false,
+                frame: msg.frame ?? null,
                 onPartial: (data, done) => this._send({ type: 'partial', jobId: msg.jobId, bucketId: id, data, samples: done }),
                 onProgress: p => {
                     this._status('rendering', { bucket: msg.bucket, progress: p });

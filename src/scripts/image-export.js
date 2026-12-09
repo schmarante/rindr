@@ -1,18 +1,20 @@
 // Render window (teapot in the bottom bar – image export and distributed rendering in one, user's wish): the current
-// view path traced as PNG – optionally with a transparent background that keeps the ground shadow – or as JPG, in the
-// canvas resolution or 2–4× larger (rendered again at that size, up to ctx.maxSize() px per side), with a chosen
-// number of samples. Here: waits for the finished (denoised) image like the AI button. Distributed: the buckets go to
+// view path traced as PNG – optionally with a transparent background that keeps the ground shadow – or as JPG, at a
+// picture size (export-size.js: the view's, Full HD, 4K UHD, 8K, the file's output aspect, an own width × height – up to
+// ctx.maxSize() px on the long edge; another aspect than the view's: a frame over the view shows what the picture holds
+// while the window is open), with a chosen number of samples. Here: waits for the finished (denoised) image like the AI button. Distributed: the buckets go to
 // the render clients (docs/distributed.md) – the window closes so the labelled buckets can be watched, status and ✕
 // bottom left, the file is saved when the image is done. Panel style like the other windows, no darkening.
 // The image itself comes from the viewer (ctx.exportImage → canvas; transparency: exportImage/composeMatte in viewer.js;
 // ctx.distributed.render). EXR/PSD: one layer per light pass – ctx.renderPasses renders them and returns the file; with it
 // the transparent PNG too (one render, alpha from the transparency pass). Every file is saved here.
 import { eventTarget, layerFor } from './shadow-dom.js';
-import { t } from './i18n.js';
+import { t, getLocale } from './i18n.js';
 import { dialogOpen } from './dialog.js';
 import { icon } from './icons.js';
 import { IMAGE_EXPORT } from './config.js';
 import { INPUT, SELECT, draggable, fmt } from './ui-controls.js';
+import { SIZE_PRESETS, fitSize, sizeForAspect, fitFrame, aspectLabel } from './export-size.js';
 
 const BTN = 'rounded px-3 py-1 outline-none transition-colors';
 const ICON_CLOSE = icon('close', 'size-3.5');
@@ -20,21 +22,26 @@ const ICON_CLOSE = icon('close', 'size-3.5');
 /**
  * @param {{ exportImage(transparent: boolean, onProgress: (text: string, p: number) => void, isOpen: () => boolean): Promise<HTMLCanvasElement|Blob>,
  *           getName(): string, getSize(): { width: number, height: number }, maxSize(): number, samples(): number,
- *           distributed?: { ready(): { clients: number, local: boolean }, render(scale, samples, transparent): Promise<HTMLCanvasElement|Blob>,
+ *           fileAspect?(): number|null, viewElement?(): HTMLElement|null, releaseHeld?(): void,
+ *           distributed?: { ready(): { clients: number, local: boolean }, render(size, samples, transparent): Promise<HTMLCanvasElement|Blob>,
  *           manage(): void },
  *           manager?: { address(): string, attach(onStatus, signal): Promise<handle>, render(handle, settings): Promise<Blob>, detach(handle): void,
  *             animation(): { clips, clip, duration, time } | null, submitAnimation(settings, onStatus, signal, detach): Promise<Blob|null> } }} ctx
  *   manager: the render manager (docs/distributed.md "Render-Manager") – its address (empty: none set); attach pairs its
- *   free render nodes with this viewer (a handle for this render), render renders distributed ({ scale, samples,
+ *   free render nodes with this viewer (a handle for this render), render renders distributed ({ size, samples,
  *   format, transparent, local }), detach releases the nodes; animation/submitAnimation: an animation as whole pictures on
- *   the manager's nodes ({ from, to, fps, … } – the zip back, null when sent to the background)
- *   exportImage(transparent, onProgress, isOpen, scale, samples)
+ *   the manager's nodes ({ from, to, fps, size, … } – the zip back, null when sent to the background)
+ *   exportImage(transparent, onProgress, isOpen, size, samples); size everywhere: the picture's pixels { width, height }
+ *   getSize: the view's canvas pixels; fileAspect: the output aspect of the file's camera (null: none); viewElement: the
+ *   3D view's element (the frame overlay goes in there, under the panels – none without)
  */
 export const SAMPLE_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048];
 
 export function createImageExport(ctx) {
-    const state = { format: 'png', transparent: true, scale: 1, samples: 0, distributed: false, onManager: true, managerLocal: true, busy: false,
-        kind: 'image', anim: { from: 0, to: null, fps: 25 } };   // kind: a picture or an animation (the manager's whole pictures)
+    const state = { format: 'png', transparent: true, samples: 0, distributed: false, onManager: true, managerLocal: true, busy: false,
+        kind: 'image', anim: { from: 0, to: null, fps: 25 },   // kind: a picture or an animation (the manager's whole pictures)
+        // the picture's size: a preset (view, fullhd, uhd, 8k, file) or custom (width × height, lock: the aspect kept)
+        size: { preset: 'view', width: 1920, height: 1080, lock: true } };
     const FPS = [12, 24, 25, 30, 50, 60];
     let managerJob = null;   // { abort: AbortController } while the manager's nodes are paired
     // on the render manager (address set, chosen): it renders every format there
@@ -44,16 +51,51 @@ export function createImageExport(ctx) {
     const animation = () => (managerOn() ? ctx.manager.animation?.() ?? null : null);
     const animating = () => state.kind === 'animation' && !!animation();
     const frameCount = () => Math.max(1, Math.floor((state.anim.to - state.anim.from) * state.anim.fps + 1e-6) + 1);
-    const SCALES = [1, 2, 3, 4];
     const root = document.createElement('div');
     root.className = 'pointer-events-none fixed inset-0 z-40 flex items-center justify-center p-4 text-xs text-white/90';
     root.hidden = true;
     (ctx.layer ?? layerFor()).append(root);   // the player's layer (ctx.layer – several players on a page)
+    // the picture's frame over the view while the window is open (another aspect than the view's): outside darkened – in the
+    // 3D view's element, under the panels
+    const frame = document.createElement('div');
+    frame.className = 'pointer-events-none absolute inset-0 overflow-hidden';
+    frame.dataset.part = 'export-frame';
+    frame.hidden = true;
+    const frameBox = document.createElement('div');
+    frameBox.className = 'absolute outline outline-1 outline-white/70 shadow-[0_0_0_100vmax_rgba(0,0,0,0.45)]';
+    frame.append(frameBox);
+    const sizeChoices = () => {
+        const view = ctx.getSize(), max = ctx.maxSize(), fileAspect = ctx.fileAspect?.() ?? null;
+        const list = [{ id: 'view', ...view }, ...SIZE_PRESETS.map(p => ({ ...p }))];
+        if (fileAspect > 0) list.push({ id: 'file', ...sizeForAspect(fileAspect, max) });
+        return { view, max, list };
+    };
+    // the picture's pixels as chosen (a preset beyond the GPU's limit or a file aspect gone: the view's)
+    function chosenSize(choices = sizeChoices()) {
+        const { view, max, list } = choices;
+        if (state.size.preset === 'custom') return fitSize(state.size.width, state.size.height, max);
+        const p = list.find(x => x.id === state.size.preset);
+        if (!p || (p.id !== 'view' && Math.max(p.width, p.height) > max)) { state.size.preset = 'view'; return { ...view }; }
+        return { width: p.width, height: p.height };
+    }
+    function placeFrame() {
+        const view = !root.hidden && ctx.viewElement?.();
+        const w = view?.clientWidth, h = view?.clientHeight;
+        const size = w && h && chosenSize();
+        if (!size || Math.abs((size.width / size.height) / (w / h) - 1) < 2e-3) { frame.hidden = true; return; }
+        if (frame.parentNode !== view) view.append(frame);
+        ctx.releaseHeld?.();   // a picture of the last render still shown (its own aspect): the view under the frame again
+        const f = fitFrame(w, h, size.width / size.height);
+        Object.assign(frameBox.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.w}px`, height: `${f.h}px` });
+        frame.hidden = false;
+    }
+    window.addEventListener('resize', () => { if (!root.hidden) placeFrame(); });
 
     const close = () => {
         managerJob?.abort.abort();   // (pairing with the manager's nodes stops – they are released)
         managerJob = null;
         root.hidden = true;
+        frame.hidden = true;
         state.busy = false;
     };
     document.addEventListener('pointerdown', e => {
@@ -137,29 +179,89 @@ export function createImageExport(ctx) {
             label.append(box, text);
             body.append(label);
         }
-        // size: screen resolution or a multiple (only what the GPU can hold)
-        const { width, height } = ctx.getSize();
-        const max = ctx.maxSize();
-        const fits = s => Math.max(width, height) * s <= max;
-        if (!fits(state.scale)) state.scale = 1;
-        const scales = document.createElement('div');
-        scales.className = 'flex gap-1';
-        scales.title = t('imageExport.scaleTitle');
-        for (const s of SCALES) {
-            const b = document.createElement('button');
-            b.className = `${BTN} ${state.scale === s ? 'bg-sky-500/40 text-white' : 'bg-white/10 text-white/80 hover:bg-white/20'} disabled:opacity-30`;
-            b.textContent = `${s}×`;
-            b.disabled = state.busy || !fits(s);
-            b.title = fits(s) ? t('imageExport.size', { width: width * s, height: height * s }) : t('imageExport.tooLarge', { max });
-            b.onclick = () => { state.scale = s; render(); };
-            scales.append(b);
+        // size: the view's, a preset, the file's output aspect or an own width × height (only what the GPU can hold)
+        const choices = sizeChoices();
+        const chosen = chosenSize(choices);
+        const sizeSelect = document.createElement('select');
+        sizeSelect.className = `${SELECT} flex-1`;
+        sizeSelect.title = t('imageExport.sizeTitle');
+        for (const c of choices.list) {
+            const name = t(`imageExport.preset.${c.id}`, { aspect: aspectLabel(c.width, c.height, getLocale()) });
+            const o = new Option(t('imageExport.preset.option', { name, width: c.width, height: c.height }), c.id);
+            o.disabled = c.id !== 'view' && Math.max(c.width, c.height) > choices.max;
+            if (o.disabled) o.title = t('imageExport.tooLarge', { max: choices.max });
+            sizeSelect.append(o);
         }
-        body.append(row(t('imageExport.scale'), scales));
-        const size = document.createElement('div');
-        size.className = 'text-white/50';
-        size.textContent = state.scale === 1 ? t('imageExport.size', { width, height }) + ' · ' + t('imageExport.sizeScreen')
-            : t('imageExport.size', { width: width * state.scale, height: height * state.scale });
-        body.append(size);
+        sizeSelect.append(new Option(t('imageExport.preset.custom'), 'custom'));
+        for (const o of sizeSelect.options) o.className = 'bg-neutral-900';
+        sizeSelect.value = state.size.preset;
+        sizeSelect.disabled = state.busy;
+        sizeSelect.onchange = () => {
+            // an own size starts from the one chosen before
+            if (sizeSelect.value === 'custom') Object.assign(state.size, chosenSize());
+            state.size.preset = sizeSelect.value;
+            render();
+        };
+        body.append(row(t('imageExport.sizeLabel'), sizeSelect));
+        if (state.size.preset === 'custom') {
+            const custom = document.createElement('div');
+            custom.className = 'ml-[5.75rem] flex items-center gap-1.5';
+            const ratio = () => state.size.width / state.size.height;
+            const field = key => {
+                const input = document.createElement('input');
+                input.className = `${INPUT} w-20`;
+                input.type = 'number';
+                input.min = '16';
+                input.max = String(choices.max);
+                input.step = '1';
+                input.title = t(`imageExport.${key}`);
+                input.value = String(state.size[key]);
+                input.disabled = state.busy;
+                const apply = v => {
+                    const r = ratio();
+                    const n = Math.round(Math.min(choices.max, Math.max(16, Number(v) || 16)));
+                    state.size[key] = n;
+                    if (state.size.lock) {
+                        const other = key === 'width' ? 'height' : 'width';
+                        state.size[other] = Math.round(Math.min(choices.max, Math.max(16, key === 'width' ? n / r : n * r)));
+                    }
+                    for (const [k, el] of Object.entries(inputs)) if (el !== input || !dragging) el.value = String(state.size[k]);
+                    info.textContent = sizeInfo();
+                    placeFrame();
+                };
+                let dragging = false;
+                input.onchange = () => apply(input.value);
+                draggable(input, { perPixel: v => Math.max(1, v / 200), min: 16, max: choices.max, step: 1,
+                    onStart: () => { dragging = true; }, onEnd: () => { dragging = false; }, onDrag: apply });
+                return input;
+            };
+            const inputs = {};
+            inputs.width = field('width');
+            inputs.height = field('height');
+            const lock = document.createElement('button');
+            lock.className = `rounded p-1 ${state.size.lock ? 'text-sky-300' : 'text-white/50'} hover:bg-white/10`;
+            lock.innerHTML = icon(state.size.lock ? 'lock' : 'lock-open', 'size-3.5');
+            lock.title = t(state.size.lock ? 'imageExport.lockAspect' : 'imageExport.unlockAspect');
+            lock.disabled = state.busy;
+            lock.onclick = () => { state.size.lock = !state.size.lock; render(); };
+            custom.append(inputs.width, document.createTextNode('×'), inputs.height, lock);
+            body.append(custom);
+        }
+        const sizeInfo = () => {
+            const s = chosenSize();
+            return t('imageExport.sizeInfo', { width: s.width, height: s.height, aspect: aspectLabel(s.width, s.height, getLocale()) });
+        };
+        const info = document.createElement('div');
+        info.className = 'text-white/50';
+        info.textContent = sizeInfo();
+        body.append(info);
+        const view = choices.view;
+        if (ctx.viewElement && Math.abs((chosen.width / chosen.height) / (view.width / view.height) - 1) >= 2e-3) {
+            const hint = document.createElement('div');
+            hint.className = 'text-white/40';
+            hint.textContent = t('imageExport.frameHint');
+            body.append(hint);
+        }
         // samples per pixel (0 = as in the path tracing settings)
         const samples = document.createElement('select');
         samples.className = 'min-w-0 flex-1 cursor-pointer rounded bg-white/10 px-1.5 py-0.5 text-white outline-none focus:bg-white/20';
@@ -290,6 +392,7 @@ export function createImageExport(ctx) {
 
         panel.append(head, body, foot);
         root.replaceChildren(panel);
+        placeFrame();
     }
 
     function row(label, control) {
@@ -304,7 +407,8 @@ export function createImageExport(ctx) {
 
     // the window gets out of the way: progress and ✕ in the status bottom left (viewer.js), the file comes at the end
     async function run() {
-        const { format, scale, samples } = state;
+        const { format, samples } = state;
+        const size = chosenSize();
         const transparent = format === 'png' && state.transparent;
         if (ctx.manager?.address() && state.onManager) return animating() ? runAnimation() : runOnManager();
         // transparent PNG: one render with the passes it needs (else two renders in front of black and grey)
@@ -313,7 +417,7 @@ export function createImageExport(ctx) {
         close();
         let canvas;
         try {
-            canvas = await ctx.exportImage(transparent, null, null, scale, samples);
+            canvas = await ctx.exportImage(transparent, null, null, size, samples);
         } catch (err) {
             if (err?.name !== 'AbortError') ctx.onError?.(err);
             return;
@@ -328,7 +432,8 @@ export function createImageExport(ctx) {
     // "Distributed" – the window gets out of the way, the buckets of every node in the view, the file at the end; the
     // nodes released afterwards
     async function runOnManager() {
-        const { format, scale } = state;
+        const { format } = state;
+        const size = chosenSize();
         const job = managerJob = { abort: new AbortController() };
         state.busy = true;
         render(t('imageExport.managerConnecting'));
@@ -348,7 +453,7 @@ export function createImageExport(ctx) {
         managerJob = null;
         close();
         try {
-            const blob = await ctx.manager.render(handle, { scale, samples: state.samples || ctx.samples(), format,
+            const blob = await ctx.manager.render(handle, { size, samples: state.samples || ctx.samples(), format,
                 transparent: format === 'png' && state.transparent, local: state.managerLocal });
             await saveBlob(blob, `${ctx.getName() || 'rindr'}.${format}`);
         } catch (err) {
@@ -362,7 +467,8 @@ export function createImageExport(ctx) {
     // shows the job (queued, frames done) and saves the zip – or goes to the background (the job goes on, the zip waits
     // at the manager); Cancel cancels the job there
     async function runAnimation() {
-        const { format, scale } = state;
+        const { format } = state;
+        const size = chosenSize();
         const job = managerJob = { abort: new AbortController(), detach: new AbortController(), phase: 'sending' };
         state.busy = true;
         render(t('imageExport.managerConnecting'));
@@ -378,7 +484,7 @@ export function createImageExport(ctx) {
                 : t('imageExport.animDone'));
         };
         try {
-            const zip = await ctx.manager.submitAnimation({ from: state.anim.from, to: state.anim.to, fps: state.anim.fps, scale,
+            const zip = await ctx.manager.submitAnimation({ from: state.anim.from, to: state.anim.to, fps: state.anim.fps, size,
                 samples: state.samples || ctx.samples(), format, transparent: format === 'png' && state.transparent }, show, job.abort.signal, job.detach.signal);
             if (managerJob !== job) return;
             managerJob = null;
@@ -398,12 +504,13 @@ export function createImageExport(ctx) {
 
     // distributed: the window gets out of the way (buckets, status and ✕ bottom left), the file comes at the end
     async function runDistributed() {
-        const { format, scale } = state;
+        const { format } = state;
+        const size = chosenSize();
         const transparent = format === 'png' && state.transparent;
         close();
         let canvas;
         try {
-            canvas = await ctx.distributed.render(scale, state.samples || ctx.samples(), transparent);
+            canvas = await ctx.distributed.render(size, state.samples || ctx.samples(), transparent);
         } catch (err) {
             if (err?.name !== 'AbortError') ctx.onError?.(err);
             return;
@@ -415,11 +522,12 @@ export function createImageExport(ctx) {
 
     // EXR/PSD: the light passes rendered (distributed or here), the file saved at the end; transparent PNG: returns it
     async function runPasses() {
-        const { format, scale } = state;
+        const { format } = state;
+        const size = chosenSize();
         close();
         let png;
         try {
-            png = await ctx.renderPasses(scale, state.samples || ctx.samples(), state.distributed, format);
+            png = await ctx.renderPasses(size, state.samples || ctx.samples(), state.distributed, format);
         } catch (err) {
             if (err?.name !== 'AbortError') ctx.onError?.(err);
             return;

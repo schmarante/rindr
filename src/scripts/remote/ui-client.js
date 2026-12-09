@@ -153,7 +153,7 @@ export async function createRemoteUi(options) {
     viewModeBar.addTool({ icon: icon('download', 'size-4'), title: t('toolbar.exportGlb'), onClick: () => command('exportGlb'), group: 'scene' });
     const assetsTool = viewModeBar.addTool({ icon: icon('assets', 'size-4'), title: t('toolbar.assets'), onClick: () => (assets.isOpen ? assets.call('hide', []) : command('showAssets')), group: 'scene' });
     tools.assets = (on, title, missing) => { assetsTool(on, title); assetsTool.button.classList.toggle('text-amber-300', missing > 0); };
-    const imageExport = createRemoteExport(options, link, () => settingsUi.showDistributed());
+    const imageExport = createRemoteExport(options, link, () => settingsUi.showDistributed(), () => dom.getElementById('viewport'));
     viewModeBar.addCompanion({ icon: icon('teapot', 'size-4'), title: t('toolbar.render'), onClick: () => imageExport.open() });
     let uiHidden = false;
     const setUiTool = viewModeBar.addTool({ icon: icon('panels', 'size-4'), title: t('toolbar.hideUi'), onClick: () => toggleUi() });
@@ -234,7 +234,7 @@ export async function createRemoteUi(options) {
     // --- the 3D area: the engine's picture, input back to it ---
     const viewport = dom.getElementById('viewport');
     const canvas = document.createElement('canvas');
-    canvas.className = 'block size-full';
+    canvas.className = 'block size-full object-contain';   // (a picture of another aspect than the view: letterboxed)
     canvas.style.touchAction = 'none';
     viewport.prepend(canvas);
     // ?debug: the video's numbers bottom left – size, codec, frames a second encoded / shown here, bit rate (sent and
@@ -586,7 +586,7 @@ async function remoteClients(link) {
 // the export dialog of the UI page (image-export.js): sizes from the engine, the picture rendered there – also distributed
 // (the engine is the master of the render clients) and as light passes (EXR/PSD, transparent PNG); the file comes back as
 // bytes and is saved here
-function createRemoteExport(options, link, manageClients) {
+function createRemoteExport(options, link, manageClients, viewportEl) {
     let info = { maxSize: 8192, samples: 128, width: 1280, height: 720, name: 'rindr', hasModel: false };
     let dist = { available: false, passes: false, clients: 0, local: true };
     let dialog = null;
@@ -607,8 +607,9 @@ function createRemoteExport(options, link, manageClients) {
                 layer: options.host,
                 // (sent as PNG – lossless; a transparent one is the finished file, otherwise a canvas: the dialog makes
                 // PNG or JPEG from it)
-                exportImage: async (transparent, onProgress, isOpen, scale = 1, samples = 0) => {
-                    const png = new Blob([await link.call('export.image', transparent, scale, samples, 'image/png')], { type: 'image/png' });
+                // (size: { width, height } – export-size.js)
+                exportImage: async (transparent, onProgress, isOpen, size = 1, samples = 0) => {
+                    const png = new Blob([await link.call('export.image', transparent, size, samples, 'image/png')], { type: 'image/png' });
                     if (transparent) return png;
                     const bitmap = await createImageBitmap(png);
                     const canvas = Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
@@ -619,19 +620,21 @@ function createRemoteExport(options, link, manageClients) {
                 getName: () => info.name,
                 getSize: () => ({ width: info.width, height: info.height }),
                 maxSize: () => info.maxSize,
+                fileAspect: () => info.fileAspect ?? null,
+                viewElement: viewportEl,
                 samples: () => info.samples,
                 onError: err => console.warn('[Remote] export:', err?.message || err),
                 // (the dialog asks ready() while it draws: the engine's state of its opening)
                 distributed: dist.available ? {
                     ready: () => ({ clients: dist.clients, local: dist.local }),
-                    render: async (scale, samples, transparent) => {
-                        const bytes = await link.call('dist.render', scale, samples, transparent, 'image/png');
+                    render: async (size, samples, transparent) => {
+                        const bytes = await link.call('dist.render', size, samples, transparent, 'image/png');
                         return transparent ? new Blob([bytes], { type: 'image/png' }) : asCanvas(bytes);
                     },
                     manage: () => manageClients(),
                 } : null,
-                renderPasses: dist.passes ? async (scale, samples, distributed, format) => {
-                    const bytes = await link.call('dist.passes', scale, samples, distributed, format);
+                renderPasses: dist.passes ? async (size, samples, distributed, format) => {
+                    const bytes = await link.call('dist.passes', size, samples, distributed, format);
                     return bytes && new Blob([bytes], { type: FILE_TYPES[format] });
                 } : null,
             });

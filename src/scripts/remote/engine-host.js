@@ -361,12 +361,12 @@ export async function startEngineHost(api) {
         link.handle('treeMenu', key => { api.treeMenu(key); });
         link.handle('quadMenu.action', (panel, item) => { menuActions[panel]?.[item]?.(); });
         link.handle('export.info', () => api.exportInfo());
-        link.handle('export.image', (transparent, scale, samples, type) => api.exportImage(transparent, scale, samples, type));
+        link.handle('export.image', (transparent, size, samples, type) => api.exportImage(transparent, size, samples, type));
         // distributed rendering and light passes (EXR/PSD) from the UI's export dialog: rendered here, the file back as
         // bytes (the UI saves it); the render clients for its settings
         link.handle('dist.info', () => api.dist.info());
-        link.handle('dist.render', (scale, samples, transparent, type) => api.dist.render(scale, samples, transparent, type));
-        link.handle('dist.passes', (scale, samples, distributed, format) => api.dist.passes(scale, samples, distributed, format));
+        link.handle('dist.render', (size, samples, transparent, type) => api.dist.render(size, samples, transparent, type));
+        link.handle('dist.passes', (size, samples, distributed, format) => api.dist.passes(size, samples, distributed, format));
         link.handle('dist.state', () => api.dist.state());
         link.handle('dist.setRenderLocal', on => { api.dist.setRenderLocal(on); });
         link.handle('dist.setBucket', size => { api.dist.setBucket(size); });

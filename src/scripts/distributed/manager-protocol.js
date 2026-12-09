@@ -26,7 +26,9 @@
 //                     progress   { done, total }      buckets of its picture (the manager's overview); { done: -1 }: over
 //                     wait       {}                   rendering buckets – more nodes welcome (until progress -1)
 //                     job        { id, name, state, files: [{ path, size, type, lastModified }], clip, frames: [time …],
-//                                viewWidth, viewHeight, scale, samples, format, transparent }   then its files' bytes:
+//                                viewWidth, viewHeight, width, height, scale, samples, format, transparent }   then its files' bytes:
+//                                (width × height: the pictures' pixels – framed in the viewer's view of viewWidth × viewHeight;
+//                                scale: the width over the viewer's canvas, for nodes of an older page)
 //                     file       binary { id, index, offset } + bytes (pieces of CHUNK)
 //                     cancel     { id }
 //   binary message: u32 length of the JSON header (little endian) · header · bytes

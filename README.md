@@ -107,7 +107,7 @@ first call; methods that look at parts wait until the model is loaded.
 | `getViews()` / `setView(name \| { position, target, fov })` | saved views / set the camera |
 | `setMode(mode)` / `getMode()` | view mode |
 | `setBackground(background)` | as the attribute, or `{ type: 'radial' \| 'linear' \| 'solid', colors }` |
-| `render({ width, scale, transparent, samples, hq, type, quality })` | an image as Blob: path traced (default) or the raster view (`hq: false`); `type` `image/png` (default) or `image/jpeg`, `quality` 0–1 for JPEG (default 1, the highest) |
+| `render({ preset, width, height, scale, transparent, samples, hq, type, quality })` | an image as Blob: path traced (default) or the raster view (`hq: false`); size: `preset` `'view'`, `'fullhd'` (1920 × 1080), `'uhd'` (3840 × 2160), `'8k'` (7680 × 4320) or `'file'` (the output aspect of the model file's camera, as large as allowed), or `width` × `height` in pixels – another aspect than the player's frames the view like the render window (the view's frame fitted in, a wider picture crops the height), `width` alone keeps the player's aspect, `scale` multiplies the player's pixels; the long edge at most 8192 px (less if the GPU allows less); `type` `image/png` (default) or `image/jpeg`, `quality` 0–1 for JPEG (default 1, the highest) |
 | `getScene()` | the scene as data (the same JSON as "Save scene") |
 | `getPackage()` | the scene with its model files (and HDRI) as a zip |
 | `save()` | what the save button does (fires `rindr-save`) |

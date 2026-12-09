@@ -19,12 +19,14 @@ export function createBucketLabels(container) {
             const g = c.getContext('2d');
             g.clearRect(0, 0, cw, ch);
             if (!state?.width) return;
-            const sx = cw / state.width, sy = ch / state.height;
+            // the picture letterboxed in the view when its aspect differs (a picture size of the render window)
+            const k = Math.min(cw / state.width, ch / state.height), sx = k, sy = k;
+            const ox = (cw - state.width * k) / 2, oy = (ch - state.height * k) / 2;
             const font = Math.round(9 * dpr);
             g.font = `600 ${font}px ui-sans-serif, system-ui, sans-serif`;
             g.textBaseline = 'top';
             for (const p of state.pending) {
-                const X = Math.round(p.x * sx) + 0.5, Y = Math.round(p.y * sy) + 0.5, W = Math.round(p.w * sx) - 1, H = Math.round(p.h * sy) - 1;
+                const X = Math.round(ox + p.x * sx) + 0.5, Y = Math.round(oy + p.y * sy) + 0.5, W = Math.round(p.w * sx) - 1, H = Math.round(p.h * sy) - 1;
                 g.lineWidth = Math.max(1, dpr);
                 g.strokeStyle = p.color;
                 g.strokeRect(X, Y, W, H);

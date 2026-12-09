@@ -23,7 +23,7 @@ export function createFrameRunner(hooks) {
     const pool = new Map();   // farm node id → { node, transport, offer, client, sceneId, loading, frame, state }
 
     function add(job) {
-        // job: { id, name, viewer, from, meta: { clip, frames: [time…], viewWidth, viewHeight, scale, samples, format,
+        // job: { id, name, viewer, from, meta: { clip, frames: [time…], viewWidth, viewHeight, width, height, scale, samples, format,
         // transparent, state }, files: [{ path, file }] }
         Object.assign(job, {
             sceneId: newId(), state: 'queued', done: 0, total: job.meta.frames.length, at: job.at ?? Date.now(),
@@ -174,9 +174,9 @@ export function createFrameRunner(hooks) {
             f.state = 'assigned';
             f.p = 0;
             entry.frame = f.index;
-            const { clip, viewWidth, viewHeight, scale, samples, format, transparent } = job.meta;
+            const { clip, viewWidth, viewHeight, width, height, scale, samples, format, transparent } = job.meta;
             send(entry, { type: 'frame', jobId: job.id, sceneId: job.sceneId, index: f.index,
-                frame: { time: f.time, clip, viewWidth, viewHeight, scale, samples, format, transparent } });
+                frame: { time: f.time, clip, viewWidth, viewHeight, width, height, scale, samples, format, transparent } });
         }
         if (job.done >= job.total) finish(job, 'done');
         hooks.onChange();

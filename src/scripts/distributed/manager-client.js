@@ -77,7 +77,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
  * An animation job to the manager (its nodes render whole pictures): the scene, its files, the frames' times and the
  * pictures' settings; resolves with the zip of the pictures – or with null when `detach` was asked for (the job goes on
  * at the manager, its zip waits there).
- * @param {{ name, state, clip, frames: number[], viewWidth, viewHeight, scale, samples, format, transparent }} job
+ * @param {{ name, state, clip, frames: number[], viewWidth, viewHeight, width, height, scale, samples, format, transparent }} job
  * @param {{ path: string, file: Blob }[]} files
  * @param {{ onStatus?: (s: { state, sent?, total?, position?, done?, received? }) => void, signal?: AbortSignal,
  *   detach?: AbortSignal }} options  signal: cancel the job (at the manager too); detach: stop waiting, the job goes on

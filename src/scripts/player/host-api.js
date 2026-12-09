@@ -274,18 +274,18 @@ export function createHostApi(ctx) {
         async getMode() { return ctx.getViewMode(); },
         /**
          * an image of the view as a Blob: path traced (hq, default) or the raster view as it is (hq: false);
-         * width (pixels) or scale (× the view's pixels), transparent background, samples, type/quality (canvas.toBlob)
+         * size (export-size.js): preset ('view', 'fullhd', 'uhd', '8k', 'file'), width × height (pixels – the camera frames
+         * that aspect like the render window), width alone (the view's aspect) or scale (× the view's pixels); the long edge
+         * at most the GPU's limit (8192); transparent background, samples, type/quality (canvas.toBlob)
          */
-        render({ width = null, scale = null, transparent = false, samples = 0, hq = true, type = 'image/png', quality = IMAGE_EXPORT.jpegQuality } = {}) {
+        render({ width = null, height = null, preset = null, scale = null, transparent = false, samples = 0, hq = true, type = 'image/png', quality = IMAGE_EXPORT.jpegQuality } = {}) {
             const run = async () => {
                 await ctx.idle();
                 ctx.touch();
                 let canvas;
                 if (hq) {
-                    const base = ctx.bufferWidth();
-                    let s = width ? width / base : (scale ?? 1);
-                    s = Math.max(0.1, Math.min(s, ctx.maxExportSize() / base));
-                    canvas = await ctx.exportImage(!!transparent, null, null, s, samples);
+                    const size = preset ? { preset } : width > 0 || height > 0 ? { width, height } : (scale > 0 ? scale : 1);
+                    canvas = await ctx.exportImage(!!transparent, null, null, size, samples);
                 } else canvas = await ctx.exportFrame();
                 if (canvas instanceof Blob) return canvas;
                 return new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(fail('render-failed', 'Image could not be encoded'))), type, quality));

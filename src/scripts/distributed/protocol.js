@@ -9,7 +9,9 @@
 //   master → client  scene        { sceneId, state, files }       scene state + model files ({ path, file }); the master
 //                                 follows the bytes sent per client (transport send option onProgress, rtc.js)
 //   client → master  scene-ready  { sceneId } / scene-error { sceneId, message }
-//   master → client  job          { jobId, sceneId, bucket: { id, x, y, w, h }, fullW, fullH, samples, matte, passes }
+//   master → client  job          { jobId, sceneId, bucket: { id, x, y, w, h }, fullW, fullH, samples, matte, passes, frame }
+//                                 frame: the picture's frame when its aspect differs from the master's view – the
+//                                 camera's { zoom, gauge } (export-size.js frameCamera), or null;
 //                                 matte: grey value of a plain background (transparent image passes) or null;
 //                                 passes: the bucket's light passes along (light-passes.js) – true, or 'matte'
 //                                 (transparent PNG: only MATTE_PASSES)

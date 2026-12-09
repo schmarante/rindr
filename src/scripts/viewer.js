@@ -11,6 +11,7 @@ import { UvMapper } from './uv-mapping.js';
 import { Displacer } from './displacement.js';
 import { duplicateNode, removeDuplicate, linkedMembers, familyOf, isLinked, makeUnique } from './duplicate.js';
 import { IMPORT, KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON, IMAGE_EXPORT } from './config.js';
+import { EXPORT_LIMIT, FILM_GAUGE, resolveExportSize, fitFrame, frameCamera } from './export-size.js';
 import { MissingFilesError, MESH_EXTENSIONS } from './mesh-formats.js';
 import { MaterialManager, FADE_MASK, baseMaterialName } from './material-manager.js';
 import { BasicView } from './basic-view.js';
@@ -2873,6 +2874,8 @@ export async function createPlayer(options = {}) {
                 name: c.name || t('cameraViews.name', { n: cameraViewSeq + 1 }), position: position.toArray(), target: target.toArray(),
                 fov: THREE.MathUtils.radToDeg(2 * Math.atan(tv)), roll: rollFromUp(target.clone().sub(position), new THREE.Vector3().fromArray(c.up).transformDirection(m)),
                 ...(c.near > 0 ? { near: c.near * new THREE.Vector3().setFromMatrixScale(m).x } : {}),
+                // the file's output aspect (its render size): the render window's "As in file" picture size (export-size.js)
+                ...(c.aspect > 0 ? { aspect: +c.aspect.toFixed(5) } : {}),
             };
             // the file's picture (pbrt: film ISO × shutter time; lens radius + focus distance → depth of field – f-number
             // for the focal length this angle gives on 35 mm film, as dof.js computes the aperture)
@@ -4696,11 +4699,24 @@ export async function createPlayer(options = {}) {
     // tracer's noise is the same in both passes (stable noise), so solid parts stay exactly opaque.
     // Computed before tone mapping: the 8-bit values are turned back through sRGB and the ACES curve per channel.
     const MATTE_GREY_Y = 0.6;   // grey background before the ACES fit (display ≈ 0.44 linear) – well below the bloom threshold
-    // Larger than the screen (scale > 1): the canvas' drawing buffer is enlarged via the pixel ratio (CSS size stays,
-    // the screen shows the large image scaled down meanwhile), raster and path tracer render at that size (the path
-    // tracer restarts by itself on the size change), effects keep their screen look (lens.setPixelScale); restored
-    // afterwards. Limit: maxExportSize (GPU texture limit, at most 8192 px for memory).
-    const maxExportSize = () => Math.min(maxTextureSize(), 8192);
+    // The picture's size (export-size.js – presets, own sizes; a number = × the view's pixels for older callers): the
+    // canvas' drawing buffer is set to exactly that many pixels (CSS size stays; the screen shows the picture scaled down,
+    // letterboxed in the view – object-fit), raster and path tracer render at that size (the path tracer restarts by itself on
+    // the size change), restored afterwards. Another aspect than the view's: the frame fitted into the view (the render
+    // window's overlay) – the camera takes the picture's aspect, a wider picture crops it (zoom), the film width keeps the
+    // focal length (depth of field as on screen); the render clients get the same (frame in the job). The canvas counts as
+    // the frame's CSS size at a pixel ratio of picture / frame: effects in CSS pixels keep their screen look
+    // (lens.setPixelScale: glare/flare/god-ray targets relative to the screen version). Limit: maxExportSize (GPU texture
+    // limit, at most EXPORT_LIMIT px for memory).
+    const maxExportSize = () => Math.min(maxTextureSize(), EXPORT_LIMIT);
+    // the output aspect a file gave its cameras (MAX render size, glTF/.fbx camera aspect – addImportedViews): the active
+    // camera's, else the first file camera's
+    const fileAspect = () => (!activeView.free && activeView.aspect) || cameraViews.find(v => v.aspect)?.aspect || null;
+    /** the picture's pixels for a size spec – measured on the view (call after releaseExportScale) */
+    function exportTarget(size) {
+        return resolveExportSize(size, { view: { width: canvasEl.width, height: canvasEl.height }, max: maxExportSize(), fileAspect: fileAspect() });
+    }
+    const sameAsView = target => target.width === canvasEl.width && target.height === canvasEl.height;
     // Render window (teapot): always path traced – switches to HQ; samples = the window's choice for this image
     // (0 = as in the settings), restored afterwards
     // A render job of the render window (local): progress in the status bottom left with ✕ (the window is closed); cancelled
@@ -4710,11 +4726,12 @@ export async function createPlayer(options = {}) {
     // Transparent PNG: the two matte passes (black, grey background) leave the path tracer without the view's background – the
     // view's finished HQ image is kept beforehand and put back afterwards (user: "two passes for the PNG and then once more for
     // the viewport makes no sense"); started from another mode there is no HQ image to show: back to that mode instead.
-    async function exportImage(transparent, onProgress, isOpen, scale = 1, samples = 0) {
+    async function exportImage(transparent, onProgress, isOpen, size = 1, samples = 0) {
         releaseExportScale();   // the screen size again before measuring it
+        const target = exportTarget(size);
         const mode = viewMode;
         const job = renderJob = { cancelled: false, text: '' };
-        const keep = transparent && scale === 1 && viewMode === 'hq' && pathTracing.getStatus().phase === 'done'
+        const keep = transparent && sameAsView(target) && viewMode === 'hq' && pathTracing.getStatus().phase === 'done'
             ? await pathTracing.snapshotImage() : null;
         if (viewMode !== 'hq') setViewMode('hq');
         const before = pathTracing.maxSamples;
@@ -4728,7 +4745,7 @@ export async function createPlayer(options = {}) {
                 job.pass = pass || null;
                 onProgress?.(text, p);
             },
-                () => !job.cancelled && (isOpen?.() ?? true), scale);
+                () => !job.cancelled && (isOpen?.() ?? true), target);
             done = true;
             return result;
         } catch (err) {
@@ -4748,9 +4765,8 @@ export async function createPlayer(options = {}) {
             } else if (done) holdRenderView(mode);
         }
     }
-    async function exportScaled(transparent, onProgress, isOpen, scale) {
-        const ratio = canvasTarget.getPixelRatio();
-        applyExportScale(ratio, scale);
+    async function exportScaled(transparent, onProgress, isOpen, target) {
+        applyExportScale(target);
         loadRender.force = true;
         await nextFrame(); await nextFrame();   // path tracer noticed the new size and restarted
         let done = false;
@@ -4760,36 +4776,72 @@ export async function createPlayer(options = {}) {
             return result;
         } finally {
             // the picture stays at the export size (holdExportScale); the transparent passes leave no picture of the view
-            if (done && !transparent) holdExportScale(ratio);
-            else restoreExportScale(ratio);
+            if (done && !transparent) holdExportScale();
+            else restoreExportScale();
         }
     }
-    // Render at a multiple of the screen size: afterwards the canvas keeps that size until the view changes (camera, view
+    // Render at another size than the view's: afterwards the canvas keeps that size until the view changes (camera, view
     // mode, window, a path tracer restart) – the browser shows it scaled down. Restoring at once resized the path tracer:
     // the finished picture was gone, rendered and denoised a second time right after the file was saved (user: "the image
     // is done, the download triggered, but it denoises again").
-    let heldExportRatio = null;
-    // exports always at every device pixel – also at scale 1 on a HiDPI screen, whose view is traced smaller (pathtracer.js
-    // sizeFactor); held like the scale until the view changes
-    function applyExportScale(ratio, scale) {
+    let exportSizing = null;     // { width, height, ratio, camera } – the view's canvas and camera while a picture's size is set
+    let exportHeld = false;
+    /** the view's canvas pixels – also while a picture's size is held */
+    const viewBuffer = () => (exportSizing ? { width: Math.floor(exportSizing.width * exportSizing.ratio), height: Math.floor(exportSizing.height * exportSizing.ratio) }
+        : { width: canvasEl.width, height: canvasEl.height });
+    /** the picture's frame for the render clients ({ zoom, gauge } of the camera – null: the view's aspect) */
+    const exportFrameInfo = () => (exportSizing?.camera ? { zoom: camera.zoom, gauge: camera.filmGauge } : null);
+    // exports always at every device pixel – also at the view's size on a HiDPI screen, whose view is traced smaller
+    // (pathtracer.js sizeFactor); held like the size until the view changes
+    function applyExportScale(target) {
         pathTracing.fullResolution = true;
-        if (scale !== 1) { usePlayer(player); renderer.setPixelRatio(ratio * scale); lens.setPixelScale(scale); }
-    }
-    function restoreExportScale(ratio) {
+        if (sameAsView(target)) return;
         usePlayer(player);
-        renderer.setPixelRatio(ratio);
+        const logical = canvasTarget.getSize(new THREE.Vector2()), ratio = canvasTarget.getPixelRatio();
+        const viewAspect = logical.x / logical.y, aspect = target.width / target.height;
+        const frame = fitFrame(logical.x, logical.y, aspect);
+        const pr = target.height / frame.h;   // picture pixels per CSS pixel of the frame
+        exportSizing = { width: logical.x, height: logical.y, ratio, camera: null };
+        // (+ half a pixel: the drawing buffer is floor(size × ratio))
+        renderer.setDrawingBufferSize((target.width + 0.5) / pr, (target.height + 0.5) / pr, pr);
+        lens.setPixelScale(pr / ratio);
+        if (Math.abs(aspect / viewAspect - 1) > 1e-3) {
+            exportSizing.camera = { aspect: camera.aspect, zoom: camera.zoom, gauge: camera.filmGauge };
+            const f = frameCamera(aspect, viewAspect, camera.filmGauge);
+            camera.aspect = f.aspect;
+            camera.zoom = f.zoom;
+            camera.filmGauge = f.gauge;
+            camera.updateProjectionMatrix();
+            pathTracing.updateCamera();
+            canvasEl.style.objectFit = 'contain';   // the picture in its frame, letterboxed
+        }
+    }
+    function restoreExportScale() {
+        usePlayer(player);
+        const sizing = exportSizing;
+        exportSizing = null;
+        exportHeld = false;
+        if (sizing) {
+            renderer.setDrawingBufferSize(sizing.width, sizing.height, sizing.ratio);
+            if (sizing.camera) {
+                camera.aspect = sizing.camera.aspect;
+                camera.zoom = sizing.camera.zoom;
+                camera.filmGauge = sizing.camera.gauge;
+                camera.updateProjectionMatrix();
+                pathTracing.updateCamera();
+                canvasEl.style.objectFit = '';
+            }
+        }
         lens.setPixelScale(1);
         pathTracing.fullResolution = false;
         loadRender.force = true;
     }
-    function holdExportScale(ratio) {
-        heldExportRatio = ratio;
+    function holdExportScale() {
+        exportHeld = true;
     }
     function releaseExportScale() {
-        if (heldExportRatio === null) return;
-        const ratio = heldExportRatio;
-        heldExportRatio = null;
-        restoreExportScale(ratio);
+        if (!exportHeld) return;
+        restoreExportScale();
     }
     // A render started from another mode (Standard …) switches to HQ: its picture stays to look at, the next change of the view
     // (camera, a path tracer restart – material, light, window …) goes back to that mode instead of path tracing on (user:
@@ -5028,7 +5080,9 @@ export async function createPlayer(options = {}) {
         },
         // the picture rendered distributed (this computer along as asked, alone without a node to work for it) – as the
         // render window's "distributed"
-        render: async (handle, { scale, samples, format, transparent, local }) => {
+        // (size: { width, height } – older callers: scale, × the view's pixels)
+        render: async (handle, { size, scale, samples, format, transparent, local }) => {
+            size ??= scale ?? 1;
             const master = renderMaster;
             const usable = master.list().some(c => c.online && !c.busyOther && !c.error);
             master.renderLocal = local || !usable;
@@ -5039,9 +5093,9 @@ export async function createPlayer(options = {}) {
             try {
                 if (format === 'exr' || format === 'psd' || (format === 'png' && transparent && pathTracing.lightPassesSupported)) {
                     if (!pathTracing.lightPassesSupported) throw new Error(t('imageExport.passesUnsupported'));
-                    return await renderLightPasses(scale, samples, true, format);
+                    return await renderLightPasses(size, samples, true, format);
                 }
-                const out = await renderDistributedImage(scale, samples, format === 'png' && transparent);
+                const out = await renderDistributedImage(size, samples, format === 'png' && transparent);
                 if (out instanceof Blob) return out;
                 return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
                     format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
@@ -5059,7 +5113,8 @@ export async function createPlayer(options = {}) {
         },
         // an animation job to the manager: frames from..to at fps, rendered as whole pictures on its nodes; resolves with
         // the zip (null: detached – the job goes on at the manager)
-        submitAnimation: async ({ from, to, fps, scale, samples, format, transparent }, onStatus, signal, detach) => {
+        // (size: { width, height } – older callers: scale, × the view's pixels)
+        submitAnimation: async ({ from, to, fps, size, scale, samples, format, transparent }, onStatus, signal, detach) => {
             const { submitAnimation } = await import('./distributed/manager-client.js');
             releaseExportScale();
             stopAnimation();
@@ -5067,10 +5122,11 @@ export async function createPlayer(options = {}) {
             const files = await jobFiles(state);
             const count = Math.max(1, Math.floor((to - from) * fps + 1e-6) + 1);
             const frames = Array.from({ length: count }, (_, i) => +(from + i / fps).toFixed(6));
-            const view = viewSize();
+            const view = viewSize(), target = exportTarget(size ?? scale ?? 1);
+            // (scale: for nodes of an older page, which take the width over their canvas)
             return submitAnimation(managerAddress(), { name: exportName(), state, clip: clipAnims()[0]?.anim.clipIndex ?? 0, frames,
-                viewWidth: view.width, viewHeight: view.height, width: Math.round(canvasEl.width * scale), height: Math.round(canvasEl.height * scale),
-                scale, samples, format, transparent }, files, { onStatus, signal, detach });
+                viewWidth: view.width, viewHeight: view.height, width: target.width, height: target.height,
+                scale: target.width / Math.max(1, canvasEl.width), samples, format, transparent }, files, { onStatus, signal, detach });
         },
         // this render's nodes released (free for other viewers – the hub drops their clients), connections and session
         // closed; once per handle
@@ -5086,18 +5142,21 @@ export async function createPlayer(options = {}) {
         layer: host,
         exportImage,
         getName: () => exportName(),
-        getSize: () => ({ width: canvasEl.width, height: canvasEl.height }),
+        getSize: () => viewBuffer(),
         maxSize: maxExportSize,
+        fileAspect,
+        viewElement: () => viewportEl,
+        releaseHeld: () => releaseExportScale(),
         samples: () => pathTracing.maxSamples,
         onError: err => showError(err),
         // distributed rendering (docs/distributed.md): clients ready, render, manage them in the settings
         distributed: renderMaster && {
             ready: () => ({ clients: renderMaster.list().filter(c => c.online && !c.busyOther).length, local: distSettings.renderLocal }),
-            render: (scale, samples, transparent) => renderDistributedImage(scale, samples, transparent),
+            render: (size, samples, transparent) => renderDistributedImage(size, samples, transparent),
             manage: () => { setSetupOpen(true); setup?.show('distributed'); },
         },
         // EXR/PSD with a layer per light pass: rendered as buckets – on this computer or distributed – then saved
-        renderPasses: renderMaster && pathTracing.lightPassesSupported && ((scale, samples, distributed, format) => renderLightPasses(scale, samples, distributed, format)),
+        renderPasses: renderMaster && pathTracing.lightPassesSupported && ((size, samples, distributed, format) => renderLightPasses(size, samples, distributed, format)),
         // the render manager (docs/distributed.md "Render-Manager"): the job goes there, the picture comes back
         manager: managerApi,
     }));
@@ -7744,9 +7803,10 @@ export async function createPlayer(options = {}) {
                 redo: () => undoRedo(true),
             },
             // the export dialog of the UI: sizes, and the picture (PNG/JPEG bytes)
-            exportInfo: () => ({ maxSize: maxExportSize(), samples: pathTracing.maxSamples, width: canvasEl.width, height: canvasEl.height, name: exportName(), hasModel: !!rootGroup }),
-            exportImage: async (transparent, scale, samples, type) => {
-                const canvas = await exportImage(transparent, null, null, scale, samples);
+            exportInfo: () => ({ maxSize: maxExportSize(), samples: pathTracing.maxSamples, ...viewBuffer(), fileAspect: fileAspect(), name: exportName(), hasModel: !!rootGroup }),
+            // (size: { width, height } or a number – × the view's pixels)
+            exportImage: async (transparent, size, samples, type) => {
+                const canvas = await exportImage(transparent, null, null, size, samples);
                 const blob = canvas instanceof Blob ? canvas : await new Promise(resolve => canvas.toBlob(resolve, type, IMAGE_EXPORT.jpegQuality));
                 return new Uint8Array(await blob.arrayBuffer());
             },
@@ -7766,9 +7826,9 @@ export async function createPlayer(options = {}) {
                         clients: renderMaster ? renderMaster.list().filter(c => c.online && !c.busyOther).length : 0,
                         local: distSettings.renderLocal,
                     }),
-                    render: async (scale, samples, transparent, type) => bytes(await renderDistributedImage(scale, samples, transparent), type),
-                    passes: async (scale, samples, distributed, format) => {
-                        const out = await renderLightPasses(scale, samples, distributed, format);
+                    render: async (size, samples, transparent, type) => bytes(await renderDistributedImage(size, samples, transparent), type),
+                    passes: async (size, samples, distributed, format) => {
+                        const out = await renderLightPasses(size, samples, distributed, format);
                         return out ? bytes(out) : null;
                     },
                     state: () => {
@@ -7950,7 +8010,6 @@ export async function createPlayer(options = {}) {
         setViewMode: mode => setViewMode(mode),
         getViewMode: () => viewMode,
         setBackground: parsed => applyBackground(parsed),
-        bufferWidth: () => { releaseExportScale(); return canvasTarget.getDrawingBufferSize(new THREE.Vector2()).x; },   // (not the size a last export left)
         maxExportSize,
         exportImage,
         exportFrame: () => rasterSettled().then(exportFrame),
@@ -7982,7 +8041,7 @@ export async function createPlayer(options = {}) {
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
-        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (scale = 1, samples = 64, transparent = false) => renderDistributedImage(scale, samples, transparent), renderLightPasses: (scale = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(scale, samples, distributed, format), cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop, getAccelerator };
+        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop, getAccelerator };
 
     // --- Resize ---
     // device pixel ratio changed (window moved to a screen with another scaling, browser zoom): the canvas follows – it was
@@ -8613,8 +8672,11 @@ export async function createPlayer(options = {}) {
             },
             renderRegion: async (region, samples, options) => {
                 await ensurePathTracer();
-                // the full image's aspect (not this tab's window): the vignette background is built for it
+                // the full image's aspect (not this tab's window): the vignette background is built for it; the picture's
+                // frame in the master's view (another aspect: its crop and film width – applyExportScale; none: as the view)
                 camera.aspect = region.fullW / region.fullH;
+                camera.zoom = options.frame?.zoom ?? 1;
+                camera.filmGauge = options.frame?.gauge ?? FILM_GAUGE;
                 camera.updateProjectionMatrix();
                 syncViewDependents();
                 // view angle beyond perspective = fisheye rays – taken over by the render loop, which a client skips
@@ -8638,6 +8700,8 @@ export async function createPlayer(options = {}) {
                         }
                         // buckets rendered meanwhile set the projection and background for their picture: this view's again
                         camera.aspect = frame.viewWidth / frame.viewHeight;
+                        camera.zoom = 1;
+                        camera.filmGauge = FILM_GAUGE;
                         camera.updateProjectionMatrix();
                         syncViewDependents();
                         pathTracing.updateCamera();
@@ -8652,9 +8716,10 @@ export async function createPlayer(options = {}) {
                     await nextFrame(); await nextFrame();
                     aborted();
                     const transparent = frame.format === 'png' && !!frame.transparent;
-                    // the picture's pixels as the viewer asked (not this computer's display scaling): its width over this canvas
-                    const scale = frame.width ? frame.width / Math.max(1, canvasEl.width) : frame.scale || 1;
-                    const out = await exportImage(transparent, (text, p) => onProgress?.(p), () => !signal.aborted, scale, frame.samples || 0);
+                    // the picture's pixels as the viewer asked (not this computer's display scaling) – its frame in this view of
+                    // the viewer's view size as there
+                    const size = frame.width && frame.height ? { width: frame.width, height: frame.height } : frame.scale || 1;
+                    const out = await exportImage(transparent, (text, p) => onProgress?.(p), () => !signal.aborted, size, frame.samples || 0);
                     aborted();
                     if (out instanceof Blob) return out;
                     return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
@@ -8852,22 +8917,22 @@ export async function createPlayer(options = {}) {
     // every worker sets the plain background for its buckets); the clients keep the scene for the second pass (keepScene),
     // the first pass' picture shows behind its missing buckets. Each pass is injected and denoised here, captured, then
     // composeMatte as locally; afterwards the view's HQ image comes back (or the mode it started from).
-    async function renderDistributedImage(scale, samples, transparent = false) {
+    async function renderDistributedImage(size, samples, transparent = false) {
         releaseExportScale();   // the screen size again before measuring it
+        const target = exportTarget(size);
         const mode = viewMode;
         const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
             ? await pathTracing.snapshotImage().catch(() => null) : null;
         pathTracing.holdKernel = true;   // the view traces nothing until the picture comes (this computer's buckets: renderRegion)
         try { await ensurePathTracer(); await pathTracerApplied(); } catch (err) { pathTracing.holdKernel = false; throw err; }
-        const ratio = canvasTarget.getPixelRatio();
-        applyExportScale(ratio, scale);
+        applyExportScale(target);
         const { grey, greyY } = matteGrey();
         const passes = transparent ? [0, grey] : [null];
         let outcome = null;   // 'done' | 'cancelled'
         const render = distRender = { cancelled: false };
         const check = () => { if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError'); };
-        // path tracer resolution of the (scaled) canvas (the HQ image of the start comes back only at the same size)
-        const size = () => pathTracing.traceSize();
+        // path tracer resolution of the canvas at the picture's size (the HQ image of the start comes back only at the same size)
+        const traced = () => pathTracing.traceSize();
         try {
             loadRender.force = true;
             await nextFrame(); await nextFrame();   // canvas and path tracer at the export size
@@ -8880,7 +8945,7 @@ export async function createPlayer(options = {}) {
                 distPass = transparent ? { n, total: passes.length, rendered: false } : null;   // segments from the start
                 if (setMatte(passes[n])) await pathTracerApplied();
                 check();
-                const image = await runDistributedJob(size, samples, preview, { matte: passes[n], keepScene: n > 0 });
+                const image = await runDistributedJob(traced, samples, preview, { matte: passes[n], keepScene: n > 0, frame: exportFrameInfo() });
                 check();
                 preview = image;
                 if (distPass) distPass.rendered = true;
@@ -8905,14 +8970,14 @@ export async function createPlayer(options = {}) {
             distRender = null;
             distPass = null;
             setMatte(null);
-            if (outcome === 'done' && !transparent) holdExportScale(ratio);   // the picture stays (see holdExportScale)
-            else restoreExportScale(ratio);
+            if (outcome === 'done' && !transparent) holdExportScale();   // the picture stays (see holdExportScale)
+            else restoreExportScale();
             loadRender.force = true;
             // cancelled, or a transparent image (its passes leave the path tracer without the view's background): back to the
             // mode it started from – from HQ its image as it was (scale 1; after the restart with the background)
             if (outcome === 'cancelled' || (outcome === 'done' && transparent)) {
                 if (mode !== 'hq') setViewMode(mode);
-                else if (keep && scale === 1 && keep.w === size().w && keep.h === size().h) {   // not after a resize
+                else if (keep && sameAsView(target) && keep.w === traced().w && keep.h === traced().h) {   // not after a resize
                     await nextFrame(); await nextFrame();   // restarted (background, size)
                     await pathTracing.injectImage(keep.data, keep.w, keep.h, keep.samples).catch(() => {});
                 }
@@ -8930,9 +8995,10 @@ export async function createPlayer(options = {}) {
     // rendered picture with its background is injected again – the view keeps the render like after an opaque export.
     let lightMix = null;      // LightMix (reused; its textures live as long as its picture is shown)
     let passMix = null;       // the mix receiving a running job's passes
-    async function renderLightPasses(scale, samples, distributed, format) {
+    async function renderLightPasses(size, samples, distributed, format) {
         const matte = format === 'png';
         releaseExportScale();   // the screen size again before measuring it
+        const target = exportTarget(size);
         const mode = viewMode;
         const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
             ? await pathTracing.snapshotImage().catch(() => null) : null;
@@ -8941,17 +9007,16 @@ export async function createPlayer(options = {}) {
         pathTracing.holdKernel = true;   // as renderDistributedImage
         try { await ensurePathTracer(); await pathTracerApplied(); } catch (err) { pathTracing.holdKernel = false; pathTracing.holdPassKernel(false); throw err; }
         const renderHere = !distributed || renderMaster.renderLocal;
-        const ratio = canvasTarget.getPixelRatio();
-        applyExportScale(ratio, scale);
+        applyExportScale(target);
         let outcome = null, release = null;
         const render = distRender = { cancelled: false };
-        const size = () => pathTracing.traceSize();
+        const traced = () => pathTracing.traceSize();
         try {
             loadRender.force = true;
             await nextFrame(); await nextFrame();   // canvas and path tracer at the export size
             const [{ LightMix }, { PASS, MATTE_PASSES, PASS_BYTES_PER_PIXEL }, { getLights }] = await Promise.all([import('./light-mix.js'), import('./light-passes.js'),
                 import('three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js')]);
-            const { w, h } = size();
+            const { w, h } = traced();
             // the passes on the GPU (at most PASS.COUNT half-float textures of the picture's size) within the device's budget
             const need = w * h * 8 * (matte ? MATTE_PASSES.length : PASS.COUNT);
             if (need > memoryBudget() / 2) throw new Error(t('lightMix.tooLarge', { size: formatBytes(need, getLocale()) }));
@@ -8968,7 +9033,7 @@ export async function createPlayer(options = {}) {
             // on this computer alone: buckets as large as a share of the memory budget allows for the kernel's pass buffer
             // (128–512 px) – small ones left most of the GPU idle (960 × 540, 128 samples: 9.1 s with 128 px, 5.8 s with 512)
             const local = Math.floor(Math.sqrt(memoryBudget() / 32 / PASS_BYTES_PER_PIXEL) / 64) * 64;
-            const image = await runDistributedJob(size, samples, preview, { passes: matte ? 'matte' : true, localOnly: !distributed,
+            const image = await runDistributedJob(traced, samples, preview, { passes: matte ? 'matte' : true, localOnly: !distributed, frame: exportFrameInfo(),
                 ...(distributed ? {} : { bucketSize: Math.min(Math.max(local, 128), 512) }) });
             passMix = null;
             if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
@@ -9007,8 +9072,8 @@ export async function createPlayer(options = {}) {
             controls.enabled = true;
             release?.();
             if (outcome !== 'done') lightMix?.disposeTextures();
-            if (outcome === 'done') holdExportScale(ratio);   // the picture stays at the export size (holdExportScale)
-            else restoreExportScale(ratio);
+            if (outcome === 'done') holdExportScale();   // the picture stays at the export size (holdExportScale)
+            else restoreExportScale();
             loadRender.force = true;
             if (outcome === 'cancelled' && mode !== 'hq') setViewMode(mode);
             else if (outcome === 'done') holdRenderView(mode);
