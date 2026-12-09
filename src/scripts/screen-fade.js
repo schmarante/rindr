@@ -86,6 +86,11 @@ export class ScreenFade {
         this._captured = true;
     }
 
+    /** A frame that is not kept (a picture for a file on the canvas): no transition runs into it */
+    skip() {
+        this._start = -1;
+    }
+
     // canvas = mix(canvas, held, opacity): the canvas is copied first (a pass cannot read its own target)
     _blend(device, encoder, canvas, opacity) {
         const { width: w, height: h, format } = canvas;

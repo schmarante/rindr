@@ -4797,6 +4797,7 @@ export async function createPlayer(options = {}) {
         pathTracing.fullResolution = true;
         if (sameAsView(target)) return;
         usePlayer(player);
+        pathTracing.exportPicture = true;   // no image filter/fade at the picture's size, its denoise holds the frames
         const logical = canvasTarget.getSize(new THREE.Vector2()), ratio = canvasTarget.getPixelRatio();
         const viewAspect = logical.x / logical.y, aspect = target.width / target.height;
         const frame = fitFrame(logical.x, logical.y, aspect);
@@ -4834,6 +4835,7 @@ export async function createPlayer(options = {}) {
         }
         lens.setPixelScale(1);
         pathTracing.fullResolution = false;
+        pathTracing.exportPicture = false;
         loadRender.force = true;
     }
     function holdExportScale() {
@@ -8215,6 +8217,13 @@ export async function createPlayer(options = {}) {
             if (!preloaderGone) { preloaderGone = true; hidePreloader(); }
             return;
         }
+        // a picture for a file being denoised (export, distributed, a render-manager frame): nothing changes until it is done
+        // – no frame; the lens target and three.js' frame buffer target at the picture's size freed meanwhile (allocated
+        // again by the next frame – pathtracer.js holdsFrame)
+        if (pathTracing.holdsFrame(() => { lens.release(); frameBufferTarget()?.dispose(); })) {
+            updatePathTracingStatus();
+            return;
+        }
         // During import rasterize only when needed: the main thread merges the worker results in
         // parallel. New parts at most every 100 ms, camera following ~30 fps, user input immediately.
         updateFades(performance.now());
@@ -8261,6 +8270,10 @@ export async function createPlayer(options = {}) {
         // lens effects (bloom, glare, chromatic aberration, shafts, flare) in all view modes – image effects on the
         // HDR image; only depth of field stays HQ (a raster approximation deviated too much from path tracing)
         const post = lens.active;
+        // three.js' frame buffer target (its output pass) multisampled like the canvas – single-sampled for a path traced
+        // picture for a file (see frameBufferTarget)
+        const fbt = frameBufferTarget();
+        if (fbt) fbt.samples = exportSizing && viewMode === 'hq' ? 0 : renderer.samples;
         if (post && (lens.shafts.enabled || lens.flare.enabled)) updateShaftSource();   // light for shafts + flare
         // view angle beyond perspective = fisheye (camera rays of the path tracer): a change restarts the image
         if (setFisheye(camera)) pathTracing.restartCamera();
@@ -8293,7 +8306,9 @@ export async function createPlayer(options = {}) {
         if (post) {
             // develop: clarity relative to the whole picture, also when only a part of it is drawn (camera view offset)
             lens.setFullScale(camera.view?.enabled ? camera.view.fullHeight / camera.view.height : 1);
-            lens.begin();
+            // a path traced picture for a file without multisampling: the picture is antialiased already, and the 4×
+            // target + its depth/stencil at the picture's size were 48 bytes per pixel (2.4 GB at 50 MP)
+            lens.begin(exportSizing && viewMode === 'hq' ? 1 : 4);
         }
         if (splatPass) splatComposite.begin({ models: extraModels.length > 0, draw: !post });
         // splats cast no shadow; Basic without (another pass over the whole model)
@@ -8451,7 +8466,10 @@ export async function createPlayer(options = {}) {
             else if (annotationPass.has()) rasterFisheye.render(renderer, camera, cam => annotationPass.render(cam, { scale: rasterFisheye.faceScale(renderer) }), { overlay: true });
         }
         lens.finish();   // style filter onto the canvas (tone mapping off until the end of the frame)
-        screenFade.frame(!capture && !exportReq);   // soft transition after a change (not into captured images)
+        // soft transition after a change (not into captured images; no copy of a picture for a file – 4 bytes per pixel ×
+        // up to 3 at up to 50 MP, the transitions are the view's)
+        if (!exportSizing) screenFade.frame(!capture && !exportReq);
+        else screenFade.skip();
         if (capture) {
             // read in the same task as the rendering (afterwards the canvas image is presented and discarded)
             capture(canvasEl.toDataURL('image/png'));
@@ -8494,6 +8512,10 @@ export async function createPlayer(options = {}) {
         }
         settleCheck();
     }
+    // three.js' frame buffer target of this canvas (output pass: tone mapping, colour space – kept per canvas in the internal
+    // map `_frameBufferTargets` of r187, check at updates): 4× multisampled with antialias, at the canvas' size. A path
+    // traced picture for a file needs no multisampling – with its depth/stencil 48 bytes per pixel, 2.4 GB at 50 MP
+    const frameBufferTarget = () => renderer._frameBufferTargets?.get(canvasTarget) ?? null;
     let frameRaster = false;   // this frame drew the raster view (its batches and occlusion count for settling)
     const HQ_PROGRESS = new Set(['bvh', 'compiling', 'preview', 'motion', 'rendering', 'denoise-loading', 'denoising']);
     // frozen once nothing has changed for QUIET_FRAMES frames and QUIET_MS (wake() starts over) – nothing

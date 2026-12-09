@@ -696,7 +696,7 @@ export class GuideKernel {
         }
         if (this._size.x !== width || this._size.y !== height) {
             this._size.set(width, height);
-            for (const key of this.aov ? ['position', 'normal', 'albedo', 'ids'] : this.samples ? ['normal', 'albedo'] : ['position', 'normal', 'albedo']) {
+            for (const key of this._sizedKeys()) {
                 const old = this[key];
                 const t = this[key] = old.clone();
                 old.dispose();
@@ -717,6 +717,17 @@ export class GuideKernel {
         p.aperture.value.set(camera.focusDistance > 0 ? radius : 0, camera.focusDistance || 1);
         this.params.rowOffset.value = 0;
         return { kernel: this.kernel, dispatch: [Math.ceil(width / 8), Math.ceil(Math.min(height, 64) / 8), 1] };
+    }
+
+    /** Frees the guide textures (GPU memory of a large picture); the next update() allocates them again */
+    release() {
+        for (const key of this._sizedKeys()) this[key].dispose();
+        this._size.set(0, 0);
+    }
+
+    // the textures at the image's size (the others stay 1 × 1)
+    _sizedKeys() {
+        return this.aov ? ['position', 'normal', 'albedo', 'ids'] : this.samples ? ['normal', 'albedo'] : ['position', 'normal', 'albedo'];
     }
 
     dispose() {

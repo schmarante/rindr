@@ -40,9 +40,9 @@ const GLASS_FRINGE_SPREAD = 0.3;   // glass shadow colour fringe 1 = IOR ±15 % 
 const MOTION_FRAME_BUDGET = 2 ** 30;
 const _size = new Vector2();
 const _adaptiveSize = new Vector2();
-// time of one OIDN tile ≈ fixed + perPixel × its input pixels (ms, RTX 3080, measured: 576² 130 ms, 704² 176 ms,
-// 960² 270 ms, 1216² 375 ms) – other GPUs: scaled by the measured speed (_learnDenoiseSpeed)
-const DENOISE_TILE_COST = { fixed: 60, perPixel: 0.215e-3 };
+// time of one OIDN tile ≈ fixed + perPixel × its input pixels (ms, RTX 3080, oidn-web 0.5, measured: 0.30 MP 8 ms,
+// 0.81 MP 17 ms, 1.67 MP 37 ms, 2.39 MP 47 ms) – other GPUs: scaled by the measured speed (_learnDenoiseSpeed)
+const DENOISE_TILE_COST = { fixed: 2, perPixel: 0.0195e-3 };
 
 // One path tracing engine per page (docs/player.md, stage 3): the library's path tracer with the scene's buffers, the
 // denoisers, upscalers and image filters, the kernels and the hooks into the renderer's backend exist once – they are
@@ -66,7 +66,7 @@ const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser
 const SHARED = ['_loading', '_initUNetFromURL', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
     '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
-    'denoiseLoading', '_denoiseSpeed'];
+    'denoiseLoading', '_denoiseSpeed', '_planTileGrid'];
 
 export class PathTracingView {
     constructor(renderer, { denoiseWeightsUrl }) {
@@ -104,6 +104,12 @@ export class PathTracingView {
         // `fullResolution` for the picture they render (viewer.js applyExportScale)
         this.hidpi = PATHTRACING.hidpi;
         this.fullResolution = false;
+        // a picture for a file at its own size is on the canvas (viewer.js applyExportScale – not the view's size): no
+        // image filter or fade while it refines (memory and time at up to 50 MP; seen only scaled down), its denoise holds
+        // the frames (holdsFrame)
+        this.exportPicture = false;
+        this._heldDenoise = false;      // the frames are held for its denoise (holdsFrame)
+        this._denoiseQueued = null;     // the output texture whose denoise the next (held) frame starts
         // adaptive sampling (adaptive-sampling.js): samples per pixel until its noise is below the threshold; noise map
         // = where they went (display only)
         this.adaptive = { ...PATHTRACING.adaptive };
@@ -384,11 +390,12 @@ export class PathTracingView {
     // the engine's parts, once per page – set up with this view's settings (the view that loaded first: the owner then;
     // another owner meanwhile gets its own applied right after). Every hook into the parts acts for the view owning the
     // engine at that moment (engine.owner), not for the one creating them.
-    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { initUNetFromURL }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
+    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { initUNetFromURL, planTileGrid }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
         const t0 = performance.now();
         const s = this._settings;
         const owner = () => engine.owner ?? this;
         this._initUNetFromURL = initUNetFromURL;
+        this._planTileGrid = planTileGrid;
         const renderer = this.renderer;
         const pt = engine.pathTracer = new WebGPUPathTracer(renderer);
         pt.setShadingModel(new RindrShadingModel());   // stand-ins, RINDR's kernel features, our special materials (pt-shading.js)
@@ -467,13 +474,10 @@ export class PathTracingView {
             // light passes: each pass is denoised instead of the image (the mix is made of them)
             if (view.lightMix) { view._denoiseLightMix(); return denoiser.texture; }
             if (denoiser.complete || denoiser.running || denoiser._failed) return denoiser.texture;
-            // OIDN's guides, traced like the image (the library's update would take them from the megakernel)
-            const guides = engine.denoiseGuides;
-            guides.trace(renderer, pt, target.width, target.height, pt.camera);
-            denoiser.denoise(target, guides.albedo, guides.normal).catch(err => {
-                denoiser._failed = true;   // reported once – no new pass until a reset (as the library's update)
-                console.warn('[Pathtracer] denoise failed:', err?.message || err);
-            });
+            // a picture for a file: started by the next frame, which it holds (holdsFrame) – the image chain's targets at
+            // the picture's size are freed before the guides and the network take their memory
+            if (view.exportPicture) { view._denoiseQueued = target; return denoiser.texture; }
+            view._startDenoise(target);
             return denoiser.texture;
         };
         pt.setDenoiser(this.denoiseEnabled ? denoiser : null);
@@ -488,6 +492,7 @@ export class PathTracingView {
             if (view._maxSamplesLater != null) { const v = view._maxSamplesLater; view._maxSamplesLater = null; pt.maxSamples = v; }
             reset();
             view._restarts = (view._restarts || 0) + 1;   // image filter cache (_filter)
+            view._denoiseQueued = null;
             // another picture (materials, environment, scene …): the orbit history no longer fits – a new view is
             // checked when blending (_seedWeight), while orbiting the neighbourhood clamp follows changes
             if (!view._motion && !view._cameraReset) engine.motionUpscaler.dropHistory();
@@ -531,69 +536,145 @@ export class PathTracingView {
         this.denoiseLoading = true;
         let unet;
         try {
-            // (0.0.28 passes only the device – oidn-web also takes the adapter's info)
-            unet = await this._initUNetFromURL(url, backend && { adapterInfo: backend.device?.adapterInfo, ...backend }, options);
+            unet = await this._initUNetFromURL(url, { device: backend.device }, options);
         } finally {
             this.denoiseLoading = false;
         }
         const tileExecute = unet.tileExecute.bind(unet);
-        // tile edge per image (_denoiseTileEdge) – oidn-web keeps it in its tile controller (internal field of 0.4;
+        // tile edge per image (_denoiseTileEdge) – oidn-web keeps it in its tile controller (internal field of 0.5;
         // without it the library's own sizing stays)
         const controller = unet._dynamicTileController;
         const overlap = Math.ceil((unet._modelSpec?.receptiveField ?? 174) / 2 / 16) * 16;
         unet.tileExecute = inputs => {
             this.denoiseProgress = 0;
             const { width, height } = inputs.color;
-            const edge = this._denoiseTileEdge(width, height, overlap);
+            // a picture for a file whose frames are held meanwhile (holdsFrame): tiles back to back, larger ones
+            const view = engine.owner ?? this, held = view._denoiseHolds();
+            const edge = this._denoiseTileEdge(width, height, overlap, held);
             if (edge && typeof controller?._tileSize === 'number') controller._tileSize = edge;
             return tileExecute({
                 ...inputs,
+                ...(held ? { scheduling: 'event-loop' } : {}),
                 progress: (output, tileData, tile, current, total) => {
                     this.denoiseProgress = total ? Math.min((current + 1) / total, 1) : 0;
                 },
                 done: output => {
-                    this._learnDenoiseSpeed(unet.getRuntimeInfo?.().lastExecution, overlap);
-                    // the whole result at once (0.0.28 copies it only in its progress callback, replaced above); the
+                    this._learnDenoiseSpeed(unet.getRuntimeInfo?.().lastExecution);
+                    // the whole result at once (the library copies it only in its progress callback, replaced above); the
                     // light passes' denoise (light-mix.js) keeps its outputs itself
-                    if (!engine.owner?.lightMix) engine.denoiser._copyOutputToTexture(output, width, height);
+                    if (!engine.owner?.lightMix) {
+                        engine.denoiser._copyOutputToTexture(output, width, height);
+                        // a picture for a file: oidn-web's output buffer (16 bytes per pixel, kept until the next image
+                        // size) and the guides are not needed any more – their GPU memory back before the frames resume
+                        if (held) view._releaseDenoiseMemory(unet);
+                    }
                     inputs.done(output);
                 },
+                // oidn-web 0.5 reports a failed tile here (device lost, a callback threw) – otherwise the denoiser stayed
+                // "running" for good
+                error: inputs.error ?? (err => {
+                    console.warn('[Pathtracer] denoise failed:', err?.message || err);
+                    const d = engine.denoiser;
+                    if (d) { d._running = false; d._failed = true; d._abort = null; }
+                }),
             });
         };
         return unet;
     }
 
-    // OIDN tile edge for a w × h image (docs/pathtracer.md "OIDN-Kacheln"): tiles are square, each output tile is read
-    // with `overlap` pixels around it (none when one tile covers the image); a tile costs about a fixed share plus one
-    // per input pixel (DENOISE_TILE_COST, measured, scaled by this GPU's speed from the last denoise). The fewest,
-    // tightest tiles whose predicted time stays within the target – the view can stall for one tile (one per frame).
-    // null before anything was measured: the library's start size (safe on slow GPUs). Chosen anew per denoise, so a
-    // resized window or another resolution gets its own.
-    _denoiseTileEdge(w, h, overlap) {
-        const speed = this._denoiseSpeed, cfg = PATHTRACING.denoiseTiles;
-        if (!speed || this.gpuCautious || !(w > 0 && h > 0)) return null;
-        const cost = side => speed * (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * side * side);
-        let best = null, smallest = null;
+    // OIDN tile edge for a w × h image (docs/pathtracer.md "OIDN-Kacheln"): oidn-web 0.5 splits the image into balanced
+    // rectangles of at most edge × edge, each read with `overlap` pixels on the sides it shares with another tile
+    // (planTileGrid); a tile costs about a fixed share plus one per input pixel (DENOISE_TILE_COST, measured, scaled by
+    // this GPU's speed from the last denoise). The fewest, tightest tiles whose predicted time stays within the target –
+    // the view can stall for one tile (one per frame); a held picture (export, no frames meanwhile) has a longer target.
+    // maxTileSize bounds the network's activation memory of a tile (~280 bytes per input pixel). null before anything
+    // was measured: the library's start size (safe on slow GPUs). Chosen anew per denoise, so a resized window or another
+    // resolution gets its own.
+    _denoiseTileEdge(w, h, overlap, held = false) {
+        const speed = this._denoiseSpeed, cfg = PATHTRACING.denoiseTiles, plan = this._planTileGrid;
+        if (!speed || !plan || this.gpuCautious || !(w > 0 && h > 0)) return null;
+        const cost = px => speed * (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * px);
+        const target = held ? cfg.heldTileTimeMs : cfg.targetTileTimeMs;
+        let best = null;
         for (let e = cfg.minTileSize; e <= cfg.maxTileSize; e += 16) {
-            const single = w <= e && h <= e;
-            const edge = single ? Math.ceil(Math.max(w, h) / 16) * 16 : e;
-            const t = cost(edge + (single ? 0 : 2 * overlap));
-            const total = Math.ceil(w / edge) * Math.ceil(h / edge) * t;
-            smallest ??= edge;
-            if (t <= cfg.targetTileTimeMs && (!best || total < best.total)) best = { edge, total };
-            if (single) break;
+            const { tiles } = plan(w, h, e, overlap);
+            let total = 0, slowest = 0;
+            for (const { input } of tiles) {
+                const t = cost(input.width * input.height);
+                total += t;
+                slowest = Math.max(slowest, t);
+            }
+            if (slowest <= target && (!best || total < best.total)) best = { edge: e, total };
+            if (tiles.length === 1) break;
         }
-        return best?.edge ?? smallest;
+        return best?.edge ?? cfg.minTileSize;
     }
 
-    // speed of this GPU against DENOISE_TILE_COST – from the slowest tile and never below the mean of the last two (the
-    // median of small tiles came out optimistic: the next, larger tile overshot the target)
-    _learnDenoiseSpeed(run, overlap) {
-        if (!run?.tileTimeMs || !(run.tileTimeMs.max > 0)) return;
-        const single = run.tileCount === 1 && run.width <= run.tileWidth && run.height <= run.tileHeight;
-        const side = run.tileWidth + (single ? 0 : 2 * overlap);
-        const speed = run.tileTimeMs.max / (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * side * side);
+    // speed of this GPU against DENOISE_TILE_COST – from the slowest tile (tiles are balanced: about the mean input each)
+    // and never below the mean of the last two (the median of small tiles came out optimistic: the next, larger tile
+    // overshot the target)
+    _learnDenoiseSpeed(run) {
+        if (!run?.tileTimeMs || !(run.tileTimeMs.max > 0) || !(run.inputPixelCount > 0)) return;
+        const speed = run.tileTimeMs.max / (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * run.inputPixelCount / run.tileCount);
         this._denoiseSpeed = this._denoiseSpeed ? Math.max(speed, (this._denoiseSpeed + speed) / 2) : speed;
+    }
+
+    // A picture for a file (exportPicture: the canvas at the picture's size, viewer.js applyExportScale) being denoised:
+    // nothing in it changes until the denoiser is done (the noisy picture stays), so the view draws no frames meanwhile
+    // (viewer.js renderFrame asks holdsFrame()) – its image chain at the picture's size (FSR, lens target, canvas) would
+    // otherwise be drawn every frame and share the GPU memory with the denoiser: at 50 MP that no longer fitted the
+    // memory of a 10 GB card, everything paged and a tile took seconds instead of tens of milliseconds. Not for the light
+    // passes (their sum changes with every denoised pass).
+    _denoiseHolds() {
+        return this.exportPicture && !this.lightMix && (!!this._denoiseQueued || !!this.denoiser?.running);
+    }
+
+    /**
+     * The view draws no frame now (see _denoiseHolds). The first held frame of a denoise frees FSR's working textures
+     * (allocated again by the next upscale) and calls `release` (the viewer's targets at the picture's size), then starts
+     * the denoise the last frame queued (denoiser.update) – so the guides and the network's buffers find that memory free.
+     */
+    holdsFrame(release) {
+        const hold = this._denoiseHolds();
+        if (hold && !this._heldDenoise) {
+            this.upscaler?.init(this.renderer);
+            release?.();
+        }
+        this._heldDenoise = hold;
+        const queued = this._denoiseQueued;
+        if (hold && queued) {
+            this._denoiseQueued = null;
+            this._startDenoise(queued);
+        }
+        return hold;
+    }
+
+    // OIDN's guides, traced like the image (the library's update would take them from the megakernel), then the denoise
+    _startDenoise(target) {
+        const denoiser = this.denoiser, guides = this.denoiseGuides, pt = this.pathTracer;
+        guides.trace(this.renderer, pt, target.width, target.height, pt.camera);
+        denoiser.denoise(target, guides.albedo, guides.normal).catch(err => {
+            denoiser._failed = true;   // reported once – no new pass until a reset (as the library's update)
+            console.warn('[Pathtracer] denoise failed:', err?.message || err);
+        });
+    }
+
+    // after a held denoise: oidn-web's full-size output buffer (its pre/post-processing, created again on the next denoise),
+    // the network's buffers per tile shape (up to two shapes, ~280 bytes per input pixel each – it keeps them for the next
+    // image of that size; destroyed once the queue is through, as oidn-web evicts a shape) – internal fields of oidn-web
+    // 0.5, check at updates – and the guides (traced again for the next denoise)
+    _releaseDenoiseMemory(unet) {
+        if (unet._dataProcessGPU) {
+            unet._dataProcessGPU.dispose();
+            unet._dataProcessGPU = undefined;
+        }
+        const exec = unet._nativeExecutor;
+        if (exec?._executionCache instanceof Map && typeof exec._destroyExecution === 'function') {
+            const shapes = [...exec._executionCache.values()];
+            exec._executionCache.clear();
+            unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => { for (const e of shapes) exec._destroyExecution(e); });
+        }
+        this.denoiseGuides?.release();
     }
 
     get samples() {
@@ -1375,6 +1456,9 @@ export class PathTracingView {
     // guides are traced with the path tracer's camera and scene (pt-guides.js) – fisheye, depth of field, mirrors,
     // glass, materials. Kuwahara only until its shaders are compiled for a new scene (_prepareMotionDenoiser).
     _filter(texture) {
+        // a picture for a file: shown only scaled down while it refines – the filters' targets at its size (up to 50 MP)
+        // would cost GPU memory and time every frame
+        if (this.exportPicture) return texture;
         const mode = this.motion.filter;
         if (mode === 'denoise' && this._motionReady) {
             const iterations = this._denoiseIterations(texture);
@@ -1457,7 +1541,16 @@ export class PathTracingView {
     // pause of the path tracer (raster preview while editing – the old image shows the old state).
     _fade(texture, camera) {
         const b = this._blend, tau = PATHTRACING.fadeMs;
-        if (!(tau > 0)) { b.rest = 0; return texture; }
+        // no fade (or a picture for a file – two more targets at its size): the picture as it is; a restart's first
+        // sample still incomplete – the raster image covers it meanwhile (render())
+        if (!(tau > 0) || this.exportPicture) {
+            b.rest = 0;
+            if (this._holdShown) {
+                this._holdCover = !this._firstSampleDone();
+                if (!this._holdCover) this._holdShown = false;
+            }
+            return texture;
+        }
         const now = performance.now(), dt = now - b.last;
         const moved = !b.view.equals(camera.matrixWorld) || !b.proj.equals(camera.projectionMatrix);
         const cut = Boolean(this._motion) || dt > 100 || moved;

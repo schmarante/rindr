@@ -259,14 +259,24 @@ export class LensEffects {
         })();
     }
 
-    /** From here on draw into the HDR target (only if active) */
-    begin() {
+    /** From here on draw into the HDR target (only if active) – `samples` 4 as the canvas (antialias), 1 for a picture
+     *  that needs none (three.js reallocates the target when it changes) */
+    begin(samples = 4) {
         const r = this.renderer;
         r.getDrawingBufferSize(this._size);
         if (this.target.width !== this._size.x || this.target.height !== this._size.y) {
             this.target.setSize(this._size.x, this._size.y);
         }
+        this.target.samples = samples > 1 ? samples : 0;
+        this._released = false;
         r.setRenderTarget(this.target);
+    }
+
+    /** Frees the HDR target's GPU memory (a large picture whose frames are held); the next begin() allocates it again */
+    release() {
+        if (this._released) return;
+        this._released = true;
+        this.target.dispose();
     }
 
     /**

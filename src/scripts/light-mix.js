@@ -220,6 +220,7 @@ export class LightMix {
                     albedo: { data: backend.get(albedo).texture, width, height },
                     normal: { data: backend.get(normal).texture, width, height },
                     done: resolve,
+                    error: reject,
                 });
                 signal?.addEventListener('abort', () => { abort?.(); reject(new DOMException('Denoise aborted', 'AbortError')); }, { once: true });
             });
