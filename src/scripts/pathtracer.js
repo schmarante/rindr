@@ -924,9 +924,12 @@ export class PathTracingView {
             // socket the passes' sums of every bucket (up to 44 MB) came back slower than the browser traced them itself
             const accel = passes && !getAccelerator()?.fastChannel ? null : this._accelerator();
             // a compile started by this loop (kernel variant) skips the dispatches but counts them: go on until it is done
+            // – likewise the megakernel's dispatches left out while only the program has it (render(), accelerator.js _early)
+            const hooks = getAccelerator();
             while (progress() < samples || this._compiling || this._compiled) {
                 if (signal?.aborted) throw new DOMException('Bucket aborted', 'AbortError');
-                if (this._compiling) { await wait(50); continue; }   // kernel compiling asynchronously: wait
+                // kernel compiling asynchronously, or only the program has it and cannot take the samples yet: wait
+                if (this._compiling || hooks?.waitsHere(!!accel)) { await wait(50); continue; }
                 if (this._compiled) { this._compiled = false; pt.reset(); }   // skipped dispatches counted as samples
                 if (accel?.busy) { await wait(20); continue; }   // the scene going over to the accelerator
                 // as many samples this frame as the budget allows (a small bucket is one tile per sample)
@@ -934,15 +937,18 @@ export class PathTracingView {
                 this.onUse?.();   // other players drew meanwhile
                 this._tracing = true;
                 this._accelScope = !!accel?.usable;
+                const skipped = hooks?.skippedHere;
                 try {
                     for (let i = 0; i < perFrame && progress() < samples; i++) backend.update();
                 } finally {
                     this._tracing = false;
                     this._accelScope = false;
                 }
+                const left = !!hooks && hooks.skippedHere !== skipped;
                 // one round on the GPU at a time (no queue piling up)
                 if (accel?.forwardedThisRound) await accel.endRound().catch(() => {});
                 else await device.queue.onSubmittedWorkDone();
+                if (left) { this._compiled = true; continue; }   // counted, not traced: start over
                 onProgress?.(Math.min(progress() / samples, 1));
                 const done = Math.floor(progress());
                 if (onPartial && done >= nextPartial && done < samples) {
@@ -1220,6 +1226,16 @@ export class PathTracingView {
         }
         this._prepareDenoiser();
         this._prepareMotionDenoiser();
+        // the library's megakernel came from the program while the browser still compiles its own (accelerator.js
+        // _early): nothing traces it until the program can take the samples (the scene going over) – or, orbiting or
+        // without the program, until the browser's own is there. Raster view meanwhile, as while compiling
+        // (orbiting over first – released, hold time elapsed: back to full quality, restart; the release missed – no end of
+        // the interaction while orbiting: ended like a release. Standing still, the program takes the samples)
+        const m = this._motion;
+        if (m && !m.end && !this._dragging) m.end = performance.now();
+        if (m?.end && performance.now() - m.end > this.motion.holdMs) this._exitMotion();
+        const skipped = accel?.skippedHere;
+        if (accel?.waitsHere(!this._motion) && !injected) { rasterize(); return true; }
         this._tracing = true;
         // the samples of a still camera go to the program (orbiting stays here: its picture is needed every frame)
         this._accelScope = !!accel?.usable && !this._motion;
@@ -1229,12 +1245,15 @@ export class PathTracingView {
             this._tracing = false;
             this._accelScope = false;
         }
+        // dispatches of it left out: counted as samples by the library – start over once it traces (as after a compile)
+        const left = !!accel && accel.skippedHere !== skipped;
+        if (left) { this._compiled = true; this._skips = (this._skips || 0) + 1; }
         if (accel?.forwardedThisRound) this._acceleratedRound(accel, pt);
         else this._readTimestamps();
         // the scene's transfer put off for this picture: now that it is finished (denoised and faded in – not during the
         // denoiser: that slowed it down)
         if (accel?._deferred && this.getStatus().phase === 'done') accel.prefetch();
-        if (this._compiling && !injected) { rasterize(); return true; }
+        if ((this._compiling || left) && !injected) { rasterize(); return true; }
         const accelCovers = !!accel && this._accelRestart === this._restarts && this._accelPulled !== this._restarts && !this._motion;
         if (pt.fadeState < 1 || (this._holdShown && this._holdCover) || accelCovers) rasterize();
 
@@ -1632,15 +1651,12 @@ export class PathTracingView {
     }
 
     _renderPathTraced(pt) {
-        // motion over (hold time elapsed): back to full quality, restart
-        if (this._motion?.end && performance.now() - this._motion.end > this.motion.holdMs) this._exitMotion();
+        // (orbiting over: render(), before it waits for a kernel)
         // camera (or dragged slider) still while the mouse stays pressed: full quality already – every sample from now
         // on counts for the final image (before, the reduced ones accumulated meanwhile were thrown away at the
         // release); the orbit history fades over the new image (_seedWeight), the next move orbits again. At least a
         // few frames without a change, not only the time: a slow frame is no standstill
         const m = this._motion;
-        // the release was missed (no end of the interaction while orbiting): end it like a release
-        if (m && !m.end && !this._dragging) m.end = performance.now();
         if (m && !m.end && this._dragging && this.motion.stillMs > 0) {
             if (m.seen !== m.moved) { m.seen = m.moved; m.still = 0; } else m.still++;
             if (m.still >= 3 && performance.now() - m.moved > this.motion.stillMs) this._exitMotion();

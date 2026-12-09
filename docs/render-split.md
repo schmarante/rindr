@@ -372,7 +372,7 @@ Job-Objekt (Fenster schließen beendet alles). `--base <adresse>`: die Render-Se
 Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC); `--print` zeigt nur den
 Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server.
 
-Shader-Cache der WebView2 (Fenster der Exe): Die Seite kompiliert den Megakernel auch selbst (~20 s, parallel zum Beschleuniger, dessen Kernel aus `%LOCALAPPDATA%\RINDR-Render\kernels` in ~0,3 s kommt). Chromium hält den WebGPU-Cache im GPU-Prozess im Speicher (6 MB; der Schalter für die Größe erreicht den GPU-Prozess nicht) und füllt ihn beim Start vom Plattencache, neueste Einträge zuerst – ist die Platte größer als der Speicher, verdrängen die alten die neuesten: jeder Start kompilierte den aktuellen Megakernel neu (je Variante ~1,1 MB). Darum startet die Exe die WebView2 mit `--enable-features=AggressiveShaderCacheLimits` (Speicher 12 MB) und `--gpu-disk-cache-size-kb=3072` (Platte 6 MB): die Platte verdrängt die ältesten, alles darauf passt in den Speicher – die zuletzt benutzten ~4–5 Kernel-Varianten kommen nach einem Neustart aus dem Cache (geprüft: 7 Varianten, Neustart → die neuesten 4 ohne Kompilieren, fertig nach 5–8 s statt ~21 s). Verworfen: nur `--gpu-disk-cache-size-kb` groß (Platte wächst, Speicher bleibt 6 MB – noch mehr verloren), `--gpu-program-cache-size-kb` (gilt nur für GL-Programme). Im Browser ohne Exe gilt Chromiums Voreinstellung.
+Shader-Cache der WebView2 (Fenster der Exe): Die Seite kompiliert den Megakernel auch selbst (~20 s, parallel zum Beschleuniger, dessen Kernel aus `%LOCALAPPDATA%\RINDR-Render\kernels` in ~0,3 s kommt; HQ wartet nicht darauf – unten „Megakernel der Exe zuerst“). Chromium hält den WebGPU-Cache im GPU-Prozess im Speicher (6 MB; der Schalter für die Größe erreicht den GPU-Prozess nicht) und füllt ihn beim Start vom Plattencache, neueste Einträge zuerst – ist die Platte größer als der Speicher, verdrängen die alten die neuesten: jeder Start kompilierte den aktuellen Megakernel neu (je Variante ~1,1 MB). Darum startet die Exe die WebView2 mit `--enable-features=AggressiveShaderCacheLimits` (Speicher 12 MB) und `--gpu-disk-cache-size-kb=3072` (Platte 6 MB): die Platte verdrängt die ältesten, alles darauf passt in den Speicher – die zuletzt benutzten ~4–5 Kernel-Varianten kommen nach einem Neustart aus dem Cache (geprüft: 7 Varianten, Neustart → die neuesten 4 ohne Kompilieren, fertig nach 5–8 s statt ~21 s). Verworfen: nur `--gpu-disk-cache-size-kb` groß (Platte wächst, Speicher bleibt 6 MB – noch mehr verloren), `--gpu-program-cache-size-kb` (gilt nur für GL-Programme). Im Browser ohne Exe gilt Chromiums Voreinstellung.
 
 **Stufe 7 – HQ-Beschleuniger (nativ).** RINDR-Render.exe rechnet den Megakernel des Pathtracers mit Hardware-Raytracing
 (D3D12, DXR 1.1 Inline-RayQuery). Fenster: mit WebView2 (Laufzeit auf Windows 10/11 vorhanden; `native/webview.cpp`) öffnet die
@@ -538,9 +538,50 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
     der Exe übersetzt): DXC rechnete ohne `-Gis` mit schneller Gleitkomma-Mathematik, das Haar-Modell (viele Fasern,
     chaotische Pfade) driftete. Mit `-Gis` (IEEE-genau, wie der Browser übersetzt) 1,2 % bei gleicher Helligkeit; Haar
     nicht langsamer, einfache Szenen 5–8 % (entschieden für dasselbe Bild wie im Browser).
-  - Erstes Übersetzen eines neuen Kernels (Variante je Szene/Funktionen): Tint 0,5 s, DXC 6–8 s, Pipeline 5–8 s; der
-    Browser rechnet derweil selbst, die Exe übernimmt danach; aus dem Cache (Exe + Treiber) 0,2–0,3 s. Fallstrick: eine Seite
-    der Exe übersetzt nacheinander (ein Thread je Seite) – ihre kleinen Kernel warten hinter dem Megakernel.
+  - Erstes Übersetzen eines neuen Kernels (Variante je Szene/Funktionen): Tint 0,5 s, DXC 6–8 s, Pipeline 5–8 s; hat der
+    Browser seinen schon (Shader-Cache), rechnet er derweil selbst, die Exe übernimmt danach; aus dem Cache (Exe + Treiber)
+    0,2–0,3 s. Fallstrick: eine Seite der Exe übersetzt nacheinander (ein Thread je Seite) – ihre kleinen Kernel warten
+    hinter dem Megakernel.
+  - **Megakernel der Exe zuerst** (Stellvertreter-Pipeline, `_early` in accelerator.js): Die Bibliothek rechnet nichts,
+    solange ihr `compileComputeAsync` läuft (`compiling`) – im Browser ohne Cache ~18–20 s (Glas ~40 s), obwohl die Exe den
+    Kernel nach 0,3 s (Cache) bzw. ~8 s (neu) hat. Der Hook auf `createComputePipelineAsync` lässt für den Megakernel
+    (nur mit nutzbarem Beschleuniger und bestelltem Kernel) gewinnen, was zuerst fertig ist: die echte Pipeline des
+    Browsers oder – sobald die Exe meldet, dass sie ihn übersetzt hat – ein Stellvertreter: eine leere Compute-Pipeline
+    (`@compute fn main() {}`) mit **demselben** Pipeline-Layout (three.js legt Layouts ausdrücklich an, keine `'auto'`-Layouts
+    – die Bind Groups passen zu beiden; ohne `GPUPipelineLayout` kein Stellvertreter). three.js und die Bibliothek halten
+    ihn für den Kernel, `compiling` endet, das Bild läuft. Die echte Pipeline übersetzt weiter und ersetzt ihn, sobald sie
+    da ist (`setPipeline` setzt dann die echte – nötig zum Drehen, ohne Exe, `paused`). Dispatches des Stellvertreters
+    gehen zur Exe (Gültigkeitsbereich, Szene drüben) oder werden ausgelassen (`_skip`, gezählt in `skippedHere`) – die
+    Übergabe der Szene dann sofort (`worthIt` wird nicht gefragt: der Browser kann dieses Bild nicht selbst rechnen).
+    pathtracer.js: ein Bild mit ausgelassenen Dispatches zählt wie eins während des Kompilierens (Raster-Ansicht,
+    `_compiled` → Neustart: die Bibliothek zählt die Samples auf der CPU mit und hörte sonst zu früh auf); solange
+    `waitsHere(scope)` gilt (ausgelassen, echte Pipeline fehlt, und die Exe nimmt sie gerade nicht: Übergabe läuft, Drehen,
+    Exe weg, `paused`), rechnet es gar nicht (`render()` zeigt das Raster wie beim Kompilieren, `renderRegion` wartet).
+    Verworfen: ein Hook in der Bibliothek, der `compiling` übergeht (dann fehlt three.js die Pipeline – `compute()` legte sie
+    synchron an und blockierte den GPU-Prozess ~20 s, oder RINDR übersprang alle Dispatches; dazu ein Patch an
+    `_compileState`) – der Stellvertreter bleibt auf der WebGPU-Ebene, auf der der Beschleuniger ohnehin sitzt, ohne Patch
+    an Bibliothek oder three.js.
+    Fallstricke: Drehen während der Browser noch übersetzt → Raster (das Drehbild rechnet nur der Browser); das Ende des
+    Drehens (Haltezeit, verpasstes Loslassen) prüft `render()` deshalb vor dem Warten – sonst hing HQ nach dem Loslassen
+    bis zur echten Pipeline. Schließt das Fenster, bevor die echte fertig ist, landet sie nicht im Shader-Cache des Browsers
+    (beim nächsten Start wieder der Stellvertreter, die Exe hat den Kernel im Cache). Verworfene Varianten (Material-,
+    Szenenwechsel) übersetzt der Browser im Hintergrund zu Ende – sie bleiben ungenutzt, nichts lebt wieder auf (die
+    Pipeline gehört zum alten Knoten). Meldet die Exe einen Fehler beim Übersetzen, wartet HQ wie ohne Exe auf den Browser;
+    scheitert umgekehrt die echte Pipeline, steht `console.error` – ohne Exe kann der Browser diesen Kernel dann nicht.
+    Gemessen (RTX 3080, Fenster der Exe 1578 × 844, Beispielszene, je 2–3 Läufe; leerer Browser-Cache:
+    `native-cold-cache.sh cold`, Zeiten `native-early-time.cjs`: Bild sichtbar / fertig mit Entrauscher):
+    | Fall | vorher | jetzt |
+    |---|---|---|
+    | Seite neu, Browser-Cache leer, Kernel der Exe im Cache (ab Navigation) | 21,5–22,3 s / 25,1–25,5 s | 5,4–5,6 s / 7,9–8,0 s |
+    | dazu Kernel der Exe neu (Tint + DXC + Pipeline ~8 s) | ≈ wie oben | 11,6–12,2 s / 14,3–15,0 s |
+    | Material auf Glas (neue Variante, ab der Änderung) | 40,8–45,7 s / 47,4–52,8 s | 2,6–2,8 s / 7,2–7,5 s |
+    | Browser-Cache warm (seine Pipeline zuerst, kein Stellvertreter) | 2,6 s / 6,1 s | 2,3 s / 5,3–5,4 s |
+
+    Bild (`native-ab-test.cjs sample` mit leerem Browser-Cache): Exe gegen Browser 0,019 % wie zuvor, Browser gegen Browser
+    bitgleich (der Browser-Teil rechnet erst mit seiner echten Pipeline, ~19 s). Bucket-Job während des Übersetzens
+    (Stellvertreter) gleich dem Job über die Exe danach, gegen den Browser 0,02 %. Ohne Exe (Chrome, `pt-smoke.cjs`, auch
+    mit kaltem Profil) unverändert. Zwei Seiten (`native-two-pages-test.cjs` in einem kalten Chrome-Profil über den
+    WebSocket): beide mit Stellvertreter, beide fertig, die erste geschlossen vor ihrer echten Pipeline – ohne Fehler.
 - Zurückgestellt: Szenendaten aus dem Arbeitsspeicher statt Rücklesen von der GPU (und über Ladevorgänge behalten).
   Gemessen (Beispielszene, 542 MB übertragen): 334 MB entstehen auf der GPU (Material-Texturatlanten 117 + 101 MB,
   Ausgaben), 138 MB per `writeBuffer`/`writeTexture` (HDRI 2 × 67 MB), 70 MB `mappedAtCreation` (BVH-Puffer) – nur gut
@@ -587,6 +628,10 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   je Pass verglichen; EXR-Job beide Wege), `native-window-test.cjs` (startet die Exe mit `--debug-port 9555` – das eigene Fenster per CDP: Kanal,
   Beschleunigung, Samples/s, Rückholen), `native-resize-test.cjs` (Fenstergröße und Orbit während HQ: das Zwischenbild kam in eine
   inzwischen zerstörte Ausgabetextur – „Destroyed texture used in a submit“, Pathtracer aus; `pull` prüft nach jedem Warten),
+  `native-early-time.cjs` / `native-early-edge.cjs` (Megakernel der Exe zuerst: Zeiten ab Navigation bzw. Material-Wechsel;
+  Grenzfälle `fail` – Exe übersetzt nicht, `orbit`, `bucket`, `scene` – Wechsel während des Übersetzens, `passes`; vorher
+  `native-cold-cache.sh cold` – startet die eigene Exe mit leerem WebGPU-Cache des Fenster-Profils, der eigentliche liegt
+  solange als `DawnWebGPUCache.keep-early` daneben, `restore` legt ihn zurück; nur ohne andere laufende Exe),
   `native-ab-test.cjs <name> '<opts>'` (im Fenster einer schon laufenden Exe mit `--debug-port`, Port `PORT`, Standard 9577:
   Szene/Material wie die A/B-Skripte des Pathtracer-Updates – `lib`, `params`, `target`, `model`, `glass`, `waitFor`,
   `setup` –, Samples/s Browser gegen Exe, dasselbe Bild nach N Samples, Bilder nach `OUT`; Fälle in `native-ab-suite.sh`,

@@ -11,7 +11,7 @@
 // The picture comes back on request (pull: into the browser's texture – the image chain as usual; readTexture: buckets).
 // Rounds: the path tracer ends each frame's dispatches with endRound() – busy until the program finished them (and,
 // every PULL_MS and at the last sample, the picture is back).
-/* global GPUDevice, GPUTexture, GPUTextureView, GPUSampler, GPUBuffer, GPUBufferUsage, GPUTextureUsage, GPUMapMode, GPUQueue, GPUCommandEncoder, GPUComputePassEncoder, Float16Array */
+/* global GPUDevice, GPUPipelineLayout, GPUTexture, GPUTextureView, GPUSampler, GPUBuffer, GPUBufferUsage, GPUTextureUsage, GPUMapMode, GPUQueue, GPUCommandEncoder, GPUComputePassEncoder, Float16Array */
 import { WindowLink } from './window-link.js';
 import { debugLog } from '../log.js';
 
@@ -111,6 +111,8 @@ class Accelerator {
         this._lastPull = 0;
         this._pullEvery = PULL_MS;
         this._handover = null;
+        this.skippedHere = 0;        // megakernel dispatches left out (a stand-in, _early) – the path tracer restarts its picture
+        this._skippedOn = null;      // the stand-in's metadata of the last one
         this.stats = { dispatches: 0, gpuMs: 0, rounds: 0, uploaded: 0, pulled: 0, byKey: {}, dirty: {}, kernels: {}, pulls: 0, pullMs: 0, syncMs: 0 };
         this._install();
     }
@@ -372,7 +374,16 @@ class Accelerator {
         // (three.js reuses and resets the descriptor right after the call – read it first)
         const code = d => self._meta.get(d?.compute?.module)?.code;
         wrap(GPUDevice.prototype, 'createComputePipeline', function (orig, d) { const c = code(d); const p = orig.call(this, d); self._pipeline(p, c); return p; });
-        wrap(GPUDevice.prototype, 'createComputePipelineAsync', function (orig, d) { const c = code(d); return orig.call(this, d).then(p => { self._pipeline(p, c); return p; }); });
+        wrap(GPUDevice.prototype, 'createComputePipelineAsync', function (orig, d) {
+            const c = code(d), layout = d?.layout;
+            const real = orig.call(this, d).then(p => { self._pipeline(p, c); return p; });
+            // the megakernel: the library waits for this before it traces at all – the program's compile (from its cache
+            // ~0.3 s) is ready long before the browser's own (~20 s in a window of the program): a stand-in then
+            if (!c || !isMega(c)) return real;
+            self._skippedOn = null;   // (another kernel now – the path tracer tries again: waitsHere)
+            const k = self._kernels.get(c);
+            return k && self.usable && layout instanceof GPUPipelineLayout ? self._early(this, real, k, c, layout) : real;
+        });
         wrap(GPUBuffer.prototype, 'destroy', function (orig) { self._release(this); return orig.call(this); });
         wrap(GPUTexture.prototype, 'destroy', function (orig) { self._release(this); return orig.call(this); });
         // encoders: their commands recorded, handled at the submit (queue order)
@@ -434,11 +445,14 @@ class Accelerator {
             if (m?.ops) self._m(cb).ops = m.ops;
             return cb;
         });
-        wrap(GPUComputePassEncoder.prototype, 'setPipeline', function (orig, p) { self._m(this).pipeline = p; return orig.call(this, p); });
+        // (a stand-in: the browser's real pipeline once it is there – the same layout, the bind groups fit)
+        wrap(GPUComputePassEncoder.prototype, 'setPipeline', function (orig, p) { self._m(this).pipeline = p; return orig.call(this, self._meta.get(p)?.real ?? p); });
         wrap(GPUComputePassEncoder.prototype, 'setBindGroup', function (orig, i, g, ...r) { self._m(this).groups[i] = g; return orig.call(this, i, g, ...r); });
         wrap(GPUComputePassEncoder.prototype, 'dispatchWorkgroups', function (orig, x, y = 1, z = 1) {
-            if (self.state !== 'ready') return orig.call(this, x, y, z);
             const pass = self._meta.get(this), pm = self._meta.get(pass?.pipeline);
+            // a stand-in without the browser's pipeline yet: only the program can trace it
+            const standIn = !!pm?.standIn && !pm.real;
+            if (self.state !== 'ready') return standIn ? self._skip(pm) : orig.call(this, x, y, z);
             const op = { op: 'dispatch', pipeline: pass?.pipeline, groups: [...(pass?.groups || [])], dims: [x, y, z], forwarded: false, scope: self.scope };
             if (pm?.mega) {
                 pm.lastGroups = op.groups;
@@ -446,20 +460,24 @@ class Accelerator {
                 if (self.scope && self.usable && !self._handover && k?.state === 'ready') op.forwarded = true;
                 // compiled there: the scene goes over once the path tracer traces again (not for a picture already done) –
                 // unless the browser finishes this picture sooner than the transfer takes (worthIt): then after it
+                // (a stand-in: the browser cannot trace this picture itself – the scene goes over at once)
                 else if (self.scope && self.usable && !self._handover && k?.state === 'compiled') {
-                    const verdict = self.worthIt ? self.worthIt(self._pendingBytes(pm)) : true;
+                    const verdict = self.worthIt && !standIn ? self.worthIt(self._pendingBytes(pm)) : true;
                     if (verdict === true) { self._deferred = null; self._handOver(pm, k); }
                     else if (verdict === false) self._deferred = { pm, k };
                 }
                 else if (self.usable) self._kernel(pm);
+                if (standIn && !op.forwarded) return self._skip(pm);
+                self._skippedOn = null;
             }
             ops(pass.encoder).push(op);
             if (op.forwarded) { self._roundForwarded++; return undefined; }
             return orig.call(this, x, y, z);
         });
         wrap(GPUComputePassEncoder.prototype, 'dispatchWorkgroupsIndirect', function (orig, ...a) {
+            const pass = self._meta.get(this), pm = self._meta.get(pass?.pipeline);
+            if (pm?.standIn && !pm.real) return self._skip(pm);
             if (self.state === 'ready') {
-                const pass = self._meta.get(this);
                 ops(pass.encoder).push({ op: 'dispatch', pipeline: pass.pipeline, groups: [...pass.groups], indirect: true });
             }
             return orig.call(this, ...a);
@@ -538,21 +556,69 @@ class Accelerator {
         if (key && this._mirrors.delete(key)) this._send({ op: 'release', key });
     }
 
-    // the program compiles a kernel (once per WGSL) – ready for forwarding when it answers
+    // the program compiles a kernel (once per WGSL) – ready for forwarding when it answers (done: true then, false if not)
     _kernel(pm) {
         if (this._kernels.has(pm.code)) return;
         const k = { state: 'compiling', id: 'k' + this._kernels.size };
         this._kernels.set(pm.code, k);
         const t0 = performance.now();
-        this._call({ op: 'kernel', id: k.id, wgsl: pm.code }).then(({ h }) => {
+        k.done = this._call({ op: 'kernel', id: k.id, wgsl: pm.code }).then(({ h }) => {
             if (!h.ok) {
                 k.state = 'failed';
                 console.warn(`[Accelerator] kernel not compiled there: ${h.error}`);
-                return;
+                return false;
             }
             debugLog(`[Accelerator] kernel ${k.id} ready after ${(performance.now() - t0).toFixed(0)} ms (${h.cached ? 'from the cache' : `Tint ${h.tintMs?.toFixed(0)} ms, DXC ${h.dxcMs?.toFixed(0)} ms`}, pipeline ${h.pipelineMs?.toFixed(0)} ms${h.rt ? ', hardware ray tracing' : ''})`);
             k.state = pm.mega ? 'compiled' : 'ready';
-        }, () => { k.state = 'failed'; });
+            return true;
+        }, () => { k.state = 'failed'; return false; });
+    }
+
+    // The megakernel's pipeline for the library: whichever is ready first – the browser's own (real) or, once the program
+    // has compiled the kernel, a stand-in: a trivial pipeline with the same layout (three.js creates explicit layouts – the
+    // bind groups fit both). The library traces then; its dispatches of the stand-in go to the program (forwarded) or are
+    // skipped (_skip: the path tracer waits – waitsHere – and starts the picture over). The real pipeline compiles on and
+    // takes the stand-in's place once it is there (setPipeline): orbiting, the program gone, paused.
+    _early(device, real, k, code, layout) {
+        let settled = false;
+        real.then(() => { settled = true; }, () => { settled = true; });
+        const t0 = performance.now();
+        return k.done.then(ok => {
+            if (!ok || settled || !this.usable) return real;
+            const O = this._orig;
+            this._noop ??= O.createShaderModule.call(device, { code: '@compute @workgroup_size(1) fn main() {}' });
+            return O.createComputePipelineAsync.call(device, { label: 'rindr-megakernel-stand-in', layout, compute: { module: this._noop, entryPoint: 'main' } }).then(standIn => {
+                if (settled) return real;   // the browser's own came meanwhile
+                this._pipeline(standIn, code);
+                const m = Object.assign(this._meta.get(standIn), { standIn: true, real: null });
+                debugLog(`[Accelerator] megakernel from the program after ${(performance.now() - t0).toFixed(0)} ms – the browser's own still compiling`);
+                real.then(p => {
+                    m.real = p;
+                    debugLog(`[Accelerator] the browser's own megakernel pipeline ready after ${(performance.now() - t0).toFixed(0)} ms`);
+                }, err => console.error('[Accelerator] the browser could not compile the megakernel:', err?.message || err));
+                return standIn;
+            }, () => real);
+        });
+    }
+
+    // a dispatch of a stand-in nobody can run now (not forwarded, the browser's pipeline not there): left out – counted
+    // (the path tracer starts its picture over: the library counted it as a sample)
+    _skip(pm) {
+        this.skippedHere++;
+        this._skippedOn = pm;
+        return undefined;
+    }
+
+    /**
+     * the browser's own megakernel still compiling – its dispatches were skipped (_early) – and the program cannot take
+     * them now: scope = they would be forwarded (the path tracer's samples, not orbiting); not while the scene goes over,
+     * the program gone, paused. The path tracer waits meanwhile (raster view) instead of counting skipped samples
+     */
+    waitsHere(scope) {
+        const pm = this._skippedOn;
+        if (!pm || pm.real) return false;
+        const state = this._kernels.get(pm.code)?.state;
+        return !(scope && this.usable && !this._handover && (state === 'ready' || state === 'compiled'));
     }
 
     // the megakernel compiled there and the path tracer traces: its resources copied over one at a time (memory: no
