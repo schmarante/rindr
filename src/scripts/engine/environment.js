@@ -27,6 +27,8 @@ export function createEnvironment(ctx) {
         groundRadius: 3,     // soft edge of the ground shadow: ends at this distance from the centre (× model size)
         groundSoftness: 0.6, // share of the radius used for the transition (0 = hard edge)
         groundBounce: 1,     // colour bleeding: light of the model onto the ground (HQ only), 0 = off, 1 = matte ground
+        groundEnvShadow: true, // the HDRI casts shadow too (HQ); off = shadows of the lamps only, the HDRI's light counts as
+                             // unshadowed (a MAX Matte/Shadow floor – mesh-importer.js maxStudio)
         // ground reflection + bad weather (ground-reflection.js, path tracer only) – on the same disc, also without the shadow
         reflection: false,
         reflectionStrength: 0.5,
@@ -171,6 +173,7 @@ export function createEnvironment(ctx) {
             ground.enabled = this.on && (this.ground || this.reflection || this.wet);
             ground.shadow = this.ground;
             ground.bounce = this.groundBounce;
+            ground.envShadow = this.groundEnvShadow;
             GROUND_SURFACE.params.value.set(this.reflection ? this.reflectionStrength : 0, this.reflectionBlur, this.wet ? 1 : 0, this.puddles);
             GROUND_SURFACE.params2.value.set(Math.max(this.puddleSize * this.modelSize, 1e-6), this.centerX, this.centerZ, showHdri ? 1 : 0);
             // ground disc: ring spacing relative to the model size (pure tessellation, no projection any more)

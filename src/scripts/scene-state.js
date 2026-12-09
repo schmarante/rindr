@@ -273,7 +273,7 @@ export function captureState(ctx) {
         environment: {
             on: env.on, hdri: env.hdri || null,
             intensity: env.intensity, lightBoost: env.lightBoost, rotation: +THREE.MathUtils.radToDeg(scene.environmentRotation.y).toFixed(3), mirror: env.mirror || undefined,
-            background: env.background, ...(env.backdrop ? { backdrop: { type: env.backdrop.type, colors: [...env.backdrop.colors], ...(env.backdrop.look ? { look: { ...env.backdrop.look } } : {}) } } : {}), ground: env.ground, groundRadius: env.groundRadius, groundSoftness: env.groundSoftness, groundBounce: env.groundBounce, dome: env.dome, domeShift: env.domeShift, groundHeight: env.groundHeight, domeRadius: env.domeRadius,
+            background: env.background, ...(env.backdrop ? { backdrop: { type: env.backdrop.type, colors: [...env.backdrop.colors], ...(env.backdrop.look ? { look: { ...env.backdrop.look } } : {}) } } : {}), ground: env.ground, groundRadius: env.groundRadius, groundSoftness: env.groundSoftness, groundBounce: env.groundBounce, groundEnvShadow: env.groundEnvShadow, dome: env.dome, domeShift: env.domeShift, groundHeight: env.groundHeight, domeRadius: env.domeRadius,
             // ground reflection + bad weather (ground-reflection.js)
             reflection: env.reflection, reflectionStrength: env.reflectionStrength, reflectionBlur: env.reflectionBlur,
             wet: env.wet, puddles: env.puddles, puddleSize: env.puddleSize,
@@ -437,6 +437,7 @@ export async function applyState(ctx, state) {
         if (e.groundRadius != null) env.groundRadius = e.groundRadius;
         if (e.groundSoftness != null) env.groundSoftness = e.groundSoftness;
         env.groundBounce = e.groundBounce ?? 1;
+        env.groundEnvShadow = e.groundEnvShadow ?? true;
         env.reflection = !!e.reflection;
         env.wet = !!e.wet;
         for (const key of ['reflectionStrength', 'reflectionBlur', 'puddles', 'puddleSize']) if (e[key] != null) env[key] = e[key];

@@ -2169,6 +2169,7 @@
                 "sphere": "Sphere size",
                 "softness": "Floor softness",
                 "bounce": "Colour bleeding",
+                "envShadow": "Shadow from the HDRI",
                 "lightBoost": "Light boost"
             },
             "dome": "Flatten ground",
@@ -2179,6 +2180,8 @@
             "sphere": "Sphere",
             "softness": "Softness",
             "bounce": "Colour bleeding",
+            "envShadow": "Shadow from the HDRI",
+            "envShadowTitle": "The HDRI casts shadow too (HQ only); off: the lamps only",
             "ownHdris": "Custom (HDRI editor)",
             "newHdri": "+ New HDRI…",
             "newHdriTitle": "Create a custom HDRI in the HDRI editor (template: studio)",

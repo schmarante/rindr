@@ -1403,11 +1403,57 @@ function maxLight(name, matrix, L, target, scale) {
     return null;
 }
 
+/**
+ * The studio a MAX file renders with (max-parse.js `studio`) → result.environment for viewer.js applyImportedEnvironment,
+ * or null when the file brings no environment map. What the render plugin lights with: its GI override map if set, else
+ * MAX' environment map – an HDR found by file name (supplied files / next to the model, else listed as missing), its
+ * Output amount × the override's multiplier as intensity. MAX' spherical environment ↔ RINDR's panorama: mirrored and
+ * turned by MAX_ENV_TURN – the best fit of all eight (4 turns × mirror) against two reference renders, though the
+ * differences are within the noise there (the big lamps dominate; docs/mesh-import.md "MAX-Studio"). A render plugin's infinite plane is the floor (its height at
+ * frame 0 – it stays there while parts move); with a Matte/Shadow material that puts its shadows into the alpha channel the
+ * picture is the model and its shadows on a transparent background → RINDR's shadow catcher on a white backdrop (the
+ * studio test files' references are that picture on white: background clipped to 255, shadows exactly neutral grey – the
+ * HDR below the horizon is 0.68 and bluish). Colour mapping "linear multiply" → tone curve none, exposure = bright
+ * multiplier (look of the file's cameras).
+ */
+const MAX_ENV_TURN = 1.5 * Math.PI;
+async function maxStudio(scene, source, byName, missing, world, scale) {
+    const st = scene.studio;
+    const env = st?.overrides?.gi?.map || st?.environment;
+    if (!env) return null;   // no environment map: as any other file (RINDR's studio)
+    const path = scene.textures[env.texture].file.replace(/\\/g, '/');
+    const name = path.split('/').pop();
+    let file = byName.get(name.toLowerCase()) || null;
+    if (!file && source.baseUrl) {
+        try {
+            const res = await fetch(new URL(encodeURIComponent(name), new URL(source.baseUrl, location.href)));
+            if (res.ok) file = new File([await res.blob()], name);
+        } catch { /* missing */ }
+    }
+    // HDR missing (listed for the asset window – handing it in opens the file again): floor, backdrop and look still,
+    // RINDR's HDRI lights and the file's lamps are scaled to it as without a studio
+    if (!file) missing.add(path);
+    const environment = file ? { file, intensity: env.amount * (st.overrides?.gi?.map ? st.overrides.gi.multiplier : 1), rotation: MAX_ENV_TURN, mirror: true } : { keep: true };
+    // floor: the first infinite plane of the render plugin (world height at frame 0, Y up, mm)
+    const k = scene.nodes.findIndex(n => n.plane);
+    if (k >= 0) {
+        const y = new THREE.Vector3().setFromMatrixPosition(world[k]).y;   // world: already Y up
+        const matte = scene.materials[scene.nodes[k].material]?.matte;
+        environment.floor = { y: y * scale, shadow: !matte || matte.receiveShadows, matte: !!matte };
+        if (matte?.affectAlpha) environment.backdrop = '#ffffff';
+    }
+    if (!environment.backdrop && file) environment.background = true;   // nothing in front of the environment: it is seen
+    const cm = st.colorMapping;
+    const look = cm && cm.type === 0 ? { toneMapping: 'none', exposure: cm.bright > 0 ? cm.bright : 1 } : {};
+    debugLog('[MAX] studio', { hdr: name, intensity: environment.intensity, floor: environment.floor, backdrop: environment.backdrop, look });
+    return { environment, look, absolute: !!file };
+}
+
 /** .max scene → { nodes, geometries, meshes } like convert(); Physical Materials with their values, others by colour */
 async function convertMax({ scene, geometries: parts }, source, materialManager) {
     const scale = scene.unitMm;
     const toMm = new THREE.Matrix4().makeScale(scale, scale, scale);
-    const { manager, missing, idle, release } = createResolver(source);
+    const { manager, missing, idle, release, byName } = createResolver(source);
     try {
         // textures by file name (MAX stores absolute paths of the authoring machine – resolved against the supplied
         // files / next to the model)
@@ -1619,6 +1665,14 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             if (light) lights.push(light);
         });
         const result = { nodes, geometries, meshes, cameras, lights, animation: null };
+        // the file's studio (environment map, floor, colour mapping – docs/mesh-import.md "MAX-Studio")
+        const studio = await maxStudio(scene, source, byName, missing, world, scale);
+        if (studio) {
+            result.environment = studio.environment;
+            if (studio.absolute) for (const l of lights) l.absolute = true;   // lights in the file's own units, next to its environment
+            for (const c of cameras) Object.assign(c, studio.look);
+            if (cameras.length) result.activateCamera = true;
+        }
         // animation (keys of the file – max-parse.js maxTransformAt): a puppet of the kept node tree that animation.js
         // drives (rigid parts: our mesh matrix = scale · puppet matrix of the mesh's object offset), the clip sampled in
         // frame steps – the Euler channels per sample, so turns beyond 360° keep their sense; also a clip without parts

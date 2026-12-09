@@ -37,10 +37,18 @@ const luminance = c => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
  * Update the weights (after changes of HDRI, intensity, lights).
  * @param {THREE.Scene} scene
  * @param {THREE.Color|null} envIrradiance  upward irradiance of the HDRI (without environmentIntensity)
- * @param {{ enabled: boolean, strength?: number, bounce?: number }} o  bounce = colour bleeding strength (0 = off)
+ * @param {{ enabled: boolean, strength?: number, bounce?: number, environmentShadow?: boolean }} o  bounce = colour bleeding
+ *   strength (0 = off); environmentShadow false: only the lamps cast shadow – the HDRI's light counts as arriving
+ *   everywhere: (E_env + E_lamps · V) / E_total = mix(1, V_lamps, E_lamps / E_total), i.e. the lamps alone with the strength
+ *   scaled by their share (a MAX Matte/Shadow floor receives the shadows of lights only)
  */
-export function updateShadowCatcher(scene, envIrradiance, { enabled, strength = 1, bounce = 1, point = new THREE.Vector3() }) {
-    const eEnv = scene.environment && envIrradiance ? luminance(envIrradiance) * scene.environmentIntensity : 0;
+export function updateShadowCatcher(scene, envIrradiance, { enabled, strength = 1, bounce = 1, point = new THREE.Vector3(), environmentShadow = true }) {
+    let eEnv = scene.environment && envIrradiance ? luminance(envIrradiance) * scene.environmentIntensity : 0;
+    if (!environmentShadow) {
+        const eLamps = getLights(scene).slice(0, MAX_LIGHTS).reduce((s, light) => s + irradianceAt(light, point) * luminance(light.color), 0);
+        strength *= eLamps > 0 ? eLamps / (eLamps + eEnv) : 0;
+        eEnv = 0;
+    }
     // lights in the same order as the path tracer collects them (the library's own function: visible ones, by uuid)
     const lights = getLights(scene);
     const eLights = lights.slice(0, MAX_LIGHTS).map(light => irradianceAt(light, point) * luminance(light.color));

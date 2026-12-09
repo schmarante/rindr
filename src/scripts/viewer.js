@@ -6163,7 +6163,8 @@ export async function createPlayer(options = {}) {
             // ground = lowest vertex. Not bbox.min.y: the boxes of rotated meshes (glTF nodes, rotated STEP
             // instances) are rotated local boxes, i.e. larger than the mesh – a glTF car floated 127 mm.
             // Centre and size stay with bbox (scene states/camera positions relate to them).
-            environment.groundY = lowestPoint(shownMeshes, bbox.min.y) - center.y;
+            // a file with its own floor (MAX: the render plugin's infinite plane) – there, also while parts move
+            environment.groundY = (result.environment?.floor ? result.environment.floor.y : lowestPoint(shownMeshes, bbox.min.y)) - center.y;
             // floor, dome, ground shadow, light shadows, section: sized for all models
             updateSceneExtent();
 
@@ -7201,21 +7202,32 @@ export async function createPlayer(options = {}) {
     // Environment of a render scene (pbrt – mesh-importer result.environment): its panorama becomes the HDRI, seen as the
     // background, infinitely far (no dome, no ground shadow – the scene brings its floor), with the scene's intensity; a scene
     // without one is lit by its own lights only (pbrt's background is black – the environment off, as in the Scene Graph)
+    // MAX studio (mesh-importer.js maxStudio): `floor` – the file's floor as shadow catcher (matte: shadows of the lights
+    // only, no colour bleeding), `backdrop` – a plain colour behind everything (the HDRI lights but is not seen), `rotation`
+    // / `mirror` of the panorama; `keep` – its HDR is missing: floor and backdrop only, RINDR's HDRI and lights stay
     async function applyImportedEnvironment(env) {
-        Object.assign(environment, { ground: false, reflection: false, wet: false, dome: false, lightBoost: 1, mirror: false });
-        // the scene's light is complete: RINDR's default lights and the ambient light off (still in the Scene Graph) – also
-        // when the file has no lights of its own (lit by its environment only)
-        let changed = false;
-        for (const l of [dirLight1, dirLight2, ambientLight]) if (l.parent === lightsGroup && l.visible) { l.visible = false; switchedOffByFile.add(l); changed = true; }
-        if (changed) lightsChanged();
-        if (env.off) {
+        Object.assign(environment, { ground: !!env.floor?.shadow, reflection: false, wet: false, dome: false, groundEnvShadow: !env.floor?.matte });
+        if (env.floor?.matte) environment.groundBounce = 0;
+        if (env.backdrop) environment.backdrop = { type: 'solid', colors: [env.backdrop], look: { curve: 'none', exposure: 1 } };
+        if (env.keep) {
+            environment.background = false;
+            environment.apply({ geometry: true });
+        } else {
+            Object.assign(environment, { lightBoost: 1, mirror: !!env.mirror });
+            // the scene's light is complete: RINDR's default lights and the ambient light off (still in the Scene Graph) –
+            // also when the file has no lights of its own (lit by its environment only)
+            let changed = false;
+            for (const l of [dirLight1, dirLight2, ambientLight]) if (l.parent === lightsGroup && l.visible) { l.visible = false; switchedOffByFile.add(l); changed = true; }
+            if (changed) lightsChanged();
+        }
+        if (env.keep) { /* above */ } else if (env.off) {
             environment.on = false;
             environment.apply({ geometry: true });
         } else {
             environment.on = true;
-            environment.background = true;
+            environment.background = env.background ?? !env.backdrop;
             environment.intensity = env.intensity;
-            scene.environmentRotation.y = 0;
+            scene.environmentRotation.y = env.rotation || 0;
             try {
                 await environment.selectFile(env.file);
             } catch (err) {
@@ -7824,6 +7836,12 @@ export async function createPlayer(options = {}) {
             // never 0: with the camera on its target (empty scene: both at the origin) near became 0 – a broken projection,
             // not even the background was drawn (an HDRI dropped into the empty scene stayed invisible)
             camera.near = Math.max(Math.min(camera.near, orbitDist * 0.001), 1e-4);
+            camera.updateProjectionMatrix();
+        } else if (camera.near < orbitDist * 0.0002) {
+            // and back up when the camera is far again (a file camera metres away with the near plane of the framed model:
+            // 0.35 mm at 2.7 m – the depth buffer could no longer tell a 2 mm lettering from the surface under it, the
+            // logos of MAX studio files came out frayed in the raster view; HQ was clean)
+            camera.near = orbitDist * 0.001;
             camera.updateProjectionMatrix();
         }
         // vignette follows the camera (the path tracer takes over the rotation at the next camera restart)

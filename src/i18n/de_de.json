@@ -2169,6 +2169,7 @@
                 "sphere": "Kugelgröße",
                 "softness": "Boden-Weichheit",
                 "bounce": "Farbübertrag",
+                "envShadow": "Schatten vom HDRI",
                 "lightBoost": "Licht-Boost"
             },
             "dome": "Boden abflachen",
@@ -2179,6 +2180,8 @@
             "sphere": "Kugel",
             "softness": "Weichheit",
             "bounce": "Farbübertrag",
+            "envShadow": "Schatten vom HDRI",
+            "envShadowTitle": "Auch das HDRI wirft Schatten (nur HQ); aus: nur die Lampen",
             "ownHdris": "Eigene (HDRI-Editor)",
             "newHdri": "+ Neues HDRI…",
             "newHdriTitle": "Eigenes HDRI im HDRI-Editor anlegen (Vorlage: Studio)",

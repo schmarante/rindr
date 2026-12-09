@@ -25,7 +25,7 @@
 // scales to mm), Z up.
 
 import { creaseCornerNormals } from '../crease-normals.js';
-import { readShape, extrude, shell, primitive, polyToRaw, gizmoSpace, bend, ffd, noise, editPoly, turboSmooth, capHoles, sweepSplines, unwrapUVs, normalFaces } from './max-modifiers.js';
+import { readShape, extrude, shell, primitive, polyToRaw, gizmoSpace, bend, tessellate, ffd, noise, editPoly, turboSmooth, capHoles, sweepSplines, unwrapUVs, normalFaces } from './max-modifiers.js';
 
 const CFB_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
@@ -189,6 +189,9 @@ const CLASS = {
     pluginCamera: cid(0x20, 0x405e3fee, 0x4f6513be),
     renderSettings: cid(0x1010, 0xee448b23), scene: cid(0x100, 0x2222),
     pluginLight: cid(0x30, 0x3c5575a1, 0x5fd602df),   // a render plugin's area light (plane, sphere, disc …)
+    pluginPlane: cid(0x10, 0x628140f6, 0x3bdb0e0c),   // a render plugin's infinite plane (the studio floor)
+    matteShadow: cid(0xc00, 0x260), output: cid(0xc40, 0x100), tessellate: cid(0x810, 0xa3b26ff2),
+    pluginRenderer: cid(0xf00, 0x73bab286, 0x77f8fd0c),   // the render plugin (version of the test files) – its settings
 };
 // standard lights (old parameter block in slot 0)
 const STANDARD_LIGHTS = new Map([
@@ -215,9 +218,9 @@ const GEOMETRY = new Set([CLASS.editableMesh, CLASS.triMesh, CLASS.editablePoly]
 const HARMLESS_MODIFIERS = new Set([CLASS.smooth, CLASS.uvwMap, CLASS.optimize]);
 // not seen in a test file yet (class id unknown) – recognised by their English names: same shape with finer faces
 // (Subdivide; Tessellate rounds slightly when its tension is set → approximated), Cap Holes rebuilt
-const BY_NAME = { Subdivide: { type: 'none' }, Tessellate: { type: 'none', approx: true }, 'Cap Holes': { type: 'capholes' }, 'UVW Xform': { type: 'none' } };
+const BY_NAME = { Subdivide: { type: 'none' }, 'Cap Holes': { type: 'capholes' }, 'UVW Xform': { type: 'none' } };
 // geometry classes that render nothing of their own: camera/light targets, a render plugin's infinite plane (our ground)
-const NOT_RENDERED = new Set([cid(0x10, 0x1020), cid(0x10, 0x628140f6, 0x3bdb0e0c)]);
+const NOT_RENDERED = new Set([cid(0x10, 0x1020), CLASS.pluginPlane]);
 const SUPER = { geometry: 0x10, shape: 0x40, helper: 0x50, light: 0x30, camera: 0x20, modifier: 0x810 };
 
 // system unit (Scene object 0x8520) → mm
@@ -627,6 +630,14 @@ export async function describeMax(buffer, gunzip) {
             m.color = mapped ? null : pColor(P, 0x01);
             m.specularLevel = pFloat(P, 0x09, 0);
             m.glossiness = pFloat(P, 0x0a, 0.1);
+        } else if (id === CLASS.matteShadow) {
+            // Matte/Shadow (a floor for compositing): parameter block 2 in slot 0 – 0 opaque alpha, 3 receive shadows,
+            // 4 affect alpha (the shadows go into the alpha channel), 5 shadow brightness, 6 shadow colour (order of the
+            // material's rollout; the test files: 1, 1, 1, 0, black)
+            const P = paramBlock(ref(i, 0));
+            m.kind = 'matte';
+            m.matte = { opaqueAlpha: pInt(P, 0, 0) !== 0, receiveShadows: pInt(P, 3, 1) !== 0, affectAlpha: pInt(P, 4, 0) !== 0,
+                shadowBrightness: pFloat(P, 5, 0), shadowColor: pColor(P, 6) || [0, 0, 0] };
         }
         m.preview = swatch(c);   // colour of MAX' material preview (shows the look with its maps)
         if (!m.color) m.color = m.preview;   // other materials, Standard with maps
@@ -680,6 +691,13 @@ export async function describeMax(buffer, gunzip) {
             // Normal: parameter block 1 in slot 0 – 0 unify, 1 flip
             const P = paramBlock1(ref(x, 0));
             return { type: 'normal', name, unify: !!P.get(0), flip: !!P.get(1) };
+        }
+        if (id === CLASS.tessellate) {
+            // parameter block 1 in slot 0: 0 type (0 edge, 1 face centre), 1 tension, 2 iterations, 3 face type (0
+            // triangles, 1 polygons) – the order of its rollout; the studio test files: 0, 0, 1 or 2, 0 (types and tension
+            // 0 either way)
+            const P = paramBlock1(ref(x, 0));
+            return { type: 'tessellate', name, faceCentre: P.get(0) === 1, iterations: P.get(2) ?? 1, approx: Math.abs(P.get(1) ?? 0) > 1e-6 || P.get(3) === 1 };
         }
         if (BY_NAME[name]) return { ...BY_NAME[name], name };
         if (id === CLASS.unwrap) {
@@ -939,6 +957,55 @@ export async function describeMax(buffer, gunzip) {
         const t0 = sc.child(out, 0x0110), t1 = sc.child(out, 0x0120);
         if (t0 && t1 && sc.size(t0) >= 4 && sc.size(t1) >= 4) renderRange = [sc.i32(t0), sc.i32(t1)];
     });
+    // studio of the file (render settings, class ee448b23 – "RenderEnvironment"): slot 0 the renderer, 5 the environment
+    // map, 6 the background colour (Bezier Color); the environment map's Output (Bitmap slot 2, old parameter block: 0 output
+    // amount, 2 RGB level) scales it. The render plugin (its class of the test files) keeps its settings in parameter blocks 2
+    // named by their block id (chunk 0x0009, byte 4): block 7 environment overrides – 0x3c GI on, 0x3d colour, 0x3e
+    // multiplier, 0x3f map, 0x40 map on; 0x8f / 0x90 / 0x91 / 0x92 / 0x93 the same for reflections, 0xf9 … 0xfd for
+    // refractions; block 9 colour mapping – 0x52 type (0 linear multiply), 0x6d dark / 0x6e bright multiplier, 0x109
+    // gamma. Identical in all studio test files; the ids are read from the plugin's rollout order, not confirmed by
+    // changing them.
+    let studio = null;
+    const outputAmount = x => {
+        const out = [...refs(x).values()].find(y => idOf(y) === CLASS.output);
+        const P = out != null ? paramBlock1(ref(out, 0)) : new Map();
+        const v = (P.get(0) ?? 1) * (P.get(2) ?? 1);
+        return Number.isFinite(v) && v > 0 ? v : 1;
+    };
+    const envMap = x => {
+        const t = texture(x);
+        return t >= 0 ? { texture: t, amount: outputAmount(x) } : null;
+    };
+    objects.forEach((c, i) => {
+        if (studio || idOf(i) !== CLASS.renderSettings) return;
+        const bg = ref(i, 6), env = ref(i, 5);
+        const v = bg >= 0 ? valueChunk(bg, 0x2501) : null;
+        studio = { environment: env >= 0 ? envMap(env) : null, background: v && sc.size(v) >= 12 ? sc.floats(v, 3) : [0, 0, 0], overrides: null, colorMapping: null };
+        const r = ref(i, 0);
+        if (r < 0 || idOf(r) !== CLASS.pluginRenderer) return;
+        const block = id => {
+            for (const [, x] of refs(r)) {
+                const h = classOf(x)?.superId === 0x82 ? sc.child(objects[x], 0x0009) : null;
+                if (h && sc.size(h) > 4 && sc.b[h.start + 4] === id) return x;
+            }
+            return -1;
+        };
+        const e = block(7);
+        if (e >= 0) {
+            const P = paramBlock(e);
+            const override = (id, map) => {
+                if (!pInt(P, id, 0)) return null;
+                const m = P.get(map)?.slot != null && pInt(P, map + 1, 1) ? ref(e, P.get(map).slot) : -1;
+                return { color: pColor(P, id + 1) || [0, 0, 0], multiplier: pFloat(P, id + 2, 1), map: m >= 0 ? envMap(m) : null };
+            };
+            studio.overrides = { gi: override(0x3c, 0x3f), reflection: override(0x8f, 0x92), refraction: override(0xf9, 0xfc) };
+        }
+        const cm = block(9);
+        if (cm >= 0) {
+            const P = paramBlock(cm);
+            studio.colorMapping = { type: pInt(P, 0x52, 0), dark: pFloat(P, 0x6d, 1), bright: pFloat(P, 0x6e, 1), gamma: pFloat(P, 0x109, 2.2) };
+        }
+    });
     // layers (Layer Manager's Base Layer objects, a node's reference slot 6): 0x1020 flags – 0x100000 hidden (a layer
     // switched off in a test file: its objects, in view, are missing from the reference render; all other layers 0)
     const hiddenLayer = x => {
@@ -969,6 +1036,7 @@ export async function describeMax(buffer, gunzip) {
             geometry: g,
             camera: kind === SUPER.camera ? cameraOf(obj) : null,
             light: kind === SUPER.light ? lightOf(obj) : null,
+            ...(idOf(obj) === CLASS.pluginPlane ? { plane: true } : {}),   // the render plugin's infinite plane (floor)
             material: material(ref(i, 3)),
             hidden: hiddenLayer(ref(i, 6)),
             wireColor: wire && sc.size(wire) >= 3 ? [sc.b[wire.start], sc.b[wire.start + 1], sc.b[wire.start + 2]].map(v => v / 255) : null,
@@ -1001,7 +1069,7 @@ export async function describeMax(buffer, gunzip) {
     }
     const plain = map => [...map].map(([name, n]) => ({ name, count: n }));
     return {
-        unitMm, renderAspect, nodes: sorted, materials, textures, geometries, library, animation: timeBase(keyTicks, renderRange),
+        unitMm, renderAspect, studio, nodes: sorted, materials, textures, geometries, library, animation: timeBase(keyTicks, renderRange),
         unsupported: { nodes: unsupported.nodes, modifiers: plain(unsupported.modifiers), objects: plain(unsupported.objects), controllers: plain(unsupported.controllers), approx: plain(unsupported.approx) },
         chunks: sc, objects,   // for buildMaxGeometry (not transferable – stays in the worker)
     };
@@ -1385,6 +1453,7 @@ function evaluateStack(sc, objects, entry, { cage = false } = {}) {
         if (op.type === 'turbosmooth') { asPoly(); if (poly) poly = turboSmooth(poly, op.iterations); continue; }   // smooth everywhere (as MAX), UVs along
         if (op.type === 'capholes') { if (poly) poly = { ...capHoles(poly), crease: poly.crease }; else if (tris) tris = capHoles(tris); continue; }
         if (op.type === 'none') continue;
+        if (op.type === 'tessellate') { asTris(); if (tris) { const t = tessellate(tris, op); tris = { ...t, N: creaseCornerNormals(t.P, t.tri) }; } continue; }
         if (op.type === 'normal') {
             asTris();
             if (tris && normalFaces(tris.P, tris.tri = Uint32Array.from(tris.tri), op)) tris.N = creaseCornerNormals(tris.P, tris.tri);

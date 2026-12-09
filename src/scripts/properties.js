@@ -631,6 +631,9 @@ export class PropertiesPanel {
             range('groundSoftness', 'properties.environment.softness', 'properties.environment.undo.softness', 'env-ground-softness', 0, 1, 0.01),
             // colour bleeding (HQ): light of the model onto the ground
             range('groundBounce', 'properties.environment.bounce', 'properties.environment.undo.bounce', 'env-ground-bounce', 0, 3, 0.01),
+            // off: shadows of the lamps only, the HDRI's light unshadowed (HQ – a MAX Matte/Shadow floor)
+            this._checkRow(t('properties.environment.envShadow'), t('properties.environment.envShadowTitle'), env.groundEnvShadow,
+                v => tracked(t('properties.environment.undo.envShadow'), null, 'groundEnvShadow')(v)),
         ]);
         // flattened ground: HDRI height, floor height (distortion), sphere size (= where the floor ends)
         section('env-dome', 'dome', () => [

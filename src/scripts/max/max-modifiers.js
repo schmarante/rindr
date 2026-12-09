@@ -565,26 +565,69 @@ const mapPoints = (P, space, fn) => {
 };
 
 /**
- * Bend by `angle` (degrees) around the gizmo's `axis` (0 X, 1 Y, 2 Z), bend plane turned by `direction` (degrees);
- * the bent length is the context box along the axis (as MAX), bent around the gizmo centre.
+ * Bend by `angle` (degrees) along the gizmo's `axis` (0 X, 1 Y, 2 Z), bend plane turned by `direction` (degrees) about
+ * that axis; the bent length is the context box along the axis (as MAX), bent around the gizmo centre. Bend space as
+ * MAX builds it: the axis turned onto Z – X by −90° about Y (x' = −z, z' = x), Y by 90° about X (y' = −z, z' = y) –, then
+ * the direction about Z (x'' = x' cos d − y' sin d); there z'' runs along the arc and the points bend towards +x''
+ * (centre of the bend at x'' = r). So a flat lettering in XY bent along X wraps around a cylinder below it (towards −Z)
+ * – an earlier cyclic choice (X bent towards Y) fanned such logos out within their plane.
  */
 export function bend(P, { angle, direction = 0, axis = 2, box, space }) {
     const theta = angle * Math.PI / 180;
     if (Math.abs(theta) < 1e-9 || !box) return;
-    const w = axis === 0 ? 0 : axis === 1 ? 1 : 2;   // bend axis
-    const u = (w + 1) % 3, v = (w + 2) % 3;           // bend plane u–w, v unchanged
+    const w = axis === 0 ? 0 : axis === 1 ? 1 : 2;
     const L = Math.abs(box[3 + w] - box[w]) || 1;
     const k = theta / L, r = 1 / k, d = direction * Math.PI / 180, cd = Math.cos(d), sd = Math.sin(d);
+    // object → bend space (x' y' z') and back
+    const to = q => (w === 0 ? [-q[2], q[1], q[0]] : w === 1 ? [q[0], -q[2], q[1]] : [q[0], q[1], q[2]]);
+    const from = b => (w === 0 ? [b[2], b[1], -b[0]] : w === 1 ? [b[0], b[2], -b[1]] : b);
     mapPoints(P, space, q => {
-        // turn the bend plane by the direction
-        let x = q[u] * cd + q[v] * sd, y = -q[u] * sd + q[v] * cd;
-        const z = q[w], a = k * z;
+        const a0 = to(q);
+        const x = a0[0] * cd - a0[1] * sd, y = a0[0] * sd + a0[1] * cd, z = a0[2];
+        const a = k * z;
         const nx = r - (r - x) * Math.cos(a), nz = (r - x) * Math.sin(a);
-        x = nx;
-        const o = [0, 0, 0];
-        o[u] = x * cd - y * sd; o[v] = x * sd + y * cd; o[w] = nz;
-        return o;
+        return from([nx * cd + y * sd, -nx * sd + y * cd, nz]);
     });
+}
+
+/**
+ * Tessellate on a triangle mesh: `iterations` × (edge: every triangle into four at its edge midpoints, shared by the
+ * neighbours – no cracks; face centre: into three at its centroid). New points stay on the faces (tension 0 – what the
+ * studio test files use; another tension would push them outwards: not done, reported as approximated). Matters before
+ * a Bend: long faces of lettering caps stay straight chords and sink into the curved surface.
+ */
+export function tessellate(tris, { iterations = 1, faceCentre = false }) {
+    let P = Array.from(tris.P), tri = Array.from(tris.tri);
+    for (let it = 0; it < Math.min(Math.max(iterations, 1), 4); it++) {
+        const out = [];
+        if (faceCentre) {
+            for (let t = 0; t < tri.length; t += 3) {
+                const [a, b, c] = [tri[t], tri[t + 1], tri[t + 2]];
+                const m = P.length / 3;
+                for (let q = 0; q < 3; q++) P.push((P[a * 3 + q] + P[b * 3 + q] + P[c * 3 + q]) / 3);
+                out.push(a, b, m, b, c, m, c, a, m);
+            }
+        } else {
+            const mid = new Map();
+            const at = (a, b) => {
+                const key = a < b ? a * 4294967296 + b : b * 4294967296 + a;
+                let m = mid.get(key);
+                if (m === undefined) {
+                    m = P.length / 3;
+                    for (let q = 0; q < 3; q++) P.push((P[a * 3 + q] + P[b * 3 + q]) / 2);
+                    mid.set(key, m);
+                }
+                return m;
+            };
+            for (let t = 0; t < tri.length; t += 3) {
+                const [a, b, c] = [tri[t], tri[t + 1], tri[t + 2]];
+                const ab = at(a, b), bc = at(b, c), ca = at(c, a);
+                out.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+            }
+        }
+        tri = out;
+    }
+    return { P: Float32Array.from(P), tri: Uint32Array.from(tri) };
 }
 
 /** FFD lattice (n × n × n, cubic Bernstein for 4): control points = base + offsets (normalised to the context box) */
