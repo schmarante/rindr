@@ -1531,9 +1531,10 @@ async function maxMaterialSet(scene, manager, idle) {
                 params.color.setRGB(...params.color.toArray().map(c => Math.min(1, c + lift)));
             }
             mat = new THREE.MeshPhysicalMaterial(params);
-            // the render plugin weighs a dielectric's gloss by Fresnel at the shading normal (docs/mesh-import.md
-            // "Dielektrika und Lampen gegen die Rohbilder") – metals keep the microfacet Fresnel (spheres: no gain)
-            if (params.metalness < 1) mat.userData.fresnelNormal = true;
+            // the render plugin weighs the gloss by Fresnel at the shading normal – a dielectric's and a metal's
+            // (docs/mesh-import.md "Dielektrika und Lampen gegen die Rohbilder": spheres flat over n·v with it, metals
+            // 14–19 % too dark at grazing angles without)
+            mat.userData.fresnelNormal = true;
         } else if (m.kind === 'plugin') {
             // a render plugin's material (max-parse.js): reflection with Fresnel → dielectric with its IOR; without
             // Fresnel a strong reflection over a dark diffuse → metal in the reflection colour, a weaker one → partly

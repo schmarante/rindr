@@ -19,6 +19,9 @@
 // Fresnel with the metal's colour, rough ones tilted like glass.
 // Anything else ends the photon: after at least one caster face it is deposited – flux as fixed point (× FIXED) into the
 // cell's slot (key claimed by compare-exchange, linear probing, CAUSTICS_PROBES slots; a full table drops the photon).
+// Opaque area lights (scene-lights.js `opaque`, rindr-opaque-lights): a path ray ends at one it meets from the front,
+// so a photon ends where it crosses one from behind (travelling the way it emits) – parallel photons (HDRI, directional
+// light) also on the way in from afar; a lamp's own photons start on it.
 import { Vector3, Vector4, Matrix4, Quaternion, StorageBufferAttribute, Box3, Sphere, DataUtils, HalfFloatType } from 'three/webgpu';
 import { uniform, globalId, storage, wgslFn } from 'three/tsl';
 import { proxy, proxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
@@ -43,6 +46,7 @@ const WORKGROUP = 64;
 const MAX_SOURCES = 16;    // lamps + the HDRI + the glowing meshes (more: the dimmest ones get no photons)
 const SOURCE_VEC4 = 5;     // vec4 per source (see prepare)
 const MAX_CASTERS = 64;    // bounding spheres the photons aim at (more objects: merged)
+const MAX_LAMPS = 16;      // opaque area lights that stop photons (more: the first ones)
 // IES profiles of the sources as tables: 180 angles from the axis (0…180°, like the profile textures' columns) × 72
 // directions around it (5° steps, −180…180° like their rows; one row repeated for symmetric profiles)
 const PROFILE_THETA = 180, PROFILE_PHI = 72;
@@ -126,6 +130,8 @@ export class CausticsKernel {
         this._profiles = new StorageBufferAttribute(new Float32Array(MAX_SOURCES * PROFILE_THETA * PROFILE_PHI), 1);
         this._casters = new StorageBufferAttribute(new Float32Array(MAX_CASTERS * 4), 4);
         this._casterCdf = new StorageBufferAttribute(new Float32Array(MAX_CASTERS), 1);
+        // opaque area lights: centre (w: 1 disc), u, v (full width / height like the sources)
+        this._lamps = new StorageBufferAttribute(new Float32Array(MAX_LAMPS * 3 * 4), 4);
         const p = this.params = {
             bvhData: { value: null },
             shadingModel: { value: null },   // the path tracer's (materials, surface record, dispersion)
@@ -136,12 +142,14 @@ export class CausticsKernel {
             sourceCount: uniform(0, 'uint'),
             casterCount: uniform(0, 'uint'),
             casterArea: uniform(0),                // Σ π r² of the casters
+            lampCount: uniform(0, 'uint'),         // opaque area lights
             bounds: uniform(new Vector4()),        // the scene's bounding sphere (parallel photons start outside it)
         };
         const sources = storage(this._sources, 'vec4', MAX_SOURCES * SOURCE_VEC4).toReadOnly();
         const profiles = storage(this._profiles, 'float', MAX_SOURCES * PROFILE_THETA * PROFILE_PHI).toReadOnly();
         const casters = storage(this._casters, 'vec4', MAX_CASTERS).toReadOnly();
         const casterCdf = storage(this._casterCdf, 'float', MAX_CASTERS).toReadOnly();
+        const lampData = storage(this._lamps, 'vec4', MAX_LAMPS * 3).toReadOnly();
         // glowing triangles (emitters.js)
         const emitters = storage(EMITTER_TABLE, 'vec4', MAX_EMITTERS * 4).toReadOnly();
         // cone from x around caster j: cos of its half angle (−1: x inside), 0 solid angle when it lies behind the
@@ -164,6 +172,42 @@ export class CausticsKernel {
 
                 }
                 return vec4f( dv / sqrt( d2 ), sqrt( max( 0.0, 1.0 - r2 / d2 ) ) );
+
+            }
+        `;
+        // an opaque area light crossed from behind on the line origin + t · d, t in (tMin, tMax) – `own`: the photon's
+        // own lamp + 1 (0: none), not counted
+        const lampBlocks = wgslTagFn/* wgsl */`
+            fn causticLampBlocks( origin: vec3f, d: vec3f, tMin: f32, tMax: f32, own: u32 ) -> bool {
+
+                for ( var i = 0u; i < ${ p.lampCount }; i ++ ) {
+
+                    let c = ${ lampData }[ i * 3u ];
+                    let u = ${ lampData }[ i * 3u + 1u ].xyz;
+                    let v = ${ lampData }[ i * 3u + 2u ].xyz;
+                    let n = cross( u, v );   // the light emits along − n
+                    let dn = dot( d, n );
+                    if ( i + 1u == own || dn >= 0.0 ) {
+
+                        continue;
+
+                    }
+                    let t = dot( c.xyz - origin, n ) / dn;
+                    if ( t <= tMin || t >= tMax ) {
+
+                        continue;
+
+                    }
+                    let q = origin + d * t - c.xyz;
+                    let a = vec2f( dot( q, u ) / dot( u, u ), dot( q, v ) / dot( v, v ) );
+                    if ( select( max( abs( a.x ), abs( a.y ) ), length( a ), c.w > 0.5 ) <= 0.5 ) {
+
+                        return true;
+
+                    }
+
+                }
+                return false;
 
             }
         `;
@@ -454,11 +498,22 @@ export class CausticsKernel {
                 let wavelength = ${ sampleDispersionWavelengthFunc }( ${ random }( &rng ) );
                 var dispersed = false;
                 var casterFaces = 0u;
+                // opaque area lights: the photon's own lamp (rectangle / disc: its index + 1 in s4.w), the way in from
+                // afar for parallel photons
+                let ownLamp = select( 0u, u32( s4.w ), kind == ${ SOURCE_KIND.rect }u || kind == ${ SOURCE_KIND.disc }u );
+                var lampFrom = select( 0.0, - 3.0e38, kind == ${ SOURCE_KIND.directional }u || kind == ${ SOURCE_KIND.environment }u );
 
                 for ( var bounce = 0u; bounce < 16u; bounce ++ ) {
 
                     var hit: ${ raycastOutput };
-                    if ( ! ${ raycastFirstHit }( ray, &hit ) ) {
+                    let didHit = ${ raycastFirstHit }( ray, &hit );
+                    if ( ${ p.lampCount } > 0u && ${ lampBlocks }( ray.origin, ray.direction, lampFrom, select( 3.0e38, hit.dist, didHit ), select( 0u, ownLamp, bounce == 0u ) ) ) {
+
+                        break;
+
+                    }
+                    lampFrom = 0.0;
+                    if ( ! didHit ) {
 
                         break;
 
@@ -704,7 +759,8 @@ export class CausticsKernel {
      *   2: spot / IES: axis (towards its target) – rectangle / disc: u (full width); kind (SOURCE_KIND)
      *   3: spot / IES: u of the lamp's frame (like the path tracer's light record), cos of the spot's cone – rectangle /
      *      disc: v (full height)
-     *   4: spot / IES: v of the lamp's frame, cos of the inner cone (penumbra)
+     *   4: spot / IES: v of the lamp's frame, cos of the inner cone (penumbra) – rectangle / disc: w = its index + 1
+     *      among the opaque area lights (0: not opaque)
      * Photon weight = what the source sends per unit of the kernel's geometry, ÷ (pick · Σ estimated flux): directional
      * E, HDRI 1 (its radiance / the library's sampling density in the kernel) – both × Σ caster area / k there; point /
      * spot / IES the intensity, rectangle / disc radiance × area – × 2π Σ (1 − cos) / k and the emission towards the
@@ -758,9 +814,22 @@ export class CausticsKernel {
         }, 0);
 
         const sources = [];
-        const lamps = [];
+        const lamps = [], opaque = [];
         scene.traverseVisible(o => {
             if (o.isLight && o.intensity > 0 && (o.isDirectionalLight || o.isPointLight || o.isSpotLight || o.isRectAreaLight)) lamps.push(o);
+            if (o.isRectAreaLight && o.userData?.rindr?.opaque && opaque.length < MAX_LAMPS) opaque.push(o);
+        });
+        // the opaque area lights (like the sources' frame: u, v full width / height, emitting along − (u × v))
+        const lampFrame = o => {
+            const q = o.getWorldQuaternion(new Quaternion());
+            return { u: new Vector3(o.width, 0, 0).applyQuaternion(q), v: new Vector3(0, o.height, 0).applyQuaternion(q) };
+        };
+        const lampArray = this._lamps.array;
+        const lampSig = opaque.map((o, i) => {
+            const c = new Vector3().setFromMatrixPosition(o.matrixWorld), { u, v } = lampFrame(o);
+            const row = [c.x, c.y, c.z, o.isCircular ? 1 : 0, u.x, u.y, u.z, 0, v.x, v.y, v.z, 0];
+            lampArray.set(row, i * 12);
+            return row;
         });
         for (const o of lamps) {
             const color = new Vector3(o.color.r, o.color.g, o.color.b).multiplyScalar(o.intensity);
@@ -773,13 +842,12 @@ export class CausticsKernel {
             }
             if (o.isRectAreaLight) {
                 // like the path tracer's light record: u, v = width, height along the lamp's x, y; emits along − (u × v)
-                const q = o.getWorldQuaternion(new Quaternion());
-                const u = new Vector3(o.width, 0, 0).applyQuaternion(q), v = new Vector3(0, o.height, 0).applyQuaternion(q);
+                const { u, v } = lampFrame(o);
                 const area = u.clone().cross(v).length() * (o.isCircular ? Math.PI / 4 : 1);
                 if (!(area > 0)) continue;
                 const facing = u.clone().cross(v).normalize().negate();
                 sources.push({ kind: o.isCircular ? SOURCE_KIND.disc : SOURCE_KIND.rect, dir: position, weight: color.clone().multiplyScalar(area),
-                    flux: luminance(color) * area * coneSum(position, facing), axis: u, u: v, cone: 0, penumbra: 0 });
+                    flux: luminance(color) * area * coneSum(position, facing), axis: u, u: v, cone: 0, penumbra: opaque.indexOf(o) + 1 });
                 continue;
             }
             const source = { kind: SOURCE_KIND.point, dir: position, weight: color, flux: luminance(color) * coneSum(position),
@@ -840,17 +908,19 @@ export class CausticsKernel {
         p.sourceCount.value = sources.length;
         p.casterCount.value = spheres.length;
         p.casterArea.value = areaSum;
+        p.lampCount.value = opaque.length;
         p.bounds.value.set(this._bounds.center.x, this._bounds.center.y, this._bounds.center.z, this._bounds.radius);
         // cell side: the lit area behind the casters (~3 × their cross-sections) at the table's occupancy
         const side = Math.sqrt(3 * areaSum / (this.slots * this.occupancy));
         const sig = [version, spheres.map(s => [s.center.toArray(), s.radius]), sources.map(l => [l.kind, l.dir.toArray(), l.weight.toArray(), l.flux,
             l.radius ?? 0, l.axis?.toArray() ?? 0, l.u?.toArray() ?? 0, l.v?.toArray() ?? 0, l.cone ?? 0, l.penumbra ?? 0,
-            l.ies ? `${l.ies.uuid}:${l.ies.version}` : 0, l.envId ?? 0, l.glowId ?? 0])].flat(4).join(',');
+            l.ies ? `${l.ies.uuid}:${l.ies.version}` : 0, l.envId ?? 0, l.glowId ?? 0]), lampSig].flat(4).join(',');
         if (sig !== this.signature) {
             this.signature = sig;
             this.photons = 0;
             this._needsClear = true;
             this._sources.needsUpdate = true;
+            this._lamps.needsUpdate = true;
             sources.forEach((l, i) => { if (l.ies) profileTable(l.ies, this._profiles.array, i * PROFILE_THETA * PROFILE_PHI); });
             if (sources.some(l => l.ies)) this._profiles.needsUpdate = true;
         }
@@ -890,7 +960,7 @@ export class CausticsKernel {
     }
 
     dispose() {
-        for (const b of [this.buffer, this._sources, this._profiles, this._casters, this._casterCdf]) b.dispose?.();
+        for (const b of [this.buffer, this._sources, this._profiles, this._casters, this._casterCdf, this._lamps]) b.dispose?.();
         CAUSTICS.on.value = 0;
     }
 }

@@ -303,6 +303,10 @@ function fresnelNormalPatch() {
 					let dielectricBoost = select( 1.0 + surf.f0 * ( 1.0 - energySS ) / energySS, 1.0, rindrFresnelNormal );`, BOOST));
       const FR = 'let dielectricFr = ${ schlickFresnelVecFunc }( ctx.VdotH, dielectricF0, vec3f( 1.0 ) );';
       replaceOnce(FR, () => gate('fresnel', 'let dielectricFr = select( ${ schlickFresnelVecFunc }( ctx.VdotH, dielectricF0, vec3f( 1.0 ) ), min( ${ dielectricFresnelFunc }( saturate( NdotV ), surf.eta ) * surf.specularColor, vec3f( 1.0 ) ), rindrFresnelNormal );', FR));
+      // metals: their (Schlick / F82) Fresnel at n·v instead of v·h, the multiple scattering compensation stays
+      // (rindr-openpbr, earlier, gave it the specular colour as F82 tint)
+      const METAL = 'var metallicReflectance = ${ this.conductorFresnel }( ctx.VdotH, surf.color, surf.specularColor );';
+      replaceOnce(METAL, () => gate('fresnel', 'var metallicReflectance = ${ this.conductorFresnel }( select( ctx.VdotH, saturate( NdotV ), surf.fresnelNormal > 0.5 ), surf.color, surf.specularColor );', METAL));
       const ENERGY = 'let fresnelEnergySS = surf.specularIntensity * tintedEnergySS * dielectricBoost;';
       replaceOnce(ENERGY, () => gate('fresnel', 'let fresnelEnergySS = select( surf.specularIntensity * tintedEnergySS * dielectricBoost, surf.specularIntensity * dielectricFr, rindrFresnelNormal );', ENERGY));
       return { code: withRindrFeature(code), map: null };
