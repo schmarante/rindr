@@ -976,6 +976,13 @@ export async function createPlayer(options = {}) {
         if (rebuild) { invalidatePathTracing(); updatePathTracingScene(); }
         else { pathTracing.updateMaterials(); pathTracing.reset(); }
     };
+    // Scene data that arrives after the load and changes the HQ picture (it restarts then): until it is there an HQ picture
+    // with all its samples is not "done" – the status says what it waits for, exports, KI, render nodes wait (waitForImage,
+    // ensurePathTracer). Without it HQ started right after loading a large studio file finished without the rounded edges,
+    // a few seconds later the edges came and the picture changed (a cooler's fin block: metal 96 → 119 against 114 in the
+    // reference) – a picture taken at "done" depended on when HQ was started. Only what surely ends belongs here.
+    const hqPending = () => (edges.busy ? 'edges' : null);
+    pathTracing.pendingData = hqPending;
     // growing fibres (worker): progress bottom left, as the grass
     let hairProgress = false;
     function hairProgressHook(fraction) {
@@ -8533,8 +8540,9 @@ export async function createPlayer(options = {}) {
     function busyReason({ hq = true } = {}) {
         // HQ: only while its picture develops (not waiting for a scene, queued behind another player, suspended, failed) –
         // or its last picture still coming back from the HQ accelerator
-        const hqBusy = hq && viewMode === 'hq' && pathTracing.enabled && pathTracing.owner
-            && (HQ_PROGRESS.has(pathTracing.getStatus().phase) || !!getAccelerator()?.busy);
+        // (a finished picture waiting for scene data – status.pending – changes nothing until that data wakes the player)
+        const hqStatus = hq && viewMode === 'hq' && pathTracing.enabled && pathTracing.owner ? pathTracing.getStatus() : null;
+        const hqBusy = hqStatus && ((HQ_PROGRESS.has(hqStatus.phase) && !hqStatus.pending) || !!getAccelerator()?.busy);
         return hqBusy ? 'hq' : loading ? 'loading' : loadRender.active ? 'import' : fading.size ? 'fading' : grass.fading ? 'grass'
             : flight ? 'flight' : animPlaying || poseBlend ? 'animation' : exploder.anim ? 'explode' : splatSpin.active && viewMode !== 'hq' ? 'spin'
             : lens.style.animated ? 'style' : splatMesh?.reveal?.active ? 'reveal'
@@ -8877,6 +8885,10 @@ export async function createPlayer(options = {}) {
         // splats: their volume baked first (prepareSplatVolume hands the path tracer the scene with it afterwards) – a job
         // started right away rendered the passes without the splats
         if (splatVolume.baking && !splatVolume.ready) await splatVolume.baking;
+        // scene data still coming (hqPending: rounded edges) – a bucket or picture rendered before it would lack it; a scene
+        // just opened starts its edge builds here (the frame that would scan it may not have run yet)
+        edges.update();
+        for (let i = 0; hqPending() && i < 12000; i++) await new Promise(resolve => setTimeout(resolve, 50));
         for (let i = 0; !pathTracing.ready; i++) {
             if (pathTracing.error) throw new Error(pathTracing.error);
             if (i > 1200) throw new Error('path tracer did not start');

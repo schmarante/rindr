@@ -97,6 +97,9 @@ export class PathTracingView {
         this._dragging = false;
         this.error = null;              // GPU error of the current scene -> no path tracing
         this.suspended = false;         // e.g. section view active (the path tracer knows no clipping)
+        // scene data still on its way that changes the HQ picture once it arrives (viewer.js hqPending: rounded edges from
+        // their workers) – () => reason | null. A finished picture is not "done" meanwhile (status, exports, KI wait for it)
+        this.pendingData = null;
         this._lastCount = 0;
 
         // path tracing while orbiting (reduced), settings see config.js
@@ -2162,6 +2165,9 @@ export class PathTracingView {
         }
 
         if (this._isDone()) {
+            // all samples there, but data still coming restarts the picture: not done yet (the status names what it waits for)
+            const pending = this.pendingData?.();
+            if (pending) return { ...status, phase: 'rendering', progress: 1, pending };
             if (this._fadeSettled()) return { ...status, phase: 'done', progress: 1 };
             // final image still fading in (_fade)
             return { ...status, phase: this.denoiseEnabled ? 'denoising' : 'rendering', progress: 1 };

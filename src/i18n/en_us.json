@@ -2953,6 +2953,7 @@
             "suspended": "Path tracing paused while the section is active",
             "preview": "Path tracing paused – resumes on release",
             "motion": "Reduced quality – full quality on release",
+            "pendingEdges": "{samples} · rounding edges – then again",
             "renderingDenoise": "{samples} · then denoise",
             "denoiseLoading": "Loading AI network…",
             "doneDenoised": "{samples} · denoised",

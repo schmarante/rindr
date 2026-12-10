@@ -2953,6 +2953,7 @@
             "suspended": "Pathtracing pausiert, solange der Schnitt aktiv ist",
             "preview": "Pathtracing pausiert – startet beim Loslassen",
             "motion": "Reduzierte Qualität – volle Qualität beim Loslassen",
+            "pendingEdges": "{samples} · Kanten werden noch gerundet – danach neu",
             "renderingDenoise": "{samples} · danach Denoise",
             "denoiseLoading": "KI-Netz wird geladen…",
             "doneDenoised": "{samples} · entrauscht",

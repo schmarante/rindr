@@ -103,7 +103,9 @@ export function createHqStatus(dom, { onCancel }) {
                 break;
             case 'rendering':
                 value = t('pathtracing.percent', { value: pct });
-                detail = s.denoise ? t('pathtracing.detail.renderingDenoise', { samples }) : samples;
+                // all samples there, scene data still coming (pathtracer.js pendingData): the picture starts again with it
+                detail = s.pending === 'edges' ? t('pathtracing.detail.pendingEdges', { samples })
+                    : s.denoise ? t('pathtracing.detail.renderingDenoise', { samples }) : samples;
                 break;
             case 'denoise-loading':
                 detail = t('pathtracing.detail.denoiseLoading');
