@@ -3,7 +3,7 @@
 //  - Motion (mouse pressed / zoom): path tracing continues heavily reduced (motion: low resolution,
 //    few bounces, every frame anew) or – motion.enabled = false – raster preview
 //  - Object editing (gizmo, focus slider): raster preview (BVH/camera parameters change)
-//  - Standing still: accumulate samples up to maxSamples, then denoise once with OIDN (AI, oidn-web)
+//  - Standing still: accumulate samples up to maxSamples, then denoise once with OIDN (AI, oidn-webgpu)
 //  - optional FSR upscaling, so rendering can run at reduced resolution
 // The BVHs of the geometries are built in advance, in parallel, in the STEP workers (geometry.boundsTree).
 // The path tracer, OIDN and the upscaler (~120 KB) are not in the start bundle: load() imports them – the
@@ -46,9 +46,9 @@ const opaqueLamps = scene => {
     return found;
 };
 const _adaptiveSize = new Vector2();
-// time of one OIDN tile ≈ fixed + perPixel × its input pixels (ms, RTX 3080, oidn-web 0.5, measured: 0.30 MP 8 ms,
-// 0.81 MP 17 ms, 1.67 MP 37 ms, 2.39 MP 47 ms) – other GPUs: scaled by the measured speed (_learnDenoiseSpeed)
-const DENOISE_TILE_COST = { fixed: 2, perPixel: 0.0195e-3 };
+// largest picture whose denoise inputs go in as packed buffers (_denoiseInputs) – oidn-webgpu's row strips need the
+// output (16 bytes per pixel) and their working memory within its budget of 448 MiB
+const DENOISE_BUFFER_PIXELS = 12.5e6;
 
 // One path tracing engine per page (docs/player.md, stage 3): the library's path tracer with the scene's buffers, the
 // denoisers, upscalers and image filters, the kernels and the hooks into the renderer's backend exist once – they are
@@ -65,14 +65,14 @@ const engine = {
     guides: null, denoiseGuides: null, imageFade: null, adaptiveSampler: null, _imageChain: null,
     // its state – the same for every view (SHARED): loading, compiles, timing, kernels per scene data, denoiser progress
     _loading: null, _tracing: false, _compiling: 0, _compiled: false, _ownCompile: null, _compileJobs: new Set(),
-    _tsPending: false, _motionReady: false, _denoisePrep: null, _caustics: null, _envSum: null, denoiseProgress: 0, denoiseLoading: false,
+    _tsPending: false, _motionReady: false, _denoisePrep: null, _denoiseSize: null, _packPipeline: null, _caustics: null, _envSum: null, denoiseProgress: 0, denoiseLoading: false,
 };
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
-const SHARED = ['_loading', '_initUNetFromURL', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
+const SHARED = ['_loading', '_loadDenoiser', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
     '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
-    'denoiseLoading', '_denoiseSpeed', '_planTileGrid'];
+    'denoiseLoading'];
 
 export class PathTracingView {
     constructor(renderer, { denoiseWeightsUrl }) {
@@ -397,7 +397,7 @@ export class PathTracingView {
     load() {
         if (!this.supported) return Promise.resolve(false);
         if (!engine.owner) engine.owner = this;   // the first view to load it owns the engine (a single player: always)
-        this._loading ??= Promise.all([import('three-gpu-pathtracer/webgpu'), import('oidn-web'), import('@pmndrs/upscaler'), import('./pt-guides.js'), import('./pt-shading.js')])
+        this._loading ??= Promise.all([import('three-gpu-pathtracer/webgpu'), import('oidn-webgpu'), import('@pmndrs/upscaler'), import('./pt-guides.js'), import('./pt-shading.js')])
             .then(([ptLib, oidn, upscalerLib, guidesLib, shadingLib]) => { this._create(ptLib, oidn, upscalerLib, guidesLib, shadingLib); return true; })
             .catch(err => { this._loading = null; throw err; });
         return this._loading;
@@ -406,12 +406,11 @@ export class PathTracingView {
     // the engine's parts, once per page – set up with this view's settings (the view that loaded first: the owner then;
     // another owner meanwhile gets its own applied right after). Every hook into the parts acts for the view owning the
     // engine at that moment (engine.owner), not for the one creating them.
-    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { initUNetFromURL, planTileGrid }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
+    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { loadDenoiser }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
         const t0 = performance.now();
         const s = this._settings;
         const owner = () => engine.owner ?? this;
-        this._initUNetFromURL = initUNetFromURL;
-        this._planTileGrid = planTileGrid;
+        this._loadDenoiser = loadDenoiser;
         const renderer = this.renderer;
         const pt = engine.pathTracer = new WebGPUPathTracer(renderer);
         pt.setShadingModel(new RindrShadingModel());   // stand-ins, RINDR's kernel features, our special materials (pt-shading.js)
@@ -439,12 +438,12 @@ export class PathTracingView {
         pt.useMegakernel = value => { useMegakernel(value); untimed(); };
 
         const denoiser = engine.denoiser = new OIDNDenoiser({
-            initUNetFromURL: (url, backend, options) => owner()._initUNet(url, backend, options),
+            // the library's loader slot (it names oidn-webgpu's deprecated initUNetFromURL): our _initUNet with loadDenoiser
+            initUNetFromURL: (url, backend) => owner()._initUNet(url, backend),
             auxWeightsUrl: this._denoiseWeightsUrl,
             // the guides come from our own kernel (denoiseGuides, see the update below): the library does not gather
             // its albedo / normal in the megakernel then (0.0.28)
             useAuxiliaryBuffers: false,
-            ...this._denoiseTileOptions(),
         });
         const fsr = engine.upscaler = new FSRUpscaler({ Upscaler });
         fsr.sharpness = s.sharpness;
@@ -537,103 +536,139 @@ export class PathTracingView {
     get sharpness() { return this.upscaler?.sharpness ?? this._settings.sharpness; }
     set sharpness(v) { this._settings.sharpness = v; if (this.upscaler) this.upscaler.sharpness = v; }
 
-    /** OIDN tile sizing (PATHTRACING.denoiseTiles) – the library's defaults in cautious mode */
-    _denoiseTileOptions() {
-        if (this.gpuCautious) return { maxTileSize: null, dynamicTile: null };
-        const { maxTileSize, ...dynamicTile } = PATHTRACING.denoiseTiles;
-        return { maxTileSize, dynamicTile };
-    }
-
-    // Load the oidn-web network and wrap tileExecute: track progress, but do NOT show
-    // intermediate results. oidn-web writes into a reused output buffer; the
-    // OIDNDenoiser copies the whole buffer per tile -> tiles not processed yet
-    // show the denoised image of the previous camera perspective (flashing through).
-    // Without intermediate results the path traced image stays until the result is complete.
-    async _initUNet(url, backend, options) {
+    // Load the denoiser network (oidn-webgpu loadDenoiser: guides read from the weights) and answer the library's call:
+    // three-gpu-pathtracer's OIDNDenoiser starts a pass with the 0.6 form tileExecute({ color, albedo, normal, done, … }),
+    // deprecated in oidn-webgpu 0.7 (a console warning) – _runDenoise runs it with denoise(). Progress is tracked, but
+    // no intermediate result is shown: the library writes into a reused output buffer and the OIDNDenoiser would copy
+    // the whole buffer per part -> parts not processed yet would show the input or an older picture.
+    async _initUNet(url, backend) {
         this.denoiseLoading = true;
         let unet;
         try {
-            unet = await this._initUNetFromURL(url, { device: backend.device }, options);
+            // time per GPU submission (PATHTRACING.denoiseSubmitMs) – the library's default in cautious mode
+            unet = await this._loadDenoiser(url, { device: backend?.device ?? this.renderer.backend.device, hdr: true,
+                ...(this.gpuCautious ? {} : { targetSubmitMs: PATHTRACING.denoiseSubmitMs }) });
         } finally {
             this.denoiseLoading = false;
         }
-        const tileExecute = unet.tileExecute.bind(unet);
-        // tile edge per image (_denoiseTileEdge) – oidn-web keeps it in its tile controller (internal field of 0.5;
-        // without it the library's own sizing stays)
-        const controller = unet._dynamicTileController;
-        const overlap = Math.ceil((unet._modelSpec?.receptiveField ?? 174) / 2 / 16) * 16;
-        unet.tileExecute = inputs => {
-            this.denoiseProgress = 0;
-            const { width, height } = inputs.color;
-            // a picture for a file whose frames are held meanwhile (holdsFrame): tiles back to back, larger ones
-            const view = engine.owner ?? this, held = view._denoiseHolds();
-            const edge = this._denoiseTileEdge(width, height, overlap, held);
-            if (edge && typeof controller?._tileSize === 'number') controller._tileSize = edge;
-            return tileExecute({
-                ...inputs,
-                ...(held ? { scheduling: 'event-loop' } : {}),
-                progress: (output, tileData, tile, current, total) => {
-                    this.denoiseProgress = total ? Math.min((current + 1) / total, 1) : 0;
-                },
-                done: output => {
-                    this._learnDenoiseSpeed(unet.getRuntimeInfo?.().lastExecution);
-                    // the whole result at once (the library copies it only in its progress callback, replaced above); the
-                    // light passes' denoise (light-mix.js) keeps its outputs itself
-                    if (!engine.owner?.lightMix) {
-                        engine.denoiser._copyOutputToTexture(output, width, height);
-                        // a picture for a file: oidn-web's output buffer (16 bytes per pixel, kept until the next image
-                        // size) and the guides are not needed any more – their GPU memory back before the frames resume
-                        if (held) view._releaseDenoiseMemory(unet);
-                    }
-                    inputs.done(output);
-                },
-                // oidn-web 0.5 reports a failed tile here (device lost, a callback threw) – otherwise the denoiser stayed
-                // "running" for good
-                error: inputs.error ?? (err => {
-                    console.warn('[Pathtracer] denoise failed:', err?.message || err);
-                    const d = engine.denoiser;
-                    if (d) { d._running = false; d._failed = true; d._abort = null; }
-                }),
-            });
-        };
+        unet.tileExecute = inputs => (engine.owner ?? this)._runDenoise(unet, inputs);
         return unet;
     }
 
-    // OIDN tile edge for a w × h image (docs/pathtracer.md "OIDN-Kacheln"): oidn-web 0.5 splits the image into balanced
-    // rectangles of at most edge × edge, each read with `overlap` pixels on the sides it shares with another tile
-    // (planTileGrid); a tile costs about a fixed share plus one per input pixel (DENOISE_TILE_COST, measured, scaled by
-    // this GPU's speed from the last denoise). The fewest, tightest tiles whose predicted time stays within the target –
-    // the view can stall for one tile (one per frame); a held picture (export, no frames meanwhile) has a longer target.
-    // maxTileSize bounds the network's activation memory of a tile (~280 bytes per input pixel). null before anything
-    // was measured: the library's start size (safe on slow GPUs). Chosen anew per denoise, so a resized window or another
-    // resolution gets its own.
-    _denoiseTileEdge(w, h, overlap, held = false) {
-        const speed = this._denoiseSpeed, cfg = PATHTRACING.denoiseTiles, plan = this._planTileGrid;
-        if (!speed || !plan || this.gpuCautious || !(w > 0 && h > 0)) return null;
-        const cost = px => speed * (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * px);
-        const target = held ? cfg.heldTileTimeMs : cfg.targetTileTimeMs;
-        let best = null;
-        for (let e = cfg.minTileSize; e <= cfg.maxTileSize; e += 16) {
-            const { tiles } = plan(w, h, e, overlap);
-            let total = 0, slowest = 0;
-            for (const { input } of tiles) {
-                const t = cost(input.width * input.height);
-                total += t;
-                slowest = Math.max(slowest, t);
+    // One denoise (the image, or one light pass – light-mix.js) with the callbacks of the 0.6 form; returns its abort.
+    _runDenoise(unet, { color, albedo, normal, done, error }) {
+        this.denoiseProgress = 0;
+        const { width, height } = color;
+        // a picture for a file whose frames are held meanwhile (holdsFrame): parts back to back
+        const held = this._denoiseHolds();
+        const abort = new AbortController();
+        const fail = error ?? (err => {
+            console.warn('[Pathtracer] denoise failed:', err?.message || err);
+            const d = engine.denoiser;
+            if (d) { d._running = false; d._failed = true; d._abort = null; }
+        });
+        const { inputs, packed } = this._denoiseInputs({ color, albedo, normal }, width, height);
+        if (!packed.length) this._denoiseTileEdge(unet, held);
+        (async () => {
+            const { output, stats } = await unet.denoise(inputs, {
+                signal: abort.signal,
+                // between two parts: the view's frames go on (animation-frame); a held picture has none
+                scheduling: held ? 'event-loop' : 'animation-frame',
+                progress: ({ index, count }) => { this.denoiseProgress = count ? Math.min((index + 1) / count, 1) : 0; },
+            });
+            debugLog(`[Pathtracer] denoised ${width} × ${height}: ${stats.route}, ${stats.parts} parts, ${stats.durationMs.toFixed(0)} ms`);
+            // the whole result at once (the library copies it only in its progress callback, not given); the light
+            // passes' denoise (light-mix.js) keeps its outputs itself
+            if (!this.lightMix) {
+                engine.denoiser._copyOutputToTexture(output, width, height);
+                // a picture for a file: the library's buffers at its size and the guides are not needed any more – their
+                // GPU memory back before the frames resume
+                if (held) this._releaseDenoiseMemory(unet);
             }
-            if (slowest <= target && (!best || total < best.total)) best = { edge: e, total };
-            if (tiles.length === 1) break;
-        }
-        return best?.edge ?? cfg.minTileSize;
+            await done(output);
+        })().catch(err => {
+            if (err?.name !== 'AbortError') fail(err);
+        }).finally(() => {
+            // the packed inputs only live for the denoise (after the GPU work that may still read them)
+            if (packed.length) unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => { for (const b of packed) b.destroy(); });
+        });
+        return () => abort.abort();
     }
 
-    // speed of this GPU against DENOISE_TILE_COST – from the slowest tile (tiles are balanced: about the mean input each)
-    // and never below the mean of the last two (the median of small tiles came out optimistic: the next, larger tile
-    // overshot the target)
-    _learnDenoiseSpeed(run) {
-        if (!run?.tileTimeMs || !(run.tileTimeMs.max > 0) || !(run.inputPixelCount > 0)) return;
-        const speed = run.tileTimeMs.max / (DENOISE_TILE_COST.fixed + DENOISE_TILE_COST.perPixel * run.inputPixelCount / run.tileCount);
-        this._denoiseSpeed = this._denoiseSpeed ? Math.max(speed, (this._denoiseSpeed + speed) / 2) : speed;
+    // The color and guide images ({ data: GPUTexture, width, height }) as the library's GPU inputs: up to
+    // DENOISE_BUFFER_PIXELS as packed RGBA f32 buffers (16 bytes per pixel each, for this denoise) – oidn-webgpu runs
+    // buffer inputs as row strips over the whole image (no tile overlap computed twice, the result as from one tile);
+    // textures go through its rectangular tiles (larger pictures: the strips' output alone would exceed the library's
+    // budget for them, and three packed copies of a 50 MP picture would take 2.4 GB). pathTracing.denoiseInput =
+    // 'texture' | 'buffer' forces one (tests).
+    _denoiseInputs(images, width, height) {
+        const mode = this.denoiseInput ?? 'auto';
+        const inputs = {}, packed = [];
+        if (mode === 'texture' || (mode === 'auto' && width * height > DENOISE_BUFFER_PIXELS)) {
+            for (const [key, image] of Object.entries(images)) if (image) inputs[key] = image;
+            return { inputs, packed };
+        }
+        const device = this.renderer.backend.device;
+        const encoder = device.createCommandEncoder({ label: 'Denoise inputs' });
+        for (const [key, image] of Object.entries(images)) {
+            if (!image) continue;
+            const buffer = device.createBuffer({ label: `Denoise ${key}`, size: width * height * 16,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+            packed.push(buffer);
+            this._packTexture(encoder, image.data, buffer, width, height);
+            inputs[key] = { data: buffer, width, height };
+        }
+        device.queue.submit([encoder.finish()]);
+        return { inputs, packed };
+    }
+
+    // Tile edge of a picture beyond the strips (texture inputs: oidn-webgpu's rectangular tiles, docs/pathtracer.md
+    // "OIDN-Wege"): the largest edge whose tile – input with `overlap` on each side – stays within the time target at
+    // this GPU's speed from the last denoise (ms per input pixel); nothing measured yet or cautious mode: the library's
+    // own sizing. The edge lives in its tile controller – an internal field of oidn-webgpu 0.7 (no option for it; checked
+    // at updates, without it the library's sizing stays).
+    _denoiseTileEdge(unet, held) {
+        const controller = unet._session?.tiling?.controller, run = unet.getRuntimeInfo().lastExecution;
+        if (this.gpuCautious || typeof controller?._tileSize !== 'number' || !(run?.inputPixelCount > 0)) return;
+        const cfg = PATHTRACING.denoiseTiles, overlap = unet._session.defaultTileOverlap ?? 96;
+        const rate = run.submitMs.mean * run.parts / run.inputPixelCount;
+        const target = held ? cfg.heldMs : PATHTRACING.denoiseSubmitMs;
+        let edge = cfg.max;
+        while (edge > cfg.min && rate * (edge + 2 * overlap) ** 2 > target) edge -= 64;
+        controller._tileSize = edge;
+    }
+
+    // a float texture (rgba16float/rgba32float) → tightly packed vec4f rows
+    _packTexture(encoder, texture, buffer, width, height) {
+        const device = this.renderer.backend.device;
+        if (!engine._packPipeline) {
+            const layout = device.createBindGroupLayout({ entries: [
+                { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+                { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+            ] });
+            const module = device.createShaderModule({ label: 'Denoise pack', code: /* wgsl */`
+                @group( 0 ) @binding( 0 ) var src : texture_2d<f32>;
+                @group( 0 ) @binding( 1 ) var<storage, read_write> dst : array<vec4f>;
+                @compute @workgroup_size( 8, 8 )
+                fn main( @builtin( global_invocation_id ) gid : vec3u ) {
+                    let dims = textureDimensions( src );
+                    if ( gid.x >= dims.x || gid.y >= dims.y ) { return; }
+                    dst[ gid.y * dims.x + gid.x ] = textureLoad( src, gid.xy, 0 );
+                }
+            ` });
+            engine._packPipeline = device.createComputePipeline({ label: 'Denoise pack', layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+                compute: { module, entryPoint: 'main' } });
+        }
+        const pipeline = engine._packPipeline;
+        const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+            { binding: 0, resource: texture.createView() },
+            { binding: 1, resource: { buffer } },
+        ] });
+        const pass = encoder.beginComputePass({ label: 'Denoise pack' });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bind);
+        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+        pass.end();
     }
 
     // A picture for a file (exportPicture: the canvas at the picture's size, viewer.js applyExportScale) being denoised:
@@ -728,21 +763,20 @@ export class PathTracingView {
         });
     }
 
-    // after a held denoise: oidn-web's full-size output buffer (its pre/post-processing, created again on the next denoise),
-    // the network's buffers per tile shape (up to two shapes, ~280 bytes per input pixel each – it keeps them for the next
-    // image of that size; destroyed once the queue is through, as oidn-web evicts a shape) – internal fields of oidn-web
-    // 0.5, check at updates – and the guides (traced again for the next denoise)
+    // after a held denoise: the library's buffers at the picture's size – its output (16 bytes per pixel) and conversion
+    // (rectangular tiles: GPUDataProcess, created again by the next denoise), the strips' workspace with their output, the
+    // network's buffers per tile shape (it keeps them for the next image of that size) – oidn-webgpu 0.7 has no public
+    // call for that (only dispose(), which drops the network too): internal fields, checked at updates; missing, the
+    // memory stays until the next picture of another size. Then the guides (traced again for the next denoise).
     _releaseDenoiseMemory(unet) {
-        if (unet._dataProcessGPU) {
-            unet._dataProcessGPU.dispose();
-            unet._dataProcessGPU = undefined;
-        }
-        const exec = unet._nativeExecutor;
-        if (exec?._executionCache instanceof Map && typeof exec._destroyExecution === 'function') {
-            const shapes = [...exec._executionCache.values()];
-            exec._executionCache.clear();
-            unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => { for (const e of shapes) exec._destroyExecution(e); });
-        }
+        const session = unet._session, native = session?.native;
+        unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => {
+            if (unet.getRuntimeInfo().activeExecutionCount) return;   // a new denoise meanwhile
+            session?.tiles?.releaseConversion?.();
+            native?.retireLayered?.();
+            native?._retainTileShapes?.([]);
+            engine._denoiseSize = null;   // prepared again for the view (_prepareDenoiseImage)
+        });
         this.denoiseGuides?.release();
     }
 
@@ -1380,6 +1414,7 @@ export class PathTracingView {
             return true;
         }
         this._prepareDenoiser();
+        this._prepareDenoiseImage();
         this._prepareMotionDenoiser();
         // the library's megakernel came from the program while the browser still compiles its own (accelerator.js
         // _early): nothing traces it until the program can take the samples (the scene going over) – or, orbiting or
@@ -1529,6 +1564,18 @@ export class PathTracingView {
             prep.done = true;
             debugLog(`[Pathtracer] denoiser guide kernel compiled in ${(performance.now() - t0).toFixed(0)} ms`);
         });
+    }
+
+    // oidn-webgpu compiles and allocates the row strips of an image size at its first denoise (~0.5–0.7 s on the
+    // development GPU, 1600 × 900 and 4K) – prepared while the samples accumulate (prepareForImage; loads the network
+    // then too). Once per size (the view's, a picture for a file, an injected one); not while orbiting (reduced size).
+    _prepareDenoiseImage() {
+        if (!this.denoiseEnabled || this._motion || this.denoiseInput === 'texture') return;
+        const size = this.pathTracer._pathTracer.getSize(new Vector2()), w = size.x, h = size.y;
+        if (!(w > 0 && h > 0) || w * h > DENOISE_BUFFER_PIXELS || engine._denoiseSize === `${w}x${h}`) return;
+        engine._denoiseSize = `${w}x${h}`;
+        this.denoiser._initUNet(true).then(unet => unet.prepareForImage(w, h))
+            .catch(err => console.warn('[Pathtracer] denoiser preparation failed:', err?.message || err));
     }
 
     // Image filter of the path traced image while orbiting and while it refines (motion.filter). The denoiser's

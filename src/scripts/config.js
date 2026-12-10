@@ -22,15 +22,16 @@ export const PATHTRACING = {
     // instead of the full resolution – distant textures calm after fewer samples
     textureLod: true,
     denoise: true,              // OIDN denoising after maxSamples
-    // OIDN tiles (oidn-web 0.5): balanced rectangles of at most edge × edge, overlap only where two tiles meet. Its own
-    // sizing aims at 16 ms per tile (many small tiles). Starts at `initialTileSize` (safe on slow GPUs), grows by
-    // `adjustmentStep` while a tile stays under 65 % of the target; from the second denoise on pathtracer.js picks the edge
-    // per image (_denoiseTileEdge: fewest tight tiles within `targetTileTimeMs` – one tile per frame, a tile is the longest
-    // the view can stall; `heldTileTimeMs` for a picture for a file, whose frames are held meanwhile). `maxTileSize` bounds
-    // the network's working memory: ~280 bytes per input pixel and tile shape, up to two shapes per image (1024: input
-    // ~1216², ~0.8 GB; 1536: ~1.5 GB) – larger tiles are hardly faster with oidn-web 0.5. Cautious mode (after a GPU
-    // reset): the library's defaults.
-    denoiseTiles: { maxTileSize: 1024, minTileSize: 256, initialTileSize: 384, targetTileTimeMs: 250, heldTileTimeMs: 1000, adjustmentStep: 384 },
+    // GPU time per submission of the OIDN denoise (oidn-webgpu `targetSubmitMs`): it splits the image into row strips (or
+    // rectangular tiles for pictures beyond its strip budget) so each submission takes about this long – one per frame of
+    // the view, the longest it can stall; fewer, larger parts are faster in total (library default 16 ms; cautious mode
+    // after a GPU reset: that default).
+    denoiseSubmitMs: 250,
+    // pictures beyond the row strips (> 12.5 MP, pictures for a file): rectangular tiles of at most `max` px edge, as large
+    // as the last measured speed allows within denoiseSubmitMs, or `heldMs` while the frames are held (pathtracer.js
+    // _denoiseTileEdge) – the library's own sizing stays at ≤ 512 px with many short parts (50 MP: 3.4 s instead of 2.0 s).
+    // The network's working memory of a tile: ~280 bytes per input pixel (1024: input ~1216², ~0.4 GB).
+    denoiseTiles: { max: 1024, min: 512, heldMs: 1000 },
     denoiseGuideSamples: 8,     // rays per pixel of OIDN's albedo/normal guides (antialiasing, depth of field; pt-guides.js)
     helperPassSamples: 64,      // rays per pixel of the helper passes of EXR/PSD (alpha, depth, ids – their antialiasing)
     // shadows of glass (glass-shadow.js): 'transparent' = light passes (Fresnel, colour, absorption), 'opaque' = black

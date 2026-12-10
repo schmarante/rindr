@@ -7,7 +7,7 @@ export const RUNTIME = [
     { id: 'pathtracer', name: 'three-gpu-pathtracer', license: 'MIT', url: 'https://github.com/gkjohnson/three-gpu-pathtracer' },
     { id: 'bvh', name: 'three-mesh-bvh', license: 'MIT', url: 'https://github.com/gkjohnson/three-mesh-bvh' },
     { id: 'oidn', name: 'Intel Open Image Denoise', license: 'Apache-2.0', url: 'https://github.com/RenderKit/oidn' },
-    { id: 'oidnWeb', name: 'oidn-web', license: 'MIT', url: 'https://github.com/pissang/oidn-web' },
+    { id: 'oidnWebgpu', name: 'oidn-webgpu', license: 'MIT', url: 'https://github.com/pissang/oidn-webgpu' },
     { id: 'upscaler', name: '@pmndrs/upscaler', license: 'MIT', url: 'https://github.com/pmndrs/upscaler' },
     { id: 'earcut', name: 'earcut', license: 'ISC', url: 'https://github.com/mapbox/earcut' },
     { id: 'cdt2d', name: 'cdt2d', license: 'MIT', url: 'https://github.com/mikolalysenko/cdt2d' },

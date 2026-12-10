@@ -3336,7 +3336,7 @@
             "bvh": "Beschleunigungsstrukturen für Raycasts und Pathtracing",
             "oidn": "KI-Entrauschen (Gewichte)",
             "ltcSheen": "Näherungsformeln für den Samt-Glanz nach OpenPBR (Zeltner et al. 2022)",
-            "oidnWeb": "Open Image Denoise im Browser",
+            "oidnWebgpu": "Open Image Denoise im Browser (WebGPU)",
             "tint": "WGSL-Übersetzer im HQ-Beschleuniger (RINDR-Render)",
             "dxc": "Shader-Compiler im HQ-Beschleuniger (RINDR-Render)",
             "webview2": "Fenster des HQ-Beschleunigers (RINDR-Render)",

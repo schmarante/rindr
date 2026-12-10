@@ -201,8 +201,8 @@ export class LightMix {
 
     /**
      * Each pass with light through OIDN with the same guides (albedo, normal: three textures) – sources first (they make
-     * up the mixed picture), then kinds and shadow. unet: oidn-web network (aux); onProgress(0…1, done, total, pass);
-     * signal: AbortSignal. Replaced passes show at once.
+     * up the mixed picture), then kinds and shadow. unet: the denoiser network (oidn-webgpu, guided; its tileExecute is
+     * pathtracer.js _runDenoise); onProgress(0…1, done, total, pass); signal: AbortSignal. Replaced passes show at once.
      */
     async denoise(unet, albedo, normal, { onProgress, signal } = {}) {
         const backend = this.renderer.backend;

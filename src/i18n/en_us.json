@@ -3336,7 +3336,7 @@
             "bvh": "Acceleration structures for raycasting and path tracing",
             "oidn": "AI denoising (weights)",
             "ltcSheen": "Fitted formulas for the OpenPBR fuzz sheen (Zeltner et al. 2022)",
-            "oidnWeb": "Open Image Denoise in the browser",
+            "oidnWebgpu": "Open Image Denoise in the browser (WebGPU)",
             "tint": "WGSL translator in the HQ accelerator (RINDR-Render)",
             "dxc": "Shader compiler in the HQ accelerator (RINDR-Render)",
             "webview2": "Windows of the HQ accelerator (RINDR-Render)",

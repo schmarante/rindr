@@ -365,7 +365,7 @@ RINDR is built on great open-source projects. Thanks to everyone who contributes
 | [three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) | GPU path tracing (HQ) | MIT |
 | [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh) | Acceleration structures for raycasting and path tracing | MIT |
 | [Intel Open Image Denoise](https://github.com/RenderKit/oidn) | AI denoising (weights) | Apache-2.0 |
-| [oidn-web](https://github.com/pissang/oidn-web) | Open Image Denoise in the browser | MIT |
+| [oidn-webgpu](https://github.com/pissang/oidn-webgpu) | Open Image Denoise in the browser (WebGPU) | MIT |
 | [@pmndrs/upscaler](https://github.com/pmndrs/upscaler) | Upscaling (AMD FSR) | MIT |
 | [earcut](https://github.com/mapbox/earcut) | Triangulation of STEP faces | ISC |
 | [cdt2d](https://github.com/mikolalysenko/cdt2d) | Delaunay triangulation (fallback) | MIT |

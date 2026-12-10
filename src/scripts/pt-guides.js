@@ -20,7 +20,7 @@
 // depth of field (sharp guides, blurred image) or mirrors/glass. Here `samples` rays per pixel with jittered pixel
 // position and aperture (disc; like the path tracer's camera incl. fisheye focus), averaged – antialiased and
 // defocused like the image (OIDN's guideline for the feature buffers). Then:
-//   normal: rgb view-space normal mapped to [0, 1] (as oidn-web takes it; background: facing the camera), a = 1
+//   normal: rgb view-space normal mapped to [0, 1] (as oidn-webgpu takes it; background: facing the camera), a = 1
 //   albedo: rgb as above, background 1, a = 1
 //   position: not written (stays 1 × 1)
 //
