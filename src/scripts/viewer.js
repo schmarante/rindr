@@ -8232,6 +8232,11 @@ export async function createPlayer(options = {}) {
             updatePathTracingStatus();
             return;
         }
+        // a picture for a file refining: between two shown frames only its samples, nothing drawn (pathtracer.js tracesOnly)
+        if (viewMode === 'hq' && !fading.size && pathTracing.tracesOnly()) {
+            updatePathTracingStatus();
+            return;
+        }
         // During import rasterize only when needed: the main thread merges the worker results in
         // parallel. New parts at most every 100 ms, camera following ~30 fps, user input immediately.
         updateFades(performance.now());

@@ -113,6 +113,12 @@ export const PATHTRACING = {
     minFrameBudget: 32_768,
     frameTargetMs: 50,          // GPU time per frame the path tracer aims at (refining and orbiting)
     maxDispatchesPerFrame: 16,  // cheap dispatches (adaptive sampling, small images): up to this many per frame within frameTargetMs
+    // a picture for a file at its own size (export, render-manager frames – pathtracer.js exportPicture): nobody looks
+    // at its frames, so the samples get more GPU time per frame (each dispatch still within frameTargetMs – the GPU
+    // watchdog), and the picture is drawn only every exportShowMs – its image chain at up to 50 MP cost about as much
+    // GPU time per frame as the samples
+    exportFrameMs: 200,
+    exportShowMs: 500,
     firstSampleMs: 250,         // after a restart the first sample is computed in one frame up to about this long
     countInterval: 200,         // ms between two sample counts for the status display (GPU readback)
     asyncCompileMinChars: 32_000,   // compute shaders from this WGSL size are compiled asynchronously (megakernel

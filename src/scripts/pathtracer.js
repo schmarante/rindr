@@ -118,6 +118,13 @@ export class PathTracingView {
         // the frames (holdsFrame)
         this.exportPicture = false;
         this._heldDenoise = false;      // the frames are held for its denoise (holdsFrame)
+        // … its samples with more GPU time per frame, drawn only every exportShowMs (tracesOnly; 0 = every frame)
+        this.exportFrameMs = PATHTRACING.exportFrameMs;
+        this.exportShowMs = PATHTRACING.exportShowMs;
+        this._shownAt = 0;              // last frame that drew a picture for a file (tracesOnly)
+        this._restartAt = 0;            // time of the last restart
+        this._inFlight = 0;             // its frames whose GPU work is not done yet (tracesOnly)
+        this._untracked = false;        // … the last one drawn, not counted yet
         this._denoiseQueued = null;     // the output texture whose denoise the next (held) frame starts
         // adaptive sampling (adaptive-sampling.js): samples per pixel until its noise is below the threshold; noise map
         // = where they went (display only)
@@ -501,6 +508,7 @@ export class PathTracingView {
             if (view._maxSamplesLater != null) { const v = view._maxSamplesLater; view._maxSamplesLater = null; pt.maxSamples = v; }
             reset();
             view._restarts = (view._restarts || 0) + 1;   // image filter cache (_filter)
+            view._restartAt = performance.now();         // (tracesOnly)
             view._denoiseQueued = null;
             // another picture (materials, environment, scene …): the orbit history no longer fits – a new view is
             // checked when blending (_seedWeight), while orbiting the neighbourhood clamp follows changes
@@ -636,6 +644,58 @@ export class PathTracingView {
     // passes (their sum changes with every denoised pass).
     _denoiseHolds() {
         return this.exportPicture && !this.lightMix && (!!this._denoiseQueued || !!this.denoiser?.running);
+    }
+
+    // A picture for a file refining (exportPicture): its image chain at the picture's size – the library's input copy,
+    // FSR, the lens target, three.js' output pass, the canvas (up to 50 MP each) – cost about as much GPU time per frame
+    // as the samples (8192 × 6144, 8 samples: ~3 of 13.6 s; with adaptive sampling's cheap dispatches far more). Frames between two shown ones only
+    // trace: the samples, nothing drawn (the canvas keeps the last picture, the status shows the progress); one is drawn
+    // after a restart and then every exportShowMs – straight from the path tracer's output (_bareOutput). The frames of
+    // a restart, compiling, finished, denoising, light passes and the HQ accelerator draw as usual. Frames without a
+    // picture are not held back by presenting – the GPU queue grew to seconds (cancel and the page's other GPU work
+    // waited): at most two frames of samples queued, a frame beyond that waits.
+    /** true: this frame traced the picture for a file without drawing (or waits for the GPU) – the view draws nothing else */
+    tracesOnly() {
+        const pt = this.pathTracer;
+        if (this._untracked) { this._untracked = false; this._trackFrame(); }
+        if (!this.exportPicture || !(this.exportShowMs > 0) || !pt || this.lightMix || this._motion || this.interacting) return false;
+        if (!this.enabled || !this.ready || this.error || this.suspended || this.regionBusy || this.holdKernel) return false;
+        if (this._compiling || this._compiled || this._restarted || this._fullFirst) return false;
+        if (this._injected === this._restarts || this._accelerator() || this._isDone()) return false;
+        if (this.getStatus().phase !== 'rendering') return false;
+        if (this._inFlight >= 2) return true;
+        const now = performance.now();
+        if (now - this._shownAt >= this.exportShowMs || this._shownAt <= this._restartAt) {
+            this._shownAt = now;
+            this._untracked = true;   // its work is counted at the next call (submitted by then)
+            return false;
+        }
+        const toCanvas = pt.renderToCanvas;
+        pt.renderToCanvas = false;
+        try {
+            this.render(() => {});
+        } finally {
+            pt.renderToCanvas = toCanvas;
+        }
+        this._trackFrame();
+        return true;
+    }
+
+    // a picture for a file still refining (tracesOnly): drawn without the image chain – the library draws its output
+    // as it is. FSR at scale 1 only sharpens, seen scaled down; the chain's targets at the picture's size (library input
+    // copy 16, FSR 16 bytes per pixel – 1.6 GB at 50 MP) are only made for the finished picture
+    _bareOutput() {
+        return this.exportPicture && this.exportShowMs > 0 && !this.lightMix && !this.noiseMap && !this._motion && !this._isDone()
+            && this._injected !== this._restarts;
+    }
+
+    // the GPU work submitted so far counts as one frame in flight until it is done (tracesOnly)
+    _trackFrame() {
+        const queue = this.renderer.backend?.device?.queue;
+        if (!queue) return;
+        this._inFlight++;
+        const done = () => { this._inFlight = Math.max(this._inFlight - 1, 0); };
+        queue.onSubmittedWorkDone().then(done, done);
     }
 
     /**
@@ -1334,12 +1394,17 @@ export class PathTracingView {
         this._tracing = true;
         // the samples of a still camera go to the program (orbiting stays here: its picture is needed every frame)
         this._accelScope = !!accel?.usable && !this._motion;
+        // a picture for a file still refining: the library's output as it is, without the image chain (its upscaler slot)
+        const bare = this._bareOutput(), chain = pt._upscaler;
+        if (bare) pt._upscaler = null;
         try {
             this._renderPathTraced(pt);
         } finally {
             this._tracing = false;
             this._accelScope = false;
+            if (bare) pt._upscaler = chain;
         }
+        if (bare) this._holdUntilFirst();   // (else in the chain: _fade)
         // dispatches of it left out: counted as samples by the library – start over once it traces (as after a compile)
         const left = !!accel && accel.skippedHere !== skipped;
         if (left) { this._compiled = true; this._skips = (this._skips || 0) + 1; }
@@ -1553,16 +1618,20 @@ export class PathTracingView {
     // shown image moves towards the new one with time constant PATHTRACING.fadeMs. Cut (show at once): while
     // orbiting, after a new view (camera changed, e.g. fly-to – no cross-fade between two views) and after a
     // pause of the path tracer (raster preview while editing – the old image shows the old state).
+    // without a fade: a restart's first sample still incomplete – the raster image covers it (render())
+    _holdUntilFirst() {
+        if (!this._holdShown) return;
+        this._holdCover = !this._firstSampleDone();
+        if (!this._holdCover) this._holdShown = false;
+    }
+
     _fade(texture, camera) {
         const b = this._blend, tau = PATHTRACING.fadeMs;
         // no fade (or a picture for a file – two more targets at its size): the picture as it is; a restart's first
         // sample still incomplete – the raster image covers it meanwhile (render())
         if (!(tau > 0) || this.exportPicture) {
             b.rest = 0;
-            if (this._holdShown) {
-                this._holdCover = !this._firstSampleDone();
-                if (!this._holdCover) this._holdShown = false;
-            }
+            this._holdUntilFirst();
             return texture;
         }
         const now = performance.now(), dt = now - b.last;
@@ -1822,9 +1891,13 @@ export class PathTracingView {
         // at 2 ms per sample still took as long as before). The last measured dispatch sets the count; a restart
         // forgets it (the new picture may cost far more per sample – one frame must stay below the GPU watchdog)
         if (!photonsOnly && !yielding && !this._motion && !this._compiling && !pt._pathTracer.compiling && this._frameMs > 0 && !this._isDone()) {
-            const target = PATHTRACING.frameTargetMs * (this.gpuCautious ? 0.5 : 1);
+            // a picture for a file: nobody watches its frames – more samples per frame (each dispatch a submit of its own
+            // within frameTargetMs – the GPU watchdog sees no longer submit); fewer frames, fewer images drawn at its size
+            const big = this.exportPicture && this.exportFrameMs > 0;
+            const target = (big ? Math.max(this.exportFrameMs, PATHTRACING.frameTargetMs) : PATHTRACING.frameTargetMs) * (this.gpuCautious ? 0.5 : 1);
+            const most = big ? Math.ceil(this.exportFrameMs / PATHTRACING.frameTargetMs) * PATHTRACING.maxDispatchesPerFrame : PATHTRACING.maxDispatchesPerFrame;
             // (not ahead of the caustics' photons, _traceCaustics)
-            const extra = Math.min(Math.floor(target / Math.max(this._frameMs, 0.5)) - 1, PATHTRACING.maxDispatchesPerFrame - 1,
+            const extra = Math.min(Math.floor(target / Math.max(this._frameMs, 0.5)) - 1, most - 1,
                 this._causticsLead());
             for (let i = 0; i < extra; i++) pt._pathTracer.update();
         }
