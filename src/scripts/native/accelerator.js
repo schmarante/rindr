@@ -47,8 +47,9 @@ function writesOf(code) {
                 || new RegExp(`&\\s*\\(?\\s*${esc}\\b`).test(code)
                 || new RegExp(`(^|[^\\w.])${esc}\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code);
         } else if (/texture_storage/.test(type)) {
-            // stored to, or handed to a function (the library writes its output through storeOutput( target, … ))
-            written = !/,\s*read\s*>/.test(type) && (new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code) || passedOn(code, esc));
+            // stored to (three-gpu-pathtracer 0.0.31 stores its output layers directly – no kernel hands a storage
+            // texture to a function any more)
+            written = !/,\s*read\s*>/.test(type) && new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code);
             if (/,\s*write\s*>/.test(type)) writeOnly.add(`${group}:${binding}`);
         }
         if (written) writes.add(`${group}:${binding}`);
@@ -56,14 +57,6 @@ function writesOf(code) {
     const out = seen ? { writes, writeOnly } : null;
     writesCache.set(code, out);
     return out;
-}
-
-// a binding passed as an argument to a function of the kernel (not a texture builtin that only reads)
-const READ_BUILTINS = new Set(['textureLoad', 'textureDimensions', 'textureNumLayers', 'textureNumLevels', 'arrayLength']);
-function passedOn(code, esc) {
-    const call = new RegExp(`(\\w+)\\s*\\(([^;{}()]*?,)?\\s*${esc}\\s*[,)]`, 'g');
-    for (let m; (m = call.exec(code));) if (!READ_BUILTINS.has(m[1])) return true;
-    return false;
 }
 
 const origin3 = v => (Array.isArray(v) ? [v[0] || 0, v[1] || 0, v[2] || 0] : [v?.x || 0, v?.y || 0, v?.z || 0]);

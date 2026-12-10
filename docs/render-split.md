@@ -497,8 +497,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
     (`NO_DUPLICATE_ANYHIT_INVOCATION` an allen Geometrien – sonst zählte ein doppelt gemeldetes Dreieck doppelt).
     Entschieden nach Messung (Beispielszene, Fenster der Exe): 65 Samples/s gegen 39 mit Schatten über den BVH-Code
     (Prüfschalter `RINDR_RT_SHADOWS=0` als Umgebungsvariable der Exe); Preis: das erste Übersetzen dauert länger (s. u.).
-  - Seite: `writesOf` erkennt die Ausgabe als Argument (`storeOutput( nodeUniform13, … )` – sonst galt sie nicht als
-    geschrieben, `passedOn`); Rückholen und `_readOutput` mit Lagen (Ausgabe 4 × r32float, je Lage nacheinander, Zeilen
+  - Seite: `writesOf` sieht die Ausgabe am `textureStore` je Lage (0.0.30 reichte sie an `storeOutput( … )` weiter –
+    die Erkennung als Funktionsargument ist mit 0.0.31 entfallen); Rückholen und `_readOutput` mit Lagen (Ausgabe 4 × r32float, je Lage nacheinander, Zeilen
     von oben); die Sample-Zähler zählt seit 0.0.29 ein Kernel auf der GPU (`_measureSampleCounts`, auch außerhalb von
     `update`) – er läuft jetzt im Gültigkeitsbereich, also dort, wo die Exe die Zähler hat (sonst zählte er die alten des
     Browsers: Fortschritt/„fertig“ falsch). Kernel-Cache `rindr-kernel-cache-3`, der Text des RT-Patches und die
@@ -529,6 +529,9 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 
     (Beispielszene, Kanten, Glas, Haar mit dem fertigen Stand; die übrigen vor `-Gis` – das kostet auf einfachen Szenen
     5–8 %: Beispielszene vorher 65–66, Kanten 96 Samples/s.)
+    Mit three-gpu-pathtracer 0.0.31 (Exe neu gebaut, C++ unverändert; GPU nebenher anderweitig belegt): Beispielszene
+    16,0 → 43,2 Samples/s (2,7×, Bild 0,019 %), Glas 1,27 → 8,58 (6,8×, 0,11 %), Wolke 1,76 → 8,28 (4,7×, 0,03 %),
+    Kaustik in der Exe 5,9 (0,11 %) – Abweichungen wie mit 0.0.30.
     Licht-Passes (`native-passes-test.cjs`, Bucket 256 × 256, 16 Samples): 203 → 193 ms, Bild 0,024 %, Passes 0,048 %
     (einzeln ≤ 0,3 %); EXR-Job 10,4 → 9,3 s (Entrauschen und Kodieren im Browser). Wolle, Haar, Gaussians gewinnen wenig:
     dort zählt der Fasertest bzw. das Marschieren durch die Splats, nicht die Traversierung.
