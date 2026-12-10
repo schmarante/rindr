@@ -23,6 +23,8 @@ export const KERNEL_FEATURES = [
     'ground',   // shadow catcher (matte ground)
     'caustics', // glass or mirroring metal with the glass shadows set to caustics (caustics.js): photon grid lookup
     'curves',   // hair and fur (curves/: meshes with userData.ptCurves): cylinder pieces in the ray test, hits on them
+    'fresnel',  // Fresnel at the shading normal (material switch fresnelNormal – rindr-fresnel-normal)
+    'lamps',    // opaque area lights (scene-lights.js `opaque` – rindr-opaque-lights; a scene's light, not a material)
 ];
 const CURVES = { curves: true };   // stands for "a hair mesh is shown" in the set of shown materials
 
@@ -32,6 +34,7 @@ const ALL = typeof location !== 'undefined' && new URLSearchParams(location.sear
 export const kernelFeatures = {
     current: new Set(KERNEL_FEATURES),   // until the first material data: everything
     caustics: false,                     // glass shadows set to caustics (pathtracer.js setGlassShadow)
+    lamps: false,                        // an opaque area light is shown (pathtracer.js opaqueLamps)
     passes: false,                       // the kernel with the light passes (light-passes.js, pathtracer.js _usePassKernel) –
                                          // RINDR_PASSES besides the scene's features, not part of the key
     shown: new Set(),                    // materials of visible objects (the library packs every object's material –
@@ -49,6 +52,7 @@ export const kernelFeatures = {
     begin() {
         this.current = new Set(ALL ? KERNEL_FEATURES : []);
         if (this.shown.has(CURVES)) this.current.add('curves');
+        if (this.lamps) this.current.add('lamps');
     },
     /** a material as the kernel sees it (m: its stand-in, material: itself) – returns m */
     see(m, material) {
@@ -64,6 +68,7 @@ export const kernelFeatures = {
         if (this.caustics && ((m.transmission ?? 0) > 0.5 || isMirror(m))) add('caustics');
         if (m.anisotropyRotation && !m.anisotropy) add('edges');
         if (m.matte) add('ground');
+        if ((m.fresnelNormal ?? 0) > 0) add('fresnel');
         return m;
     },
     /** the features as a key (sorted) – one kernel per key */

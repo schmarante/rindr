@@ -686,7 +686,10 @@ export class MaterialPanel {
         // a map that multiplies the value (grass masks, a picture from the file): the value stays editable, × behind it
         if (link?.factor) ctl.append(this._drivenLink(def, link, true, true));
         else if (link) lockControls(ctl, this._drivenLink(def, link, true));
-        row.append(el('span', 'truncate text-white/60', t(`materials.params.${p.key}`)), ctl);
+        // the name (cut off when long – in full as its tooltip, with an explanation where there is one)
+        const name = el('span', 'truncate text-white/60', t(`materials.params.${p.key}`));
+        name.title = has(`materials.paramHints.${p.key}`) ? t(`materials.paramHints.${p.key}`) : name.textContent;
+        row.append(name, ctl);
         return row;
     }
 

@@ -2951,6 +2951,7 @@ export async function createPlayer(options = {}) {
             const light = createLight(l.kind, l.name || lightNameOf(l.kind));
             const meta = light.userData.rindr;
             meta.fixed = true;
+            if (l.opaque && light.isRectAreaLight) meta.opaque = true;   // blocks what lies behind it (path tracer)
             light.color.setRGB(...l.color);
             light.position.copy(position);
             meta.target = target.toArray();

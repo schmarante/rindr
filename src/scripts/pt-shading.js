@@ -51,6 +51,7 @@ import { getMaterialExtinctionFn } from 'three-gpu-pathtracer/src/webgpu/nodes/m
 import { contextProxy, contextProxyFn, wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { getSurfaceRecordFunc, getHitOpacityFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
 import { PathtracerBVHComputeData } from 'three-gpu-pathtracer/src/webgpu/nodes/PathtracerBVHComputeData.js';
+import { LightsInfoUniformStruct } from 'three-gpu-pathtracer/src/uniforms/LightsInfoUniformStruct.js';
 import { ptStandIn } from './pt-stand-in.js';
 import { kernelFeatures } from './kernel-features.js';
 import { rindrFeature, rindrFeatureName } from './kernel-feature-tag.js';
@@ -102,6 +103,7 @@ const RINDR_MEMBERS = {
     mediumTint: 'float',   // 1: the glass lobe does not tint (accurate subsurface – the medium brings the colour)
     ...Object.fromEntries(RINDR_MAPS.map(k => [k, 'int'])),
     edgeStrength: 'float',   // rounded edges (edges.js): the tilt's scale – the radius rides in anisotropyRotation
+    fresnelNormal: 'float',   // 1: a dielectric's gloss by Fresnel at the shading normal (rindr-fresnel-normal)
     ...Object.fromEntries(RINDR_MAPS.map(k => [`${k}Transform`, 'mat3'])),
 };
 const LIBRARY_LENGTH = libraryMaterialStruct.getLength();
@@ -150,6 +152,20 @@ PathtracerBVHComputeData.prototype.writeMaterialData = function (info, writeOffs
     if (rasterOnly(info.object)) words[record + RECORD_VISIBLE_WORD] = 0;
     words[record + RECORD_EDGE_WORD] = edgeBase(info.object.geometry);
     words[record + RECORD_CURVE_WORD] = info.object.userData?.ptCurves ? 1 : 0;
+};
+
+// opaque area lights (scene-lights.js `opaque`, rindr-opaque-lights): the flag in the light record's `decay` word, which
+// area lights do not use (LightsInfoUniformStruct packs 6 × 4 floats per light – position, type, colour, intensity, u,
+// camera visibility, v, area, radius, decay …). A changed flag counts as changed light data
+export const LIGHT_OPAQUE_WORD = 17;
+const updateLights = LightsInfoUniformStruct.prototype.updateFrom;
+LightsInfoUniformStruct.prototype.updateFrom = function (lights, iesTextures) {
+    let changed = updateLights.call(this, lights, iesTextures);
+    const data = this.tex.image.data, flags = lights.map(l => (l.isRectAreaLight && l.userData?.rindr?.opaque ? 1 : 0));
+    flags.forEach((f, i) => { data[i * 24 + LIGHT_OPAQUE_WORD] = f; });
+    const key = flags.join('');
+    if (key !== this._rindrOpaque) { this._rindrOpaque = key; this.tex.needsUpdate = true; changed = true; }
+    return changed;
 };
 
 // the BVH of an object (its geometry's, or the one the library builds when there is none – also asynchronously): bounds
@@ -339,6 +355,9 @@ export class RindrShadingModel extends GLTFShadingModel {
                 let fuzzBase = max( max( material.sheenColor.r, material.sheenColor.g ), material.sheenColor.b );
                 surf.fuzzWeight = material.sheen * select( 1.0, clamp( max( max( surf.sheenColor.r, surf.sheenColor.g ), surf.sheenColor.b ) / max( fuzzBase, 1e-4 ), 0.0, 1.0 ), fuzzBase > 1e-4 );
 
+                // Fresnel at the shading normal (rindr-fresnel-normal)
+                surf.fresnelNormal = material.fresnelNormal;
+
                 // the glass lobe's tint: the base colour, white for accurate subsurface (the medium brings the colour)
                 surf.transmissionTint = mix( surf.color, vec3f( 1.0 ), material.mediumTint );
 
@@ -497,6 +516,7 @@ export class RindrShadingModel extends GLTFShadingModel {
             floats[at('coatAnisotropyRotation')] = field(m, 'coatAnisotropyRotation', 0);
             floats[at('mediumTint')] = field(m, 'mediumTint', 0);
             floats[at('edgeStrength')] = field(m, 'edgeStrength', 1);
+            floats[at('fresnelNormal')] = field(m, 'fresnelNormal', 0) > 0 ? 1 : 0;
             for (const key of RINDR_MAPS) {
                 data[at(key)] = this.getTextureDescriptor(m, key);
                 this.writeTextureMatrixToArray(m, key, floats, at(`${key}Transform`));

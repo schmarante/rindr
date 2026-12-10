@@ -26,6 +26,10 @@ export const PARAMS = [
     // OpenPBR base_diffuse_roughness: rough diffuse (clay, cloth) – energy-preserving Oren-Nayar, path tracer only
     { key: 'diffuseRoughness', type: 'number', min: 0, max: 1, default: 0, group: 'base' },
     { key: 'specularIntensity', type: 'number', min: 0, max: 1, default: 1, group: 'base' },
+    // Fresnel at the shading normal: a dielectric's gloss by Fresnel at the angle between view and shading normal,
+    // the diffuse × (1 − F) – the model of renderers that weigh reflection and diffuse that way (MAX import); off =
+    // OpenPBR's per-microfacet Fresnel (docs/materials.md "Fresnel an der Flächennormale")
+    { key: 'fresnelNormal', type: 'number', min: 0, max: 1, step: 1, toggle: true, default: 0, group: 'base' },
     // OpenPBR specular_color: tint of the dielectric reflection; on metals the edge tint (F82, path tracer)
     { key: 'specularColor', type: 'color', default: '#ffffff', group: 'base' },
     // OpenPBR specular_roughness_anisotropy (brushed metal) and the direction (degrees, three.js: radians)
@@ -707,6 +711,7 @@ function applyParams(material, params) {
     material.opacity = p.opacity;
     material.transparent = p.opacity < 1;
     material.setOpenPbr();   // raster terms of diffuse roughness / metal edge tint (openpbr-lighting.js)
+    material.fresnelNormal = p.fresnelNormal > 0 ? 1 : 0;   // Fresnel at the shading normal (raster + path tracer)
     material.setSubsurface(p.subsurface, p.subsurfaceColor, p.subsurfaceRadius, p.subsurfaceMode, p.subsurfaceAnisotropy);   // after the physical params
     material.setTransmissionScatter(p.transmissionScatter, p.transmissionScatterAnisotropy);   // after setSubsurface
     material.setMarble(p.marble, p.marbleColor, p.marbleScale);

@@ -11,11 +11,16 @@
 //    along a bent normal (see the EnvironmentNode hook below – before 31.10.2026 isotropic)
 //  - fuzz: OpenPBR's lobe (Zeltner et al. 2022, see fuzzLobe) instead of three's Charlie sheen, on top of everything
 //    (three puts its sheen under the coat): what lies below × (1 − weight × E(view)), E without the fuzz colour
+//  - Fresnel at the shading normal (material switch fresnelNormal, like the path tracer's rindr-fresnel-normal): the
+//    dielectric gloss × the exact Fresnel F(n·v) instead of Schlick at the half vector, without multiple scattering
+//    compensation (direct: the GGX lobe with F = 1; area lights and environment: the lobe's albedo (DFG, f0 = f90 = 1)
+//    × F(n·v)); diffuse × (1 − F(n·v)). Metals keep three's (mixed by metalness)
 import * as THREE from 'three/webgpu';
 import { float, vec3, mix, exp, normalView, positionViewDirection, clearcoatNormalView, diffuseColor,
     metalness, clearcoat, clearcoatRoughness, tangentView, bitangentView, materialSpecularColor, F_Schlick, EnvironmentBRDF,
     D_GGX_Anisotropic, V_GGX_SmithCorrelated_Anisotropic, sheen, sheenRoughness, materialReference, materialClearcoatRoughness,
-    clearcoatRoughness as coatRoughnessProperty, isolate, materialEnvIntensity, pow4, cameraWorldMatrix } from 'three/tsl';
+    clearcoatRoughness as coatRoughnessProperty, isolate, materialEnvIntensity, pow4, cameraWorldMatrix, specularColor, specularColorBlended,
+    specularF90, ior, roughness, DFGLUT } from 'three/tsl';
 
 const COAT_F0_THREE = 0.04;   // three's clearcoatF0
 const F82_MU = 1 / 7;
@@ -34,6 +39,15 @@ function f82Ratio(mu, f0, tint) {
 // transform and of the directional albedo after MaterialX (mx_microfacet_sheen.glsl, Apache-2.0, adapted from
 // github.com/tizian/ltc-sheen); the path tracer uses the same (astro.config.mjs, fuzz.patch.js).
 const max3 = c => c.r.max(c.g).max(c.b);
+
+/** exact dielectric Fresnel (unpolarised) at the cosine c for the relative IOR n */
+function fresnelExact(c, n) {
+    const g2 = n.mul(n).sub(1).add(c.mul(c));
+    const g = g2.max(0).sqrt();
+    const a = g.sub(c).div(g.add(c));
+    const b = c.mul(g.add(c)).sub(1).div(c.mul(g.sub(c)).add(1));
+    return g2.lessThan(0).select(float(1), a.mul(a).mul(b.mul(b).add(1)).mul(0.5));
+}
 
 /** directional albedo E(mu, r) of the fuzz lobe (Gaussian fit) */
 function fuzzAlbedo(mu, r) {
@@ -128,9 +142,22 @@ export class OpenPbrLightingModel extends THREE.PhysicalLightingModel {
         this.coatRot = material._coatRot;
         // per pixel: RG = direction in the tangent frame (turns the material's rotation), B = strength (multiplies it)
         this.coatMap = material.coatAnisotropyMap ? materialReference('coatAnisotropyMap', 'texture') : null;
+        this.fresnelNormal = (material.fresnelNormal ?? 0) > 0;
+    }
+
+    // Fresnel at the shading normal: F(n·v) with the material's specular colour and weight (three's specularColor holds
+    // F0 × colour × weight – scaled by the exact curve over F0), its cosine
+    _fresnelNormal() {
+        if (!this._fn) {
+            const nv = normalView.dot(positionViewDirection).clamp(1e-4, 1);
+            const f0 = ior.sub(1).div(ior.add(1)).pow2().max(1e-6);
+            this._fn = { nv, F: specularColor.mul(fresnelExact(nv, ior.max(1.0001)).div(f0)).min(vec3(1)).toVar('rindrFresnelNormal') };
+        }
+        return this._fn;
     }
 
     start(builder) {
+        if (this.fresnelNormal) this._fresnelNormal();   // declared before the lights' scopes
         if (this.fuzz) {
             this.fuzzMu = normalView.dot(positionViewDirection).clamp(1e-4, 1);
             this.fuzzR = sheenRoughness.clamp(0.01, 1);
@@ -143,7 +170,7 @@ export class OpenPbrLightingModel extends THREE.PhysicalLightingModel {
     direct(data, builder) {
         const { lightDirection, lightColor, reflectedLight } = data;
         if (this.fuzz) this.fuzzDirect.addAssign(lightColor.mul(fuzzLobe(lightDirection, this.fuzzMu, this.fuzzR)));
-        const wrap = this.f82;
+        const wrap = this.f82 || this.fresnelNormal;
         const target = wrap ? { ...reflectedLight, directDiffuse: vec3(0).toVar(), directSpecular: vec3(0).toVar() } : reflectedLight;
         const coatDirect = this.clearcoatSpecularDirect;
         if (this.coatExtra) this.clearcoatSpecularDirect = vec3(0).toVar();   // three's coat lobe (0.04, isotropic) – replaced below
@@ -153,11 +180,33 @@ export class OpenPbrLightingModel extends THREE.PhysicalLightingModel {
             this.clearcoatSpecularDirect.addAssign(this._coatDirect(lightDirection, lightColor));
         }
         if (!wrap) return;
-        reflectedLight.directDiffuse.addAssign(target.directDiffuse);
-        if (this.f82) {
-            const vh = positionViewDirection.dot(lightDirection.add(positionViewDirection).normalize()).clamp();
-            reflectedLight.directSpecular.addAssign(target.directSpecular.mul(mix(vec3(1), f82Ratio(vh, diffuseColor.rgb, materialSpecularColor), metalness)));
-        } else reflectedLight.directSpecular.addAssign(target.directSpecular);
+        const vh = positionViewDirection.dot(lightDirection.add(positionViewDirection).normalize()).clamp();
+        let diffuse = target.directDiffuse, specular = target.directSpecular;
+        if (this.fresnelNormal) {
+            // three's terms: diffuse × (1 − F(v·h)), the lobe × F(v·h) × its multiple scattering compensation
+            const { F } = this._fresnelNormal();
+            const fDiffuse = F_Schlick({ f0: specularColor, f90: specularF90, dotVH: vh });
+            const fLobe = F_Schlick({ f0: specularColorBlended, f90: specularF90, dotVH: vh }).mul(this.multiScatteringCompensation);
+            diffuse = diffuse.mul(vec3(1).sub(F).div(vec3(1).sub(fDiffuse).max(1e-4)));
+            specular = specular.mul(mix(F.div(fLobe.max(1e-4)), vec3(1), metalness));
+        }
+        if (this.f82) specular = specular.mul(mix(vec3(1), f82Ratio(vh, diffuseColor.rgb, materialSpecularColor), metalness));
+        reflectedLight.directDiffuse.addAssign(diffuse);
+        reflectedLight.directSpecular.addAssign(specular);
+    }
+
+    // area lights (LTC): with Fresnel at the shading normal the lobe's Fresnel (three: F0 · A + F90 · B over the lobe)
+    // becomes F(n·v) · (A + B), the diffuse × (1 − F(n·v))
+    directRectArea(data, builder) {
+        if (!this.fresnelNormal) return super.directRectArea(data, builder);
+        const { reflectedLight } = data;
+        const target = { ...reflectedLight, directDiffuse: vec3(0).toVar(), directSpecular: vec3(0).toVar() };
+        super.directRectArea({ ...data, reflectedLight: target }, builder);
+        const { F, nv } = this._fresnelNormal();
+        const ab = DFGLUT({ dotNV: nv, roughness });
+        const lobe = specularColorBlended.mul(ab.x).add(specularF90.mul(ab.y));
+        reflectedLight.directDiffuse.addAssign(target.directDiffuse.mul(vec3(1).sub(F)));
+        reflectedLight.directSpecular.addAssign(target.directSpecular.mul(mix(F.mul(ab.x.add(ab.y)).div(lobe.max(1e-4)), vec3(1), metalness)));
     }
 
     // the coat's direct lobe: GGX with the coat IOR, anisotropic along the coat's tangent (OpenPBR: α_t = r² √(2 /
@@ -179,7 +228,14 @@ export class OpenPbrLightingModel extends THREE.PhysicalLightingModel {
     }
 
     indirectDiffuse(builder) {
-        super.indirectDiffuse(builder);
+        if (this.fresnelNormal) {
+            const { reflectedLight } = builder.context;
+            const temp = vec3(0).toVar();
+            builder.context = { ...builder.context, reflectedLight: { ...reflectedLight, indirectDiffuse: temp } };
+            super.indirectDiffuse(builder);
+            builder.context = { ...builder.context, reflectedLight };
+            reflectedLight.indirectDiffuse.addAssign(temp.mul(vec3(1).sub(this._fresnelNormal().F)));
+        } else super.indirectDiffuse(builder);
         // the fuzz in the environment: irradiance × colour × E (as three's sheen, with its 1 / π)
         if (this.fuzz) this.fuzzIndirect.addAssign(builder.context.irradiance.mul(1 / Math.PI));
     }
@@ -189,15 +245,27 @@ export class OpenPbrLightingModel extends THREE.PhysicalLightingModel {
         const coatIndirect = this.clearcoatSpecularIndirect;
         if (this.coatExtra) this.clearcoatSpecularIndirect = vec3(0).toVar();
         let context = builder.context, temp = null;
-        if (this.f82) {
-            temp = { indirectSpecular: vec3(0).toVar() };
-            builder.context = { ...context, reflectedLight: { ...context.reflectedLight, indirectSpecular: temp.indirectSpecular } };
+        if (this.f82 || this.fresnelNormal) {
+            temp = { indirectSpecular: vec3(0).toVar(), indirectDiffuse: vec3(0).toVar() };
+            builder.context = { ...context, reflectedLight: { ...context.reflectedLight, indirectSpecular: temp.indirectSpecular, indirectDiffuse: temp.indirectDiffuse } };
         }
         super.indirectSpecular(builder);
         builder.context = context;
         if (temp) {
             const nv = normalView.dot(positionViewDirection).clamp();
-            context.reflectedLight.indirectSpecular.addAssign(temp.indirectSpecular.mul(mix(vec3(1), f82Ratio(nv, diffuseColor.rgb, materialSpecularColor), metalness)));
+            let specular = temp.indirectSpecular, diffuse = temp.indirectDiffuse;
+            if (this.f82) specular = specular.mul(mix(vec3(1), f82Ratio(nv, diffuseColor.rgb, materialSpecularColor), metalness));
+            if (this.fresnelNormal) {
+                // the dielectric's environment: radiance × F(n·v) × the lobe's albedo, no multiple scattering; the
+                // diffuse × (1 − F(n·v)) instead of three's 1 − (single + multiple scattering)
+                const { F, nv: nvF } = this._fresnelNormal();
+                const ab = DFGLUT({ dotNV: nvF, roughness });
+                specular = mix(context.radiance.mul(F).mul(ab.x.add(ab.y)), specular, metalness);
+                const taken = this.singleScatteringDielectric.add(this.multiScatteringDielectric);
+                diffuse = diffuse.mul(vec3(1).sub(F).div(vec3(1).sub(taken).max(1e-4)));
+            }
+            context.reflectedLight.indirectSpecular.addAssign(specular);
+            context.reflectedLight.indirectDiffuse.addAssign(diffuse);
         }
         if (this.coatExtra) {
             this.clearcoatSpecularIndirect = coatIndirect;

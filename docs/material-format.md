@@ -5,7 +5,7 @@ Ziel: eine Material-Bibliothek mit generierten Materialien, RINDR als Viewer daz
 Grenzen (bewusst so, nicht als Versprechen „läuft überall gleich“):
 - OpenPBR legt das Verhalten fest, jeder Renderer setzt es mit eigenen Näherungen um → **dasselbe Material, nicht pixelgleiche Bilder**. Echtzeit-Engines weichen bei SSS, Dispersion, Volumen, Dünnfilm am meisten ab.
 - Prozedurale Nodes von RINDR (Rauschen, Fliesen, Holz, Gewebe, Marmor …) gibt es anderswo nicht → im Paket als **gebackene Texturen**, dazu die reale Kachelgröße; bedeutungsgleiche Nodes als echte MaterialX-Nodes (Abschnitt „Nodegraph“).
-- Spezialmaterialien (Toon/Konturen, Wolke, Wolle, Gras, Seifenhaut, Leuchtmarmor, Kanten abrunden) sind kein OpenPBR → nur in der RINDR-Beschreibung des Pakets; die `.mtlx` trägt ihre Grundfläche.
+- Spezialmaterialien (Toon/Konturen, Wolke, Wolle, Gras, Seifenhaut, Leuchtmarmor, Kanten abrunden) und der Schalter „Fresnel an der Flächennormale“ (docs/materials.md) sind kein OpenPBR → nur in der RINDR-Beschreibung des Pakets; die `.mtlx` trägt ihre Grundfläche.
 
 ## Parameter: RINDR ↔ OpenPBR
 

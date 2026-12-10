@@ -510,6 +510,10 @@ export class PropertiesPanel {
         } else if (light.area) {
             rows.push(el('div', 'mb-1 text-white/40', t('properties.light.areaShadowHint')));
         }
+        if (light.area) {
+            rows.push(this._checkRow(t('properties.light.opaque'), t('properties.light.opaqueTitle'), light.opaque,
+                v => { params.set(key, { opaque: v }, { undo: { label: t('properties.light.undo.opaque') } }); this._rebuild(); }));
+        }
         if (light.spot || light.area) {
             const target = this._vectorRow(t('properties.light.target'), 'lt', v => setTarget(JSON.stringify(v)));
             const setTarget = v => {

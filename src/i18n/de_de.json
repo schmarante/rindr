@@ -240,6 +240,7 @@
             "metalness": "Metall",
             "roughness": "Rauheit",
             "specularIntensity": "Spiegelung",
+            "fresnelNormal": "Fresnel an der Flächennormale",
             "clearcoat": "Klarlack",
             "clearcoatRoughness": "Lack-Rauheit",
             "transmission": "Transmission",
@@ -322,6 +323,9 @@
             "soap": "Seifenhaut",
             "marble": "Leuchtmarmor",
             "hair": "Haar & Borsten"
+        },
+        "paramHints": {
+            "fresnelNormal": "Die Spiegelung wird mit dem Fresnel-Wert am Winkel zwischen Blick und Flächennormale gewichtet, der Diffus-Anteil mit dem Rest – wie in Renderern, die Spiegelung und Diffus so aufteilen (Import aus .max). Aus: Fresnel je Mikrofacette (OpenPBR)."
         },
         "paramGroups": {
             "base": "Basis",
@@ -2116,7 +2120,8 @@
                 "angle": "Licht-Kegel",
                 "penumbra": "Licht-Rand",
                 "shadow": "Licht-Schatten",
-                "target": "Licht-Ziel"
+                "target": "Licht-Ziel",
+                "opaque": "Lichtfläche undurchsichtig"
             },
             "name": "Name",
             "kinds": {
@@ -2138,6 +2143,8 @@
             "shadow": "Schatten",
             "shadowTitle": "Schatten im Raster (in HQ werfen alle Lichter Schatten)",
             "areaShadowHint": "Flächenlichter werfen Schatten nur in HQ.",
+            "opaque": "Lichtfläche undurchsichtig",
+            "opaqueTitle": "In HQ verdeckt die Lichtfläche von vorn, was hinter ihr liegt (HDRI, andere Lichter) – wie eine Softbox. Aus: Strahlen gehen durch die Lichtfläche hindurch.",
             "target": "Ziel",
             "targetTitle": "Punkt, auf den das Licht zeigt – beim Verschieben bleibt es darauf ausgerichtet",
             "copy": "Kopieren",

@@ -164,6 +164,9 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         this.attenuationDistanceMap = null;
         // OpenPBR terms of the raster lighting (openpbr-lighting.js) – cache keys, only where a material needs them
         this.f82 = false;        // metal edge tint
+        // Fresnel at the shading normal (0 / 1): a dielectric's gloss by F(n·v), the diffuse × (1 − F(n·v)) – raster
+        // (openpbr-lighting.js) and path tracer (rindr-fresnel-normal); a cache key
+        this.fresnelNormal = 0;
         this.coatExtraValues = false;   // coat IOR ≠ 1.5 or coat anisotropy (coatExtra adds an IOR map)
         // raster: the observed colour of a medium inside the glass (setTransmissionScatter) – a factor of its own, the
         // node graph sets the material colour to white under a colour map (the medium's colour was lost there)
@@ -517,7 +520,7 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         const flags = [this.useClearcoat, this.useSheen, this.useIridescence, this.useAnisotropy, this.useTransmission, this.useDispersion, this.useRetroreflection, this.useDiffuseRoughness];
         if (this.subsurface) return new SubsurfaceLightingModel(this, ...flags);
         // OpenPBR's fuzz replaces three's sheen: every material with sheen
-        if (this.f82 || (this.coatExtra && this.useClearcoat) || this.useSheen) return new OpenPbrLightingModel(this, ...flags);
+        if (this.f82 || this.fresnelNormal || (this.coatExtra && this.useClearcoat) || this.useSheen) return new OpenPbrLightingModel(this, ...flags);
         return super.setupLightingModel(builder);
     }
 
@@ -545,6 +548,7 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         this._sssKeys = [...(source._sssKeys ?? [])];   // stand-in fields of subsurface / medium (userData is copied)
         this._scatterKeys = [...(source._scatterKeys ?? [])];
         this.setOpenPbr();
+        this.fresnelNormal = source.fresnelNormal ?? 0;
         this._mediumColor.value.copy(source._mediumColor.value);
         this.setCoat(source.coatColor, source.coatIor, source.coatDarkening, source.coatAnisotropy, THREE.MathUtils.radToDeg(source.coatAnisotropyRotation));
         this.coatAnisotropyMap = source.coatAnisotropyMap;

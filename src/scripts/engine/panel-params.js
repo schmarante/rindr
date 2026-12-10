@@ -63,7 +63,7 @@ export function createPanelParams(ctx) {
                 kind, name: l.name, ambient: !!l.isAmbientLight, spot: !!l.isSpotLight, area: !!l.isRectAreaLight,
                 strength: api.strengthOf(l), color: '#' + l.color.getHexString(),
                 angle: l.angle * DEG, penumbra: l.penumbra, radius: l.radius || 0, width: l.width, height: l.height,
-                shadow: !!l.shadow, castShadow: l.castShadow,
+                shadow: !!l.shadow, castShadow: l.castShadow, opaque: !!l.userData.rindr?.opaque,
                 target: l.userData.rindr?.target ? [...l.userData.rindr.target] : null,
                 ies: ies && { id: ies.id, name: ies.name, file: !!ies.text, edited: !!(ies.curve || ies.planes) },
             };
@@ -80,6 +80,7 @@ export function createPanelParams(ctx) {
                 else if (k === 'penumbra' || k === 'radius') l[k] = v;
                 else if (k === 'width' || k === 'height') { l[k] = v; api.setStrength(l, api.strengthOf(l)); }   // same strength, other area
                 else if (k === 'castShadow') { l.castShadow = v; api.fitShadow(l); }
+                else if (k === 'opaque') l.userData.rindr.opaque = !!v;   // path tracer: hides what lies behind it
                 else if (k === 'target') { l.userData.rindr.target = [...v]; api.aim(l); }
                 else throw new Error(`light: unknown parameter ${k}`);
             }

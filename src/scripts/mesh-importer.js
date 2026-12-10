@@ -1099,7 +1099,7 @@ const FORWARD_MINUS_Z = new THREE.Vector3(0, 0, -1), UP_Y = new THREE.Vector3(0,
  * (× scale → mm) unless noScaleSize (already mm).
  */
 function importedLight(name, world, { kind, forward, color = [1, 1, 1], intensity = 1, unit = 'relative', target = null, distance = 0,
-    angle = null, penumbra = null, width = null, height = null, radius = null, scale, noScaleSize = false }) {
+    angle = null, penumbra = null, width = null, height = null, radius = null, scale, noScaleSize = false, opaque = false }) {
     const position = new THREE.Vector3().setFromMatrixPosition(world);
     const dir = forward.clone().transformDirection(world);
     let aim = target?.clone() ?? (distance > 0 ? position.clone().addScaledVector(dir, distance) : null);
@@ -1109,7 +1109,7 @@ function importedLight(name, world, { kind, forward, color = [1, 1, 1], intensit
     return {
         name, kind, position: position.multiplyScalar(scale).toArray(), direction: dir.toArray(), target: aim ? aim.multiplyScalar(scale).toArray() : null,
         color: color.map(c => Math.max(Number(c) || 0, 0)), intensity: Math.max(Number(intensity) || 0, 0), unit,
-        angle, penumbra, width: mm(width), height: mm(height), radius: mm(radius),
+        angle, penumbra, width: mm(width), height: mm(height), radius: mm(radius), ...(opaque ? { opaque: true } : {}),
     };
 }
 
@@ -1398,7 +1398,9 @@ function maxLight(name, matrix, L, target, scale) {
         const v = L.multiplier;
         const nits = [v, v / (Math.PI * areaM2), v, 683 * v / (Math.PI * areaM2), 683 * v][L.units] ?? v;
         if (L.shape === 'sphere') return importedLight(name, matrix, { ...common, kind: 'point', intensity: nits * Math.PI * r * r * m2, unit: 'candela', radius: r > 0 ? r : null });
-        return importedLight(name, matrix, { ...common, kind: L.shape === 'disc' ? 'disc' : 'rect', intensity: nits, unit: 'nits', width, height });
+        // the plugin's plane / disc light is opaque from its front: it hides the environment behind it (measured against
+        // raw renders of the studio files – with the HDRI shining through, the lamps' share came out about twice as bright)
+        return importedLight(name, matrix, { ...common, kind: L.shape === 'disc' ? 'disc' : 'rect', intensity: nits, unit: 'nits', width, height, opaque: true });
     }
     return null;
 }
@@ -1520,7 +1522,18 @@ async function maxMaterialSet(scene, manager, idle) {
             if (bump) params.bumpMap = bump;
             if (rough && !m.roughnessInverted) params.roughnessMap = rough;
             cutout(params, texture(m.cutoutMap, false));
+            // a metal: the render plugin keeps the reflection layer's own reflectance (reflectivity × F0 of the IOR, ~4 %)
+            // on top of the metal colour – calibration spheres and studio files: its metals ~10–25 % brighter than the
+            // colour alone, most where the colour is dark; with it the means within ~1–2 levels (docs/mesh-import.md
+            // "Dielektrika und Lampen gegen die Rohbilder"). A colour picture stays as it is
+            if (params.metalness > 0 && !params.map) {
+                const lift = params.metalness * Math.min(1, m.reflectivity ?? 1) * ((params.ior - 1) / (params.ior + 1)) ** 2;
+                params.color.setRGB(...params.color.toArray().map(c => Math.min(1, c + lift)));
+            }
             mat = new THREE.MeshPhysicalMaterial(params);
+            // the render plugin weighs a dielectric's gloss by Fresnel at the shading normal (docs/mesh-import.md
+            // "Dielektrika und Lampen gegen die Rohbilder") – metals keep the microfacet Fresnel (spheres: no gain)
+            if (params.metalness < 1) mat.userData.fresnelNormal = true;
         } else if (m.kind === 'plugin') {
             // a render plugin's material (max-parse.js): reflection with Fresnel → dielectric with its IOR; without
             // Fresnel a strong reflection over a dark diffuse → metal in the reflection colour, a weaker one → partly
@@ -1547,6 +1560,7 @@ async function maxMaterialSet(scene, manager, idle) {
             if (bump) params.bumpMap = bump;
             cutout(params, texture(m.cutoutMap, false));
             mat = new THREE.MeshPhysicalMaterial(params);
+            if (p.fresnel && params.metalness < 1) mat.userData.fresnelNormal = true;   // as Physical (above)
         } else {
             // Standard: its diffuse colour (with maps: the preview's), matte without a highlight, else roughness from its
             // glossiness; other materials: the colour of the material preview
@@ -2114,6 +2128,8 @@ function convertMaterial(m, scale, meshScale = scale) {
         // anisotropy (KHR_materials_anisotropy: strength + direction, three.js keeps both – radians → degrees)
         if (m.anisotropy > 0) Object.assign(params, { anisotropy: m.anisotropy, anisotropyRotation: THREE.MathUtils.radToDeg(m.anisotropyRotation || 0) });
     }
+    // Fresnel at the shading normal (the renderer the file was made for weighs reflection and diffuse that way – MAX)
+    if (m.userData?.fresnelNormal) params.fresnelNormal = 1;
     // rounded edges (shading only, materials/edges.js) where the file has them: radius in scene units → mm
     if (m.userData?.edgeRadius > 0) Object.assign(params, { edgeRadius: m.userData.edgeRadius * scale, edgeConcave: m.userData.edgeConcave ?? 1, edgeStrength: m.userData.edgeStrength ?? 1 });
     const maps = {};

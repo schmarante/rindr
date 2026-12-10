@@ -240,6 +240,7 @@
             "metalness": "Metalness",
             "roughness": "Roughness",
             "specularIntensity": "Specular",
+            "fresnelNormal": "Fresnel at the surface normal",
             "clearcoat": "Clearcoat",
             "clearcoatRoughness": "Clearcoat roughness",
             "transmission": "Transmission",
@@ -322,6 +323,9 @@
             "soap": "Soap film",
             "marble": "Glowing marble",
             "hair": "Hair & bristles"
+        },
+        "paramHints": {
+            "fresnelNormal": "The reflection is weighted by Fresnel at the angle between view and surface normal, the diffuse by the rest – as in renderers that split reflection and diffuse this way (.max import). Off: Fresnel per microfacet (OpenPBR)."
         },
         "paramGroups": {
             "base": "Base",
@@ -2116,7 +2120,8 @@
                 "angle": "Light cone",
                 "penumbra": "Light edge",
                 "shadow": "Light shadow",
-                "target": "Light target"
+                "target": "Light target",
+                "opaque": "Opaque light surface"
             },
             "name": "Name",
             "kinds": {
@@ -2138,6 +2143,8 @@
             "shadow": "Shadow",
             "shadowTitle": "Shadow in the raster (in HQ every light casts shadows)",
             "areaShadowHint": "Area lights cast shadows in HQ only.",
+            "opaque": "Opaque light surface",
+            "opaqueTitle": "In HQ the light surface hides from the front what lies behind it (HDRI, other lights) – like a softbox. Off: rays pass through the light surface.",
             "target": "Target",
             "targetTitle": "Point the light aims at – it stays aimed at it when moved",
             "copy": "Copy",

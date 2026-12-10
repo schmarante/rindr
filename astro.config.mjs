@@ -274,6 +274,109 @@ function openPbrPatch() {
   };
 }
 
+// Fresnel at the shading normal (material switch `fresnelNormal`, docs/materials.md): a dielectric's gloss weighed by
+// the exact dielectric Fresnel at the angle between view and shading normal, F(n·v), instead of Schlick per microfacet
+// F(v·h), without the multiple scattering compensation; the layers below × (1 − F(n·v)) – the model of renderers that weigh reflection and diffuse
+// that way (MAX studio files, docs/mesh-import.md). Metals and glass keep the library's. The field in the surface
+// record is set in RINDR's getSurfaceRecord wrapper (pt-shading.js); the code only in kernels with RINDR's feature
+// 'fresnel' (a material with the switch shown). Fails loudly if the library changed.
+function fresnelNormalPatch() {
+  return {
+    name: 'rindr-fresnel-normal',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      const name = file.split('/').pop();
+      const replaceOnce = (from, to) => {
+        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
+        if (n !== 1) this.error(`rindr-fresnel-normal: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, to);
+      };
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js')) {
+        replaceOnce(/\n(\t)clearcoatRoughness: 'f32',\n/, (m, tab) => `${m}${tab}fresnelNormal: 'f32',   // rindr-fresnel-normal (pt-shading.js)\n`);
+        return { code, map: null };
+      }
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/shadingModels/GLTFShadingModel.js')) return null;
+      // (each line only in kernels with the feature – otherwise the library's, unchanged)
+      const BOOST = 'let dielectricBoost = 1.0 + surf.f0 * ( 1.0 - energySS ) / energySS;';
+      replaceOnce(BOOST, () => gate('fresnel', `let rindrFresnelNormal = surf.fresnelNormal > 0.5;   // rindr-fresnel-normal: F( n·v ), no multiple scattering compensation
+					let dielectricBoost = select( 1.0 + surf.f0 * ( 1.0 - energySS ) / energySS, 1.0, rindrFresnelNormal );`, BOOST));
+      const FR = 'let dielectricFr = ${ schlickFresnelVecFunc }( ctx.VdotH, dielectricF0, vec3f( 1.0 ) );';
+      replaceOnce(FR, () => gate('fresnel', 'let dielectricFr = select( ${ schlickFresnelVecFunc }( ctx.VdotH, dielectricF0, vec3f( 1.0 ) ), min( ${ dielectricFresnelFunc }( saturate( NdotV ), surf.eta ) * surf.specularColor, vec3f( 1.0 ) ), rindrFresnelNormal );', FR));
+      const ENERGY = 'let fresnelEnergySS = surf.specularIntensity * tintedEnergySS * dielectricBoost;';
+      replaceOnce(ENERGY, () => gate('fresnel', 'let fresnelEnergySS = select( surf.specularIntensity * tintedEnergySS * dielectricBoost, surf.specularIntensity * dielectricFr, rindrFresnelNormal );', ENERGY));
+      return { code: withRindrFeature(code), map: null };
+    },
+  };
+}
+
+// Opaque area lights (scene-lights.js `opaque`, docs/pathtracer.md "Undurchsichtige Flächenlichter"): the library's area
+// lights are crossed by rays – what lies behind (the environment, other surfaces) still counts. An opaque one ends a
+// ray at its front side like the light surface of a softbox: getLightHits stops at the nearest opaque light the ray
+// meets from the front (alpha 2 – the path ends there, after its light), and the light samples' shadow test asks the
+// same (a lamp between a point and the environment or another light shadows it; the sampled light itself ends the ray
+// before its surface). Seen from behind they stay transparent, like lights invisible to the camera for camera rays.
+// The flag rides in the light record's unused `decay` word (pt-shading.js LIGHT_OPAQUE_WORD); the code only in kernels
+// with RINDR's feature 'lamps' (an opaque light shown – pathtracer.js). Fails loudly if the library changed.
+const RECT_LIGHT_TYPE = 0, CIRC_LIGHT_TYPE = 1;   // the library's RECT_AREA_LIGHT_TYPE, CIRC_AREA_LIGHT_TYPE (lights.wgsl.js)
+const LAMP_SHADOW_TEST = (tab, ray) => gate('lamps', `
+${tab}if ( \${ getLightHitsFn }( ${ray}.origin, ${ray}.direction, 0.0, ${ray}.maxDist, vec3f( 0.0 ), 0.0, false, 1u ).a > 1.5 ) {
+
+${tab}	return vec3f( 0.0 );
+
+${tab}}`);
+function opaqueLightsPatch() {
+  return {
+    name: 'rindr-opaque-lights',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      const name = file.split('/').pop();
+      const replaceOnce = (from, to) => {
+        const n = typeof from === 'string' ? code.split(from).length - 1 : (code.match(new RegExp(from.source, 'g')) || []).length;
+        if (n !== 1) this.error(`rindr-opaque-lights: ${from} not found exactly once in ${name} (three-gpu-pathtracer changed?)`);
+        code = code.replace(from, to);
+      };
+      if (file.endsWith('three-gpu-pathtracer/src/webgpu/LightsInfoNode.js')) {
+        replaceOnce(/\n(\t+)var didHit = false;\n/, (m, tab) => `${m}${tab}` + gate('lamps', `// rindr-opaque-lights: the nearest opaque area light met from the front ends the ray
+${tab}var rindrEnd = end;
+${tab}var rindrBlocked = false;
+${tab}for ( var i = 0u; i < \${ countNode }; i ++ ) {
+
+${tab}	let rindrLight = \${ bufferNode }[ i ];
+${tab}	if ( rindrLight.decay > 0.5 && ( rindrLight.lightType == ${RECT_LIGHT_TYPE} || rindrLight.lightType == ${CIRC_LIGHT_TYPE} ) && ! ( bounce == 0u && ! \${ this.isLightVisibleToCamera }( i ) ) ) {
+
+${tab}		var rindrRec: \${ lightRecordStruct };
+${tab}		if ( \${ this.intersectLightAtIndex }( origin, direction, i, &rindrRec ) && rindrRec.dist > start && rindrRec.dist < rindrEnd ) {
+
+${tab}			rindrEnd = rindrRec.dist;
+${tab}			rindrBlocked = true;
+
+${tab}		}
+
+${tab}	}
+
+${tab}}
+${tab}rindrEnd *= 1.0 + 1e-5;`) + '\n');
+        replaceOnce('lightRec.dist > start && lightRec.dist < end )', () => gate('lamps', 'lightRec.dist > start && lightRec.dist < rindrEnd )', 'lightRec.dist > start && lightRec.dist < end )'));
+        const RETURN = 'return vec4f( light, select( 0.0, 1.0, didHit ) );';
+        replaceOnce(RETURN, () => gate('lamps', 'return vec4f( light, select( select( 0.0, 1.0, didHit ), 2.0, rindrBlocked ) );', RETURN));
+        return { code: withRindrFeature(code), map: null };
+      }
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      // the path ends at an opaque light (its light is counted above)
+      replaceOnce(/\n(\t+)cameraHitLight = cameraHitLight \|\| \( bounce == 0u && segmentLightHits\.a > 0\.0 \);\n/, (m, tab) => `${m}${tab}` + gate('lamps', `if ( segmentLightHits.a > 1.5 ) {
+
+${tab}	break;
+
+${tab}}`) + '\n');
+      // the library's light sample: its shadow ray past an opaque light (RINDR's own shadow test: rindr-glass-shadow)
+      replaceOnce(/\n(\t+)let occluded = \$\{ raycastShadowFn \}\( shadowRay, &shadowHit \);\n/, (m, tab) => `${m}${LAMP_SHADOW_TEST(tab, 'shadowRay')}\n`);
+      return { code: withRindrFeature(code), map: null };
+    },
+  };
+}
+
 // Scattering media (OpenPBR transmission_scatter, accurate subsurface – materials/medium.js): the library's own random
 // walk (KHR_materials_scatter fields, medium.wgsl.js) – no patch (docs/material-format.md "Streuende Medien").
 
@@ -363,7 +466,19 @@ function glassShadowPatch() {
       const test = (tab, { origin, dir, dist, normal, primary, stack }) => `var gsGlass = false;
 ${tab}let gsLight = \${ __GS_TEST }( ${origin}, ${normal}, ${dir}, ${dist}, ${stack}, ${primary}, ${wavelength}, &gsGlass );
 ${tab}var gsShadow = gsLight.rgb;
-${tab}` + gate('gaussians', `
+${tab}` + gate('lamps', `// an opaque area light on the way (rindr-opaque-lights)
+${tab}{
+
+${tab}	var lsRay: \${ rayStruct };
+${tab}	\${ getShadowRayFn }( ${origin}, ${normal}, ${dir}, ${dist}, &lsRay );
+${tab}	if ( \${ getLightHitsFn }( lsRay.origin, lsRay.direction, 0.0, lsRay.maxDist, vec3f( 0.0 ), 0.0, false, 1u ).a > 1.5 ) {
+
+${tab}		gsShadow = vec3f( 0.0 );
+
+${tab}	}
+
+${tab}}
+`) + gate('gaussians', `
 ${tab}// traced Gaussian splats (gaussian-pt.js): the light passing them on the way
 ${tab}if ( \${ __GX.on } > 0.5 && any( gsShadow > vec3f( 0.0 ) ) ) {
 
@@ -1500,7 +1615,7 @@ function progressPatch() {
 // timing and size sync are switched off from pathtracer.js – canMeasureFrameTime, synchronizeRenderSize).
 const PT_PATCHES = [
   ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['bucket', bucketPatch], ['marble', marblePatch],
-  ['openPbr', openPbrPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
+  ['openPbr', openPbrPatch], ['fresnelNormal', fresnelNormalPatch], ['opaqueLights', opaqueLightsPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
   ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch],
   ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch],

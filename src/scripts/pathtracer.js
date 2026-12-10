@@ -39,6 +39,12 @@ const GLASS_FRINGE_SPREAD = 0.3;   // glass shadow colour fringe 1 = IOR ±15 % 
 // _renderPathTraced lowers it to the image's pixels – one sample per update
 const MOTION_FRAME_BUDGET = 2 ** 30;
 const _size = new Vector2();
+// an opaque area light is shown (scene-lights.js `opaque` – kernel feature 'lamps', rindr-opaque-lights)
+const opaqueLamps = scene => {
+    let found = false;
+    scene?.traverseVisible(o => { found ||= !!(o.isRectAreaLight && o.userData?.rindr?.opaque); });
+    return found;
+};
 const _adaptiveSize = new Vector2();
 // time of one OIDN tile ≈ fixed + perPixel × its input pixels (ms, RTX 3080, oidn-web 0.5, measured: 0.30 MP 8 ms,
 // 0.81 MP 17 ms, 1.67 MP 37 ms, 2.39 MP 47 ms) – other GPUs: scaled by the measured speed (_learnDenoiseSpeed)
@@ -769,6 +775,7 @@ export class PathTracingView {
             if (!this.owner) return;   // another player took the engine meanwhile
             const t0 = performance.now();
             // (async since 0.0.29: the scene data are written once its BVHs are built – the steps below need the new scene)
+            kernelFeatures.lamps = opaqueLamps(scene);
             await this.pathTracer.setScene(scene, camera);
             if (!this.owner) return;
             this._causticsVersion++;
@@ -910,6 +917,10 @@ export class PathTracingView {
         this._causticsVersion++;
         this.pathTracer.updateLights();
         this._applyClamp({ lamps: true });
+        // an opaque area light switched on or off: the kernel with or without their code (the materials are packed anew –
+        // kernel-features.js collects the features there)
+        const lamps = opaqueLamps(this.pathTracer.scene);
+        if (lamps !== kernelFeatures.lamps) { kernelFeatures.lamps = lamps; this.updateMaterials(); }
     }
 
     // scene.environment / background changed: the library builds the importance-sampling table on the GPU (fast also

@@ -12,6 +12,10 @@
 // Lights from a model file (viewer.js addImportedLights) are `fixed`: they keep their place and intensity when the scene
 // size changes (a lamp stays at its fixture); their strength is derived from the intensity instead.
 //
+// Opaque area lights (`opaque`, path tracer only – rindr-opaque-lights in astro.config.mjs): the light surface blocks
+// what lies behind it from its front side, like a softbox (lights from MAX files of the render plugin; docs/pathtracer.md
+// "Undurchsichtige Flächenlichter"); otherwise rays pass through the light. Saved with the scene.
+//
 // Spot and area lights aim at their target (userData.rindr.target, world) – moving one keeps it on the target
 // (aimLight). Area lights in the raster need the LTC tables of three.js (~80 KB, loaded with the first one,
 // prepareAreaLights); they cast no raster shadows (three.js has none for them), in HQ every light casts shadows.
@@ -370,6 +374,7 @@ export function lightState(light) {
     if (light.isSpotLight) Object.assign(s, { angle: +THREE.MathUtils.radToDeg(light.angle).toFixed(3), penumbra: light.penumbra, radius: light.radius || 0 });
     if (kind === 'ies') s.ies = { ...light.userData.rindr.ies };
     if (light.isRectAreaLight) Object.assign(s, { width: light.width, height: light.height });
+    if (light.isRectAreaLight && light.userData.rindr?.opaque) s.opaque = true;
     if (light.userData.rindr?.up) s.up = light.userData.rindr.up.map(x => +x.toFixed(5));
     return s;
 }
@@ -401,6 +406,7 @@ function applyLightValues(light, s, size) {
     if (light.isRectAreaLight) {
         if (s.width) light.width = s.width;
         if (s.height) light.height = s.height;
+        meta.opaque = !!s.opaque;
     }
     if (s.target) meta.target = [...s.target];
     if (s.up) meta.up = [...s.up]; else delete meta.up;
