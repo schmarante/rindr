@@ -61,8 +61,11 @@ window.addEventListener('message', async e => {
     const m = e.data;
     if (e.source !== window.parent || !m || m.rindr !== 1) return;
     if (!m.call) {   // the page's answer to an ask
+        // only ids this frame asked with (a1, a2, …) – the page's message picks no other entry
+        if (typeof m.id !== 'string' || !/^a\d+$/.test(m.id) || !pending.has(m.id)) return;
         const resolve = pending.get(m.id);
-        if (resolve) { pending.delete(m.id); resolve(m.result ?? null); }
+        pending.delete(m.id);
+        if (typeof resolve === 'function') resolve(m.result ?? null);
         return;
     }
     if (m.call === 'hello') {
