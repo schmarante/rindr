@@ -1023,6 +1023,32 @@ ${tab}}${m}`);
   };
 }
 
+// Ray offset near the origin (fails loudly if the library changed, check on every update): the library's offsetRayOrigin
+// (the method of "A Fast and Robust Method for Avoiding Self-Intersection") moves a ray start 256 float steps of each
+// coordinate off the surface, and a fixed 1/65536 below |coordinate| 1/32 – constants for scenes in metres. RINDR works
+// in mm: near a coordinate plane through the origin (the model's centre) the offset shrank to nanometres, while the hit
+// point's error follows the triangle's corners – long triangles across that plane hit their own surface (dark line along
+// x ≈ 0, docs/pathtracer.md "Strahlversatz"). Below 32 mm the offset stays at its value at 32 mm (2^-10 mm ≈ 1 µm,
+// continuous at the boundary); above it, unchanged. Covers every user of the function (library kernels, light samples,
+// RINDR's caustics, guides, glass shadow).
+function rayOffsetPatch() {
+  return {
+    name: 'rindr-ray-offset',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = id.replace(/\\/g, '/').split('?')[0];
+      if (!file.endsWith('three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js')) return null;
+      const from = /\n(\t+)let origin = 1\.0 \/ 32\.0;\n\t+let floatScale = 1\.0 \/ 65536\.0;/;
+      if ((code.match(new RegExp(from.source, 'g')) || []).length !== 1) this.error('rindr-ray-offset: offsetRayOrigin constants not found exactly once in utils.wgsl.js (three-gpu-pathtracer changed?)');
+      code = code.replace(from, (m, tab) => `
+${tab}// RINDR (astro.config.mjs rindr-ray-offset): scene in mm – below 32 mm the offset of 32 mm (256 steps there = 2^-10)
+${tab}let origin = 32.0;
+${tab}let floatScale = 1.0 / 1024.0;`);
+      return { code, map: null };
+    },
+  };
+}
+
 // Cloud volumes (src/scripts/clouds.js, cloud-pt.js – fails loudly if the library changed, check on every update):
 // - megakernel: a hit on a volume box (cloud proxy and grid volume ptVolume 3, splat volume ptVolume 6) runs the shared
 //   volume walk (volume-walk.patch.wgsl), right after the material is read; its light samples carry a //@glass-shadow
@@ -1621,7 +1647,7 @@ const PT_PATCHES = [
   ['progress', progressPatch], ['shadowCatcher', shadowCatcherPatch], ['bucket', bucketPatch], ['marble', marblePatch],
   ['openPbr', openPbrPatch], ['fresnelNormal', fresnelNormalPatch], ['opaqueLights', opaqueLightsPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
-  ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch],
+  ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch], ['rayOffset', rayOffsetPatch],
   ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch],
 ];
 
