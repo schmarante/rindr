@@ -11,7 +11,7 @@
 // the settings (samples, resolution, …) are only stored.
 // Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile); the environment's
 // importance-sampling table the library builds on the GPU.
-import { Matrix4, Vector2, Vector3 } from 'three/webgpu';
+import { HalfFloatType, Matrix4, RenderTarget, Vector2, Vector3 } from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
 import { KuwaharaFilter } from './kuwahara.js';
 import { MotionDenoiser } from './motion-denoise.js';
@@ -1759,8 +1759,13 @@ export class PathTracingView {
         const t0 = performance.now();
         let job = null;
         try {
-            const source = pt._pathTracer.outputTarget;
-            const w = Math.max(source.image?.width ?? source.width ?? 1, 1), h = Math.max(source.image?.height ?? source.height ?? 1, 1);
+            const output = pt._pathTracer.outputTarget;
+            const w = Math.max(output.image?.width ?? output.width ?? 1, 1), h = Math.max(output.image?.height ?? output.height ?? 1, 1);
+            // compiled for the texture the image chain gets (the library's input target: a 2D half float picture). Not
+            // the output target – a layered texture with the same cache key in three gives the shaders a 2D-array
+            // binding, which the 2D input then no longer fits (render pipeline invalid, HQ switched off)
+            const source = pt._inputTarget?.texture
+                ?? (this._chainStandIn ??= new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false })).texture;
             // the guide kernel: its first dispatch creates the pipeline – asynchronously (_ownCompile), skipped meanwhile
             const own = this._ownCompile = [];
             const { kernel, dispatch } = this.guides.update(pt, w, h, pt.camera);
