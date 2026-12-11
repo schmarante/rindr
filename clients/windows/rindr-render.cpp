@@ -113,7 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             a->Release();
         }
         f->Release();
-        if (GetSystemMetrics(SM_REMOTESESSION)) wprintf(L"  (remote desktop session - see LIESMICH.txt if the dedicated GPU is missing)\n");
+        if (GetSystemMetrics(SM_REMOTESESSION)) wprintf(L"  (remote desktop session - see README.txt if the dedicated GPU is missing)\n");
         wprintf(L"\n");
     }
     std::wstring link, base;
