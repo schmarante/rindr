@@ -43,7 +43,7 @@ every RINDR viewer in the network may use the node. A node works for one viewer 
 covered, but not minimised; closing the window ends the node.
 
 M) Render manager (hands the render nodes to RINDR in the browser)
-Start RINDR-Render.exe --manager on one computer. It finds the render nodes (R) in the network on its own and hands
+Start RINDR-Render.exe --manager on one computer (or RINDR-Manager.bat – --base and --farm can be entered there). It finds the render nodes (R) in the network on its own and hands
 them to RINDR in a normal browser: there, Settings > Distributed Rendering > "Render manager", enter the address of the
 manager computer (e.g. 192.168.1.10), then in the render window "Render over the render manager". The browser pairs the
 free nodes, distributes the buckets itself (frame and name per node in the picture; "This computer renders along"

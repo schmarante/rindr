@@ -43,7 +43,8 @@ jeder RINDR-Viewer im Netz den Knoten nutzen. Ein Knoten arbeitet für einen Vie
 sein, aber nicht minimiert werden; Schließen des Fensters beendet den Knoten.
 
 M) Render-Manager (vermittelt die Render-Knoten an RINDR im Browser)
-Auf einem Rechner RINDR-Render.exe --manager starten. Er findet die Render-Knoten (R) im Netz von selbst und vermittelt
+Auf einem Rechner RINDR-Render.exe --manager starten (oder RINDR-Manager.bat – darin lassen sich --base und --farm
+eintragen). Er findet die Render-Knoten (R) im Netz von selbst und vermittelt
 sie an RINDR in einem normalen Browser: dort Einstellungen > Distributed Rendering > "Render-Manager" die Adresse des
 Manager-Rechners eintragen (z.B. 192.168.1.10), dann im Render-Fenster "Über den Render-Manager rendern". Der Browser
 koppelt die freien Knoten, verteilt die Buckets selbst (Rahmen und Namen je Knoten im Bild; "Dieser Rechner rendert mit"
