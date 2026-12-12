@@ -394,7 +394,11 @@ sofort). Doppelklick im Dateimanager: kein Terminal – Ausgabe (auch die des Br
 `log-manager.txt`, Fehler als Dialog (kdialog/zenity/notify-send); aus einem Terminal eingefügte Links öffnen weitere
 Fenster. Fallstricke: die alte Fassung fragte den Link per `read` ab – per Doppelklick ohne Terminal EOF, stiller Abbruch;
 TCP-Ports mit SO_REUSEADDR (sonst schlägt ein Neustart kurz nach einer Kopplung an TIME_WAIT fehl – einen zweiten Listener
-lässt Linux trotzdem nicht zu, ein zweiter Knoten scheitert schon am UDP-Port); `--disable-features=LocalNetworkAccessChecks`
+lässt Linux trotzdem nicht zu, ein zweiter Knoten scheitert schon am UDP-Port); Wayland-Sitzung → `--ozone-platform=x11` (XWayland; Chromium 159 nutzt für WebGPU unter Linux Vulkan auch ohne
+`--enable-features=Vulkan`, mit Wayland-Fenstern: leeres Fenster, Grafikmüll beim Verschieben – geprüft unter KDE/Wayland,
+NVIDIA 620); WebGPU mit `--enable-features=Vulkan` ohne `--enable-unsafe-webgpu` (das zeigt in jedem Fenster eine
+Warnleiste „nicht unterstütztes Befehlszeilen-Flag“; ohne beides keine Karte) – `--unsafe-webgpu` schaltet es für ältere
+Browser wieder ein; `--disable-features=LocalNetworkAccessChecks`
 im eigenen Profil (die https-Seite erreicht 127.0.0.1 ohne Rückfrage). Prüfweg (Scratchpad): Schein-Browser
 (`RINDR_BROWSER`, merkt sich die URL) + Python-Clients als Seiten – Suche, Kopplung mit/ohne richtiges Farm-Passwort,
 falsches Token/Herkunft abgewiesen, „open“, Manager-Weiterleitung beider Richtungen (3 MB binär); dann Chromium headless

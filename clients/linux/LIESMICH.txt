@@ -51,5 +51,6 @@ Knoten und Manager brauchen eine RINDR-Version, die den Linux-Starter kennt: ohn
 öffentliche Adresse; eine andere mit --base <Adresse> (z.B. der eigene Server).
 
 Optionen: --base https://<andere RINDR-Adresse>/ lädt RINDR von dort (mit einem Link: wenn dieser Rechner die Adresse
-der anderen Seite nicht erreicht); --gpus listet die Grafikkarten; --print zeigt nur den Browser-Befehl; --help.
+der anderen Seite nicht erreicht); --gpus listet die Grafikkarten; --print zeigt nur den Browser-Befehl; --unsafe-webgpu für
+Browser, die WebGPU nur mit --enable-unsafe-webgpu anbieten (ältere Versionen); --help.
 Browser: der erste gefundene Chromium-Browser, oder RINDR_BROWSER=<Programm>.

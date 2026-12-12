@@ -50,5 +50,6 @@ Node and manager need a RINDR version that knows the Linux starter: without --ba
 address; another one with --base <address> (e.g. your own server).
 
 Options: --base https://<other RINDR address>/ loads RINDR from there (with a link: if this computer cannot reach the
-other side's address); --gpus lists the graphics cards; --print only shows the browser command; --help.
+other side's address); --gpus lists the graphics cards; --print only shows the browser command; --unsafe-webgpu for
+browsers that offer WebGPU only with --enable-unsafe-webgpu (older versions); --help.
 Browser: the first Chromium browser found, or RINDR_BROWSER=<program>.

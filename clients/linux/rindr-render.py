@@ -11,6 +11,7 @@
 #   rindr-render.py --node                  a render node: viewers in the network find and pair it (docs/distributed.md)
 #   rindr-render.py --manager               the render manager: brokers the render nodes to viewers in browsers (port 39841)
 #   options: --farm <password> --base <address> --gpus --print --debug-port <n>
+#            --unsafe-webgpu (the browser offers WebGPU only with --enable-unsafe-webgpu – older versions)
 # The pages talk to this program over a WebSocket on 127.0.0.1 (?bridge=<port>.<token> – src/scripts/native/host.js):
 # the messages of RINDR-Render.exe's windows (op open, farm.watch, farm.pair, farm.answer, farm.busy) and named channels
 # (the manager's "relay"). Network as RINDR-Render.exe (clients/windows/native/farm.cpp, manager.cpp): UDP 39840
@@ -376,13 +377,21 @@ class Program:
     def command(self, url, kind):
         profile = os.path.join(DATA, kind)
         cmd = [self.browser, f'--user-data-dir={profile}', f'--app={url}',
-               '--enable-unsafe-webgpu', '--enable-features=Vulkan,AggressiveShaderCacheLimits', '--ignore-gpu-blocklist',
+               # WebGPU over Vulkan (Chromium 159: enough without --enable-unsafe-webgpu, which puts a warning bar into every
+               # window – only with --unsafe-webgpu, for browsers that need it)
+               '--enable-features=Vulkan,AggressiveShaderCacheLimits', '--ignore-gpu-blocklist',
                '--force_high_performance_gpu', '--use-webgpu-power-preference=default-high-performance',
                '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
                # (the page reaches this program on 127.0.0.1 – no question to the user in this window of its own)
                '--disable-features=LocalNetworkAccessChecks',
                '--gpu-disk-cache-size-kb=3072',   # WebGPU's shader cache: see docs/render-split.md (WebView2 of the exe)
                '--no-first-run', '--no-default-browser-check', '--window-size=1600,900']
+        # a Wayland session: the window over X11 (XWayland) – the browser's Wayland windows and Vulkan do not go together
+        # (empty window, garbage when moved; the browser says so: "--ozone-platform=wayland is not compatible with Vulkan")
+        if os.environ.get('WAYLAND_DISPLAY') and os.environ.get('DISPLAY'):
+            cmd.append('--ozone-platform=x11')
+        if self.a.unsafe_webgpu:
+            cmd.append('--enable-unsafe-webgpu')
         if self.a.debug_port:
             cmd.append(f'--remote-debugging-port={self.a.debug_port}')
         return cmd
@@ -629,7 +638,7 @@ def main():
 
     class A:
         link = base = farm = debug_port = ''
-        node = manager = print = list_gpus = False
+        node = manager = print = list_gpus = unsafe_webgpu = False
     a = A()
     i = 0
     while i < len(argv):
@@ -643,6 +652,8 @@ def main():
             a.node = True
         elif x == '--manager':
             a.manager = True
+        elif x == '--unsafe-webgpu':
+            a.unsafe_webgpu = True
         elif x == '--viewer':
             pass
         elif x in ('--base', '--farm', '--debug-port'):
