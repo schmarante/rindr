@@ -5,7 +5,7 @@
 // node that becomes free goes to the first that waits – a viewer rendering buckets (it gets the node offered and pairs
 // it) or the animation jobs (the page pairs it itself). It renders nothing itself; the panel shows nodes, viewers and
 // jobs (the finished ones to download).
-import { WindowLink } from '../native/window-link.js';
+import { nativeHost, openChannel } from '../native/host.js';
 import { MANAGER_PORT, CHUNK, packBinary, unpackBinary } from './manager-protocol.js';
 import { createFrameRunner } from './manager-frames.js';
 import { formatSize } from './protocol.js';
@@ -31,10 +31,9 @@ const el = (tag, cls = '', text) => {
 
 /** @param {{ name: string }} hooks  name: how the manager calls itself to the viewers */
 export async function startManager(hooks) {
-    const wv = globalThis.chrome?.webview;
+    const wv = nativeHost();
     if (!wv) return null;
-    const link = new WindowLink(wv, 'relay');
-    await link.open(15000);
+    const link = await openChannel(wv, 'relay', 15000);
 
     const viewers = new Map();   // id → { id, address, origin, progress, waiting: since | 0 }
     let nodes = [];              // the program's list: { id, name, gpu, rt, address, locked, busy }

@@ -3100,7 +3100,7 @@
             "renderComputer": "Render-Rechner",
             "found": "Render-Knoten im Netz",
             "foundAuto": "Gefundene Render-Knoten automatisch verbinden",
-            "foundNone": "Keine gefunden – auf den Render-Rechnern RINDR-Render.exe --node starten (gleiches Netz).",
+            "foundNone": "Keine gefunden – auf den Render-Rechnern RINDR-Render.exe --node bzw. rindr-render.sh --node starten (gleiches Netz).",
             "node": {
                 "found": "gefunden",
                 "pairing": "verbindet …",
@@ -3163,7 +3163,7 @@
             "serveInvalid": "Das ist kein Kopplungs-Link (er enthält „?engine“ oder „?render-client“ und „#pair=“).",
             "manager": "Render-Manager",
             "managerPlaceholder": "Adresse, z.B. 192.168.1.10",
-            "managerHint": "Rechner mit RINDR-Render.exe --manager im lokalen Netz: beim Rendern vermittelt er seine freien Render-Knoten an diesen Viewer."
+            "managerHint": "Rechner mit RINDR-Render.exe --manager bzw. rindr-render.sh --manager im lokalen Netz: beim Rendern vermittelt er seine freien Render-Knoten an diesen Viewer."
         },
         "ki": {
             "title": "KI-Rendering",
@@ -3472,7 +3472,7 @@
         "managerLocal": "Dieser Rechner rendert mit",
         "managerPairing": "Kopple {count} freie Render-Knoten …",
         "managerError": {
-            "unreachable": "Render-Manager unter {address} nicht erreichbar. Läuft dort RINDR-Render.exe --manager? Hat der Browser den Zugriff auf das lokale Netz erlaubt (Schloss-Symbol neben der Adresse)? Lässt die Firewall dort Port 39841 zu?",
+            "unreachable": "Render-Manager unter {address} nicht erreichbar. Läuft dort RINDR-Render.exe --manager bzw. rindr-render.sh --manager? Hat der Browser den Zugriff auf das lokale Netz erlaubt (Schloss-Symbol neben der Adresse)? Lässt die Firewall dort Port 39841 zu?",
             "unavailable": "Der Render-Manager startet gerade – gleich noch einmal versuchen.",
             "noPage": "Der Render-Manager läuft, aber seine Manager-Seite meldet sich nicht. Lädt er eine RINDR-Version mit Render-Manager? Auf dem Manager-Rechner mit --base <Adresse dieser RINDR-Version> starten."
         },
@@ -3901,7 +3901,7 @@
         "title": "Render-Manager",
         "address": "Vermittelt die Render-Knoten dieses Netzes an Viewer, die rendern wollen (Port {port}).",
         "nodes": "Render-Knoten",
-        "noNodes": "Keine Render-Knoten gefunden (RINDR-Render.exe --node auf den Render-Rechnern starten).",
+        "noNodes": "Keine Render-Knoten gefunden (RINDR-Render.exe --node bzw. rindr-render.sh --node auf den Render-Rechnern starten).",
         "nodeFree": "frei",
         "nodeBusy": "belegt",
         "nodeUsedBy": "rendert für {viewer}",

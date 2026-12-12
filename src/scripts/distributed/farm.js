@@ -1,16 +1,18 @@
-// Render nodes in the local network (docs/distributed.md "Render-Knoten"): a page in a window of RINDR-Render.exe asks its
+// Render nodes in the local network (docs/distributed.md "Render-Knoten"): a page in a window of RINDR-Render.exe (Linux:
+// rindr-render.py – native/host.js) asks its
 // program for the nodes it finds (clients/windows/native/farm.h – RINDR-Render.exe --node on the render computers) and
 // pairs with them without links: the master's WebRTC offer goes to the node through the programs, the node's page
 // answers – the connection itself is page to page as with a pasted link. With "automatically" every free node found is
 // paired (again after it was lost); a node with a farm password the viewer's program does not know refuses.
 //   createFarm({ add(transport), onChange() }) → null outside such a window, else { list(), connect(node), auto }
 import { createOffer, channelTransport } from './rtc.js';
+import { nativeHost } from '../native/host.js';
 
 const AUTO_KEY = 'rindr.farm.auto';
 const RETRY_MS = 15000;
 
 export function createFarm({ add, onChange }) {
-    const wv = globalThis.chrome?.webview;
+    const wv = nativeHost();
     if (!wv) return null;
     const nodes = new Map();   // id → { id, name, gpu, address, rt, locked, busy, state, error, seen }
     const waiting = new Map();   // req → resolve of the program's answer

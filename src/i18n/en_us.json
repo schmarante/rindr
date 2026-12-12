@@ -3100,7 +3100,7 @@
             "renderComputer": "Render computer",
             "found": "Render nodes in the network",
             "foundAuto": "Connect render nodes found automatically",
-            "foundNone": "None found – start RINDR-Render.exe --node on the render computers (same network).",
+            "foundNone": "None found – start RINDR-Render.exe --node or rindr-render.sh --node on the render computers (same network).",
             "node": {
                 "found": "found",
                 "pairing": "connecting …",
@@ -3163,7 +3163,7 @@
             "serveInvalid": "This is not a pairing link (it contains \"?engine\" or \"?render-client\" and \"#pair=\").",
             "manager": "Render manager",
             "managerPlaceholder": "Address, e.g. 192.168.1.10",
-            "managerHint": "A computer with RINDR-Render.exe --manager in the local network: when rendering, it brokers its free render nodes to this viewer."
+            "managerHint": "A computer with RINDR-Render.exe --manager or rindr-render.sh --manager in the local network: when rendering, it brokers its free render nodes to this viewer."
         },
         "ki": {
             "title": "AI rendering",
@@ -3472,7 +3472,7 @@
         "managerLocal": "This computer renders along",
         "managerPairing": "Pairing {count} free render nodes …",
         "managerError": {
-            "unreachable": "Render manager at {address} not reachable. Does RINDR-Render.exe --manager run there? Did the browser allow access to the local network (lock icon next to the address)? Does the firewall there allow port 39841?",
+            "unreachable": "Render manager at {address} not reachable. Does RINDR-Render.exe --manager or rindr-render.sh --manager run there? Did the browser allow access to the local network (lock icon next to the address)? Does the firewall there allow port 39841?",
             "unavailable": "The render manager is starting – try again in a moment.",
             "noPage": "The render manager runs, but its manager page does not report. Does it load a RINDR version with the render manager? Start it on the manager computer with --base <address of this RINDR version>."
         },
@@ -3901,7 +3901,7 @@
         "title": "Render manager",
         "address": "Brokers the render nodes of this network to viewers that render (port {port}).",
         "nodes": "Render nodes",
-        "noNodes": "No render nodes found (start RINDR-Render.exe --node on the render computers).",
+        "noNodes": "No render nodes found (start RINDR-Render.exe --node or rindr-render.sh --node on the render computers).",
         "nodeFree": "free",
         "nodeBusy": "busy",
         "nodeUsedBy": "renders for {viewer}",

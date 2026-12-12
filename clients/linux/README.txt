@@ -1,33 +1,54 @@
 RINDR render computer (Linux)
 =============================
 
-rindr-render.sh turns this computer into a render computer – depending on the link you give it (like RINDR-Render.exe
-on Windows, clients/windows):
+Start rindr-render.sh (double-click in the file manager, "Run"/"Execute"): RINDR opens in a window of its own – like
+RINDR-Render.exe on Windows (clients/windows), without its HQ accelerator. No terminal needed; messages go to
+~/.local/share/rindr-render/log.txt (node: log-node.txt, manager: log-manager.txt), or to the terminal it was started
+from. Errors appear as a dialog. Closing the last RINDR window ends the program.
+Requirements: Python 3, a Chromium browser with WebGPU (on Linux via Vulkan – the program switches it on), a current
+graphics driver with Vulkan.
+
+This computer as a render computer for another device: in RINDR, Settings > Distributed Rendering > "This computer as a
+render computer", paste the other device's pairing link, "Open" (several one after another as well) – or start
+./rindr-render.sh "<link>":
 
   A) Remote 3D window: this computer computes the 3D window, the interface runs on another device and receives the
      picture as video.
   B) Distributed rendering (render slave): this computer renders buckets of a picture that another computer (the
      master) renders.
 
+A link of an unknown address does not open itself: RINDR takes only the pairing code and opens it
+on its own RINDR address (--base).
 Both devices in the same local network.
 
 A) Remote 3D window
 1. On the device with the interface, open RINDR with ?remote. "Connect to the render computer" appears with a
    link.
-2. Start ./rindr-render.sh here and paste the link (or: ./rindr-render.sh "<link>"). A window of its own opens
-   RINDR as the render computer and shows an answer code.
+2. Paste the link into RINDR on this computer (see above). A window of its own opens RINDR as the render computer and
+   shows an answer code.
 3. Enter the answer code in the interface, "Connect".
 
 B) Distributed rendering
 1. On the master: Settings > Distributed Rendering > "Pair computer …" – a link appears (if the master runs as a
    remote 3D window, in the interface's settings).
-2. Start ./rindr-render.sh here with the link. The window shows the render client and an answer code.
+2. Paste the link into RINDR on this computer. The window shows the render client and an answer code.
 3. Enter the answer code at the master, "Connect". When rendering with "Render distributed" it gets buckets.
-One computer can be engine (A) and render slave (B) at the same time – start it twice (separate profiles).
+One computer can be engine (A) and render slave (B) at the same time – paste both links.
 
-Options: --base https://<other RINDR address>/ loads the page from there (if this computer cannot reach the other
-side's address); --gpus lists the graphics cards; --print only shows the browser command. Browser: the first
-Chromium browser found, or RINDR_BROWSER=<program>.
+R) Render node (no links)
+Start ./rindr-render.sh --node. The computer announces itself in the network; RINDR viewers (RINDR-Render.exe or
+rindr-render.sh without arguments) find and pair it by themselves: Settings > Distributed Rendering > "Render nodes in
+the network". Farm password: --farm <password> on the nodes and the viewers. A firewall must let UDP and TCP 39840
+through in the local network. The node window may be covered, but not minimised.
 
-The window may be covered, but not minimised. Requirements: a Chromium browser with WebGPU (on Linux via Vulkan – the
-script switches it on), a current graphics driver with Vulkan.
+M) Render manager
+Start ./rindr-render.sh --manager (with --farm if the nodes have a password). It brokers the render nodes to RINDR in an
+ordinary browser: there, Settings > Distributed Rendering > "Render manager", enter this computer's address. A firewall
+must let TCP 39841 through in the local network. More in the README.txt of the Windows version (M).
+
+Node and manager need a RINDR version that knows the Linux starter: without --base the program loads the public
+address; another one with --base <address> (e.g. your own server).
+
+Options: --base https://<other RINDR address>/ loads RINDR from there (with a link: if this computer cannot reach the
+other side's address); --gpus lists the graphics cards; --print only shows the browser command; --help.
+Browser: the first Chromium browser found, or RINDR_BROWSER=<program>.

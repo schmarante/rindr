@@ -14,6 +14,8 @@ als Render-Rechner" den Kopplungs-Link des anderen Geräts einfügen, "Öffnen" 
   B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
      Master) rendert.
 
+Ein Link einer unbekannten Adresse öffnet sich nicht selbst: RINDR übernimmt nur den Kopplungs-Code
+und öffnet ihn auf der eigenen RINDR-Adresse (--base).
 Beide Geräte im selben lokalen Netz. Schließen des letzten RINDR-Fensters beendet das Programm. Meldungen des Programms
 stehen in %LOCALAPPDATA%\RINDR-Render\log.txt (aus einer Eingabeaufforderung gestartet: dort).
 

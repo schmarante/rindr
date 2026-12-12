@@ -5,6 +5,7 @@ import { t } from '../i18n.js';
 import { INPUT } from '../ui-controls.js';
 import { LOCAL_ID, CLIENT_COLORS } from './master.js';
 import { createOffer, rtcSupported } from './rtc.js';
+import { nativeHost } from '../native/host.js';
 
 const el = (tag, cls = '', text) => {
     const e = document.createElement(tag);
@@ -102,7 +103,7 @@ function pairingBox(section, pair) {
  * (clients/windows/rindr-render.cpp, op 'open'). Not in a browser: there the link is opened in a tab of its own.
  */
 function serveBox(section) {
-    const wv = globalThis.chrome?.webview;
+    const wv = nativeHost();
     if (!wv) return;
     section.heading(t('setup.distributed.serve'));
     const link = el('input', TEXT);

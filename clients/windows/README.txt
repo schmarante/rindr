@@ -14,6 +14,8 @@ render computer", paste the other device's pairing link, "Open" (several one aft
   B) Distributed rendering (render slave): this computer renders buckets of a picture that another computer (the
      master) renders.
 
+A link of an unknown address does not open itself: RINDR takes only the pairing code and opens it
+on its own RINDR address (--base).
 Both devices in the same local network. Closing the last RINDR window ends the program. The program's messages are in
 %LOCALAPPDATA%\RINDR-Render\log.txt (when started from a command prompt: there).
 

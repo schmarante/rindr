@@ -91,6 +91,7 @@ import { icon } from './icons.js';
 import { getRuntime, claimCanvasTarget, usePlayer, currentPlayer, playerCount, addPlayer, onRendererError, onDeviceLost as onRendererLost, importTurn, importRunning,
     getAccelerator, acceleratorSetting, setAcceleratorSetting } from './runtime.js';
 import { resolveFeatures } from './player/features.js';
+import { nativeHost } from './native/host.js';
 
 // a part of the UI whose module is loaded on first use: get() → Promise of the instance (created once), now → the
 // instance if it exists already (calls that only matter for an open window)
@@ -8616,7 +8617,7 @@ export async function createPlayer(options = {}) {
         const param = new URLSearchParams(location.search).get('render-client');
         // the render manager's page (RINDR-Render.exe --manager): it brokers render nodes, renders nothing itself (also
         // without path tracing)
-        if (new URLSearchParams(location.search).has('manager') && globalThis.chrome?.webview) {
+        if (new URLSearchParams(location.search).has('manager') && nativeHost()) {
             initManager().catch(err => console.error('[Manager]', err));
             return;
         }
@@ -8768,8 +8769,8 @@ export async function createPlayer(options = {}) {
         };
         // a render node in a window of RINDR-Render.exe (--node): the viewers in the network pair through the programs –
         // offers from its program answered here; one viewer at a time (another one gets "busy" until it disconnects)
-        if (new URLSearchParams(location.search).has('node') && globalThis.chrome?.webview) {
-            const wv = globalThis.chrome.webview;
+        if (new URLSearchParams(location.search).has('node') && nativeHost()) {
+            const wv = nativeHost();
             let live = null;
             let pairing = false;   // an offer being answered: the node is taken already (a second viewer gets "busy")
             view.update({ state: 'node' });

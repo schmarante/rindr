@@ -1,33 +1,55 @@
 RINDR Render-Rechner (Linux)
 ============================
 
-rindr-render.sh macht diesen Rechner zum Render-Rechner – je nach Link, den man ihm gibt (wie RINDR-Render.exe unter
-Windows, clients/windows):
+rindr-render.sh starten (Doppelklick im Dateimanager, "Ausführen"): RINDR öffnet sich in einem eigenen Fenster – wie
+RINDR-Render.exe unter Windows (clients/windows), ohne dessen HQ-Beschleuniger. Kein Terminal nötig; Meldungen stehen in
+~/.local/share/rindr-render/log.txt (Knoten: log-node.txt, Manager: log-manager.txt), aus einem Terminal gestartet dort.
+Fehler erscheinen als Dialog. Schließen des letzten RINDR-Fensters beendet das Programm.
+Voraussetzungen: Python 3, ein Chromium-Browser mit WebGPU (unter Linux über Vulkan – das Programm schaltet es ein), ein
+aktueller Grafiktreiber mit Vulkan.
+
+Dieser Rechner als Render-Rechner für ein anderes Gerät: in RINDR Einstellungen > Distributed Rendering > "Dieser Rechner
+als Render-Rechner" den Kopplungs-Link des anderen Geräts einfügen, "Öffnen" (auch mehrere nacheinander) – oder
+./rindr-render.sh "<Link>" starten:
 
   A) Entferntes 3D-Fenster: dieser Rechner rechnet das 3D-Fenster, die Oberfläche läuft auf einem anderen Gerät und
      bekommt das Bild als Video.
   B) Verteiltes Rendern (Render-Slave): dieser Rechner rechnet Buckets eines Bildes mit, das ein anderer Rechner (der
      Master) rendert.
 
+Ein Link einer unbekannten Adresse öffnet sich nicht selbst: RINDR übernimmt nur den Kopplungs-Code
+und öffnet ihn auf der eigenen RINDR-Adresse (--base).
 Beide Geräte im selben lokalen Netz.
 
 A) Entferntes 3D-Fenster
 1. Auf dem Gerät mit der Oberfläche RINDR mit ?remote öffnen. Es erscheint "Mit dem Render-Rechner verbinden" mit einem
    Link.
-2. Hier ./rindr-render.sh starten und den Link einfügen (oder: ./rindr-render.sh "<Link>"). Ein eigenes Fenster öffnet
-   RINDR als Render-Rechner und zeigt einen Antwort-Code.
+2. Den Link in RINDR auf diesem Rechner einfügen (siehe oben). Ein eigenes Fenster öffnet RINDR als Render-Rechner und
+   zeigt einen Antwort-Code.
 3. Den Antwort-Code in der Oberfläche eintragen, "Verbinden".
 
 B) Verteiltes Rendern
 1. Auf dem Master: Einstellungen > Distributed Rendering > "Rechner koppeln …" – es erscheint ein Link (läuft der
    Master als entferntes 3D-Fenster, in den Einstellungen der Oberfläche).
-2. Hier ./rindr-render.sh mit dem Link starten. Das Fenster zeigt den Render-Client und einen Antwort-Code.
+2. Den Link in RINDR auf diesem Rechner einfügen. Das Fenster zeigt den Render-Client und einen Antwort-Code.
 3. Den Antwort-Code beim Master eintragen, "Verbinden". Beim Rendern mit "Verteilt rendern" bekommt er Buckets.
-Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – zweimal starten (eigene Profile).
+Ein Rechner kann gleichzeitig Engine (A) und Render-Slave (B) sein – beide Links einfügen.
 
-Optionen: --base https://<andere RINDR-Adresse>/ lädt die Seite von dort (wenn dieser Rechner die Adresse der anderen
-Seite nicht erreicht); --gpus listet die Grafikkarten; --print zeigt nur den Browser-Befehl. Browser: der erste
-gefundene Chromium-Browser, oder RINDR_BROWSER=<Programm>.
+R) Render-Knoten (ohne Links)
+./rindr-render.sh --node starten. Der Rechner meldet sich im Netz; RINDR-Viewer (RINDR-Render.exe oder rindr-render.sh
+ohne Argument) finden ihn von selbst und koppeln ihn: Einstellungen > Distributed Rendering > "Render-Knoten im Netz".
+Farm-Passwort: --farm <Passwort> auf den Knoten und den Viewern. Eine Firewall muss UDP und TCP 39840 im lokalen Netz
+durchlassen. Das Knoten-Fenster darf verdeckt sein, aber nicht minimiert werden.
 
-Das Fenster darf verdeckt sein, aber nicht minimiert werden. Voraussetzungen: ein Chromium-Browser mit WebGPU (unter
-Linux über Vulkan – das Skript schaltet es ein), ein aktueller Grafiktreiber mit Vulkan.
+M) Render-Manager
+./rindr-render.sh --manager starten (mit --farm, falls die Knoten ein Passwort haben). Er vermittelt die Render-Knoten
+an RINDR in einem normalen Browser: dort Einstellungen > Distributed Rendering > "Render-Manager" die Adresse dieses
+Rechners eintragen. Eine Firewall muss TCP 39841 im lokalen Netz durchlassen. Mehr dazu in der LIESMICH.txt der
+Windows-Version (M).
+
+Knoten und Manager brauchen eine RINDR-Version, die den Linux-Starter kennt: ohne --base lädt das Programm die
+öffentliche Adresse; eine andere mit --base <Adresse> (z.B. der eigene Server).
+
+Optionen: --base https://<andere RINDR-Adresse>/ lädt RINDR von dort (mit einem Link: wenn dieser Rechner die Adresse
+der anderen Seite nicht erreicht); --gpus listet die Grafikkarten; --print zeigt nur den Browser-Befehl; --help.
+Browser: der erste gefundene Chromium-Browser, oder RINDR_BROWSER=<Programm>.

@@ -6,6 +6,7 @@ import './worker-monitor.js';
 import './viewer.js';
 import './rindr-player.js';
 import { applyDom } from './i18n.js';
+import { nativeHost } from './native/host.js';
 
 // The app page (index.astro, <body data-rindr-app>): one player over the whole page. Elsewhere the same script only
 // defines <rindr-player> for the page's own elements (embedding tests, tools/player-check).
@@ -17,6 +18,9 @@ const appPage = document.body.hasAttribute('data-rindr-app');
 const params = new URLSearchParams(location.search);
 
 if (appPage) {
+    // opened by the Linux render computer starter (?bridge – native/host.js): connected from the start – the program runs
+    // as long as one of its pages is open
+    nativeHost();
     // static page texts (data-i18n in index.astro: title, preloader) in the current language
     applyDom();
     const app = document.createElement('rindr-player');

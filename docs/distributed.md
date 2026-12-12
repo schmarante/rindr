@@ -56,6 +56,8 @@ Prüfwege (echte GPU, Scratchpad): `region-test.js` (Vollbild vs. Buckets), `dis
 - **Rollen** (ein Programm, RINDR-Render.exe): Viewer (Start ohne Argument) und Render-Knoten (`--node`): ein
   Render-Client im eigenen WebView2-Fenster (`?render-client=<Rechnername>&node&native`, eigenes Profil `RINDR-Render\node`),
   rechnet mit dem Beschleuniger des Programms. Dritte Rolle: Render-Manager (`--manager`, nächster Abschnitt).
+  Unter Linux dieselben Rollen mit `clients/linux/rindr-render.sh` (ohne Beschleuniger; Seite ↔ Programm über
+  `native/host.js` – `docs/render-split.md` „Linux-Starter“).
 - **Finden** (`clients/windows/native/farm.cpp`): der Knoten beantwortet auf UDP 39840 die Suche `RINDR-FIND 1` mit
   `{ id, name, gpu, rt, locked, busy }`; der Viewer fragt alle 2 s im ganzen Netz (255.255.255.255) und bei sich selbst
   (127.0.0.1) und meldet seiner Seite die Liste (`farm.nodes`), verschwundene nach 7 s heraus.

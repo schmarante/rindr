@@ -43,6 +43,7 @@
 #include "native/manager.h"
 #include "native/json.h"
 #include <atomic>
+#include <cctype>
 #include <map>
 #include <mutex>
 #pragma comment(lib, "dxgi.lib")
@@ -177,16 +178,39 @@ int wmain(int argc, wchar_t** argv) {
         if (at != std::wstring::npos) url.erase(at);
         return url + (url.find(L'?') == std::wstring::npos ? L"?native" : L"&native") + tail;
     };
-    // a pasted line: the URL of its window and its kind (app, engine, client), or empty when it is no pairing link
+    // a RINDR address whose pages open as they are: the accelerator's origins (so.origins, ":*" any port – also
+    // --allow-origin) and the address of --base / the public one
+    auto trustedOrigin = [&](const std::wstring& origin) {
+        std::string o = narrow(origin);
+        for (auto& ch : o) ch = (char)tolower((unsigned char)ch);
+        std::string own = narrow(originOf(appBase));
+        for (auto& ch : own) ch = (char)tolower((unsigned char)ch);
+        if (o.empty() || o.find("://") == std::string::npos) return false;
+        if (o == own) return true;
+        for (std::string a : so.origins) {
+            for (auto& ch : a) ch = (char)tolower((unsigned char)ch);
+            if (a.size() > 2 && a.compare(a.size() - 2, 2, ":*") == 0) {
+                const std::string host = a.substr(0, a.size() - 2);
+                if (o == host) return true;
+                if (o.size() > host.size() + 1 && o.compare(0, host.size(), host) == 0 && o[host.size()] == ':'
+                    && o.find_first_not_of("0123456789", host.size() + 1) == std::string::npos) return true;
+            } else if (o == a) return true;
+        }
+        return false;
+    };
+    // a pasted line: the URL of its window and its kind (app, engine, client), or empty when it is no pairing link.
+    // --base: the same pairing code on the page of that address; a link of an unknown address: only its code, on the own
+    // RINDR address (a link must not open any site in a window of this program – it would reach the accelerator)
     auto pairingPage = [&](std::wstring line, const wchar_t*& kind) -> std::wstring {
         line = trim(line);
         const bool client = line.find(L"render-client") != std::wstring::npos;
         const bool engine = !client && line.find(L"engine") != std::wstring::npos;
         if ((!client && !engine) || line.find(L"#pair=") == std::wstring::npos) return L"";
         kind = client ? L"client" : L"engine";
-        if (!base.empty()) {   // the same pairing code on the page of another address
-            std::wstring b = base;
+        if (!base.empty() || !trustedOrigin(originOf(line))) {
+            std::wstring b = appBase;
             if (b.find(L'?') == std::wstring::npos) b += client ? L"?render-client" : L"?engine";
+            else if (base.empty()) b += client ? L"&render-client" : L"&engine";
             line = b + line.substr(line.find(L"#pair="));
         }
         return withNative(line);

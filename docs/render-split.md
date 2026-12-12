@@ -360,7 +360,7 @@ Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
 
 Stand Stufe 6: Render-Rechner-Starter in `clients/` – Windows `clients/windows/RINDR-Render.exe` (Quelle
 `rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset; aus WSL immer mit `clients/windows/build-wsl.sh`: `cmd.exe` baut nicht in einem WSL-Pfad, das Skript baut im Windows-Temp-Ordner (`rindr-render-build`) und legt Exe samt `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` nach `clients/windows` – ohne die Werkzeuge daneben läuft die Exe ohne Beschleuniger; Exe und Werkzeuge sind nicht in git),
-Linux `clients/linux/rindr-render.sh`; je eine `LIESMICH.txt` (deutsch) und `README.txt` (englisch, inhaltsgleich – Änderungen in beiden nachziehen). Beide nehmen den Kopplungs-Link (als Argument oder
+Linux `clients/linux/rindr-render.sh` (→ `rindr-render.py`, unten); je eine `LIESMICH.txt` (deutsch) und `README.txt` (englisch, inhaltsgleich – Änderungen in beiden nachziehen). Beide nehmen den Kopplungs-Link (als Argument oder
 eingefügt) und erkennen daran, was dieser Rechner wird: `…?engine#pair=…` die Engine eines entfernten 3D-Fensters,
 `…?render-client#pair=…` ein Render-Slave des verteilten Renderns (Link aus „Rechner koppeln …“ des Masters, auch auf der
 Oberfläche eines entfernten 3D-Fensters). Öffnen ihn in Chrome/Edge (Linux: erster Chromium-Browser, `RINDR_BROWSER`, WebGPU
@@ -370,7 +370,36 @@ Oberfläche eines entfernten 3D-Fensters). Öffnen ihn in Chrome/Edge (Linux: er
 steht das Video, wenn das Fenster verdeckt ist); listet die GPUs der Sitzung (Remotedesktop-Hinweis), Browser im
 Job-Objekt (Fenster schließen beendet alles). `--base <adresse>`: die Render-Seite von einer anderen Adresse (der
 Render-Rechner erreicht die der Oberfläche nicht immer – die Seiten sprechen nur über WebRTC); `--print` zeigt nur den
-Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server.
+Browser-Befehl (Prüfweg der Link-Erkennung). Kein Node, kein eigener Server. Links fremder Adressen (beide Starter): nur Adressen
+der Liste des Beschleunigers (`so.origins` der Exe bzw. `TRUSTED` in rindr-render.py, `:*` = jeder Port; dazu `--base` bzw.
+die öffentliche Adresse) öffnen sich, wie sie sind – sonst nimmt der Starter nur den `#pair=`-Code und öffnet ihn auf der
+eigenen RINDR-Adresse. Grund: ein untergeschobener „Kopplungs-Link“ öffnete sonst eine beliebige Seite im Fenster des
+Programms – mit Zugang zum Beschleuniger (Exe) bzw. zur Brücke samt Token und ohne Rückfrage ins lokale Netz (Linux).
+Geprüft: Linux mit `--print`, die Exe-Logik wortgleich in einem g++-Prüfprogramm (Scratchpad) – auch
+`rindr.dev.dasachtegebot.local.boese.example`, `localhost.boese.example:80`, `localhost:43x` gehen auf die eigene Adresse.
+
+**Linux-Starter** (`clients/linux/rindr-render.py`, gestartet über `rindr-render.sh`; Python 3, nur Standardbibliothek): dieselben
+Rollen wie die Exe ohne deren HQ-Beschleuniger – ohne Argument das RINDR-Fenster, ein Kopplungs-Link, `--node`, `--manager`,
+`--farm`, `--base`, `--print`, `--gpus`, `--debug-port`. Fenster sind App-Fenster eines Chromium-Browsers (Profil je Rolle
+unter `~/.local/share/rindr-render/<app|engine|client|node|manager>`). Statt des WebView2-Kanals spricht die Seite mit dem
+Programm über einen WebSocket auf 127.0.0.1 (`?bridge=<port>.<token>`, `src/scripts/native/host.js`: `nativeHost()` liefert
+`chrome.webview` oder die Brücke mit denselben Nachrichten als JSON-Text, `openChannel()` den Kanal „relay“ des Managers als
+eigenen WebSocket `/rindr-host/relay`); das Programm nimmt nur Seiten mit dem Token (Vergleich zeitkonstant) und der Herkunft eines
+geöffneten Fensters; den Token bekommen nur Fenster vertrauter RINDR-Adressen (siehe oben). Rest-Risiko: der Token steht in
+der Kommandozeile des Browsers (`ps` – andere Nutzer desselben Rechners könnten die Brücke bedienen: Fenster vertrauter
+Adressen öffnen, Knoten koppeln; keine Dateien, keine Befehle). Netz wie die Exe (UDP/TCP 39840, WebSocket 39841) – Viewer, Knoten und Manager beider Starter finden einander.
+Die App-Seite verbindet sich gleich beim Start (`app.js`): das Programm endet, wenn kein Browser-Prozess und keine Seite mehr
+da ist (nach 30 s Anlauf – ein schon laufender Browser mit demselben Profil übernimmt das Fenster, sein Prozess endet
+sofort). Doppelklick im Dateimanager: kein Terminal – Ausgabe (auch die des Browsers) nach `log.txt` bzw. `log-node.txt`/
+`log-manager.txt`, Fehler als Dialog (kdialog/zenity/notify-send); aus einem Terminal eingefügte Links öffnen weitere
+Fenster. Fallstricke: die alte Fassung fragte den Link per `read` ab – per Doppelklick ohne Terminal EOF, stiller Abbruch;
+TCP-Ports mit SO_REUSEADDR (sonst schlägt ein Neustart kurz nach einer Kopplung an TIME_WAIT fehl – einen zweiten Listener
+lässt Linux trotzdem nicht zu, ein zweiter Knoten scheitert schon am UDP-Port); `--disable-features=LocalNetworkAccessChecks`
+im eigenen Profil (die https-Seite erreicht 127.0.0.1 ohne Rückfrage). Prüfweg (Scratchpad): Schein-Browser
+(`RINDR_BROWSER`, merkt sich die URL) + Python-Clients als Seiten – Suche, Kopplung mit/ohne richtiges Farm-Passwort,
+falsches Token/Herkunft abgewiesen, „open“, Manager-Weiterleitung beider Richtungen (3 MB binär); dann Chromium headless
+(`--use-angle=vulkan`) gegen die lokale Seite: Viewer koppelt den Knoten von selbst, ein Viewer-WebSocket auf 39841 bekommt
+das „welcome“ der Manager-Seite samt Knotenliste.
 
 Shader-Cache der WebView2 (Fenster der Exe): Die Seite kompiliert den Megakernel auch selbst (~20 s, parallel zum Beschleuniger, dessen Kernel aus `%LOCALAPPDATA%\RINDR-Render\kernels` in ~0,3 s kommt; HQ wartet nicht darauf – unten „Megakernel der Exe zuerst“). Chromium hält den WebGPU-Cache im GPU-Prozess im Speicher (6 MB; der Schalter für die Größe erreicht den GPU-Prozess nicht) und füllt ihn beim Start vom Plattencache, neueste Einträge zuerst – ist die Platte größer als der Speicher, verdrängen die alten die neuesten: jeder Start kompilierte den aktuellen Megakernel neu (je Variante ~1,1 MB). Darum startet die Exe die WebView2 mit `--enable-features=AggressiveShaderCacheLimits` (Speicher 12 MB) und `--gpu-disk-cache-size-kb=3072` (Platte 6 MB): die Platte verdrängt die ältesten, alles darauf passt in den Speicher – die zuletzt benutzten ~4–5 Kernel-Varianten kommen nach einem Neustart aus dem Cache (geprüft: 7 Varianten, Neustart → die neuesten 4 ohne Kompilieren, fertig nach 5–8 s statt ~21 s). Verworfen: nur `--gpu-disk-cache-size-kb` groß (Platte wächst, Speicher bleibt 6 MB – noch mehr verloren), `--gpu-program-cache-size-kb` (gilt nur für GL-Programme). Im Browser ohne Exe gilt Chromiums Voreinstellung.
 
