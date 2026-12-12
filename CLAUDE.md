@@ -107,7 +107,7 @@ Fertiges HDRI laden oder eigene Varianten der prozeduralen HDRIs anlegen (Vorlag
 
 ## Projektstand
 
-**Stack:** Astro 7 + Tailwind 4, npm (`npm run build` → `dist/`, DDEV-Docroot `dist`). Reine statische Seite ohne Server-Code (KI läuft im Browser). three ^0.187 (WebGPU), three-mesh-bvh 0.10.1, three-gpu-pathtracer 0.0.31 (WebGPU; Anpassungen `docs/pathtracer.md`), oidn-webgpu 0.7.1, @pmndrs/upscaler ^0.2 (gepinnt), earcut (lil-gui steht noch in package.json, wird nicht mehr benutzt).
+**Stack:** Astro 7 + Tailwind 4, npm (`npm run build` → `dist/`, DDEV-Docroot `dist`). Reine statische Seite ohne Server-Code (KI läuft im Browser). three ^0.187 (WebGPU), three-mesh-bvh 0.10.1, three-gpu-pathtracer 0.0.31 (WebGPU; Anpassungen `docs/pathtracer.md`), oidn-webgpu 0.7.1, @pmndrs/upscaler ^0.2 (gepinnt), earcut (lil-gui steht noch in package.json, wird nicht mehr benutzt). `overrides` in package.json: `css-what` ^8.1.0 (Sicherheitslücken in 7.x, kommt über astro → svgo nur beim Build; svgo 4.1.0 verlangt noch ^7 – entfernen, sobald svgo es selbst kann; geprüft: Build byte-gleich).
 
 **Build und Pfade:** Unterverzeichnis auf dem Server: `BASE_PATH=/rindr/ npm run build` (`base` in astro.config.mjs; Laufzeitpfade über `import.meta.env.BASE_URL` bzw. relativ; URL mit Schrägstrich am Ende aufrufen). Absolute Social-Preview-Links über `SITE_URL` in `.env` (siehe `.env.example`; astro.config liest `.env` per `loadEnv`). Pfade im HTML über `base` (auch Icons/Manifest; Manifest-Icons relativ).
 
