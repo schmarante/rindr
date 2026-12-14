@@ -120,10 +120,10 @@
 
 								}
 
-								// scattering event – cloud (its albedo, Henyey-Greenstein) or splats (baked: their colour reaches the eye,
-								// the path ends; relit: albedo = colour or override material, isotropic)
+								// scattering event – cloud (its albedo, two Henyey-Greenstein lobes) or splats (baked: their colour reaches
+								// the eye, the path ends; relit: albedo = colour or override material, isotropic); phase ( g1, g2, share of g2 )
 								vmPos = vmPos + vmDir * vmT;
-								var vmG = ${ __VOL.cloudG };
+								var vmPh = ${ __VOL.cloudPhase };
 								if ( vmKind > 2.5 ) {
 
 									// grid volume (smoke, cloud, fire): emission of the collision (σa / σt × Le – collision estimator), then
@@ -131,7 +131,7 @@
 									let vmGs = u32( vmSlot );
 									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __VOL.gridEmit }( vmGs, vmPos ), bounce ), 0.0 );
 									throughputColor *= ${ __VOL.gridAlbedo }( vmGs );
-									vmG = ${ __VOL.gridG }( vmGs );
+									vmPh = vec3f( ${ __VOL.gridG }( vmGs ), 0.0, 0.0 );
 
 								} else if ( vmKind > 1.5 ) {
 
@@ -151,7 +151,7 @@
 									}
 									resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __SPLAT.glow }, bounce ), 0.0 );
 									throughputColor *= min( vmSa, vec3f( 0.98 ) );
-									vmG = 0.0;
+									vmPh = vec3f( 0.0 );
 
 								} else {
 
@@ -176,7 +176,7 @@
 									vmRng = vmRng * 747796405u + 2891336453u;
 									let vmU3 = ${ __CLOUD.pcg }( vmRng );
 									let vmLight = ${ sampleLightFn }( vmPos, vec4f( vmU0, vmU1, vmU2, vmU3 ) );
-									let vmPhase = ${ __CLOUD.pdfHG }( dot( vmDir, vmLight.direction ), vmG );
+									let vmPhase = ${ __CLOUD.phasePdf }( dot( vmDir, vmLight.direction ), vmPh );
 									if ( vmLight.pdf > 0.0 && vmPhase > 0.0 ) {
 
 										//@glass-shadow vmPos | vmLight.direction | vmLight.dist | vmLight.direction | false
@@ -199,8 +199,8 @@
 								let vmH0 = ${ __CLOUD.pcg }( vmRng );
 								vmRng = vmRng * 747796405u + 2891336453u;
 								let vmH1 = ${ __CLOUD.pcg }( vmRng );
-								let vmNewDir = ${ __CLOUD.sampleHG }( vmDir, vmG, vec2f( vmH0, vmH1 ) );
-								scatterPdf = ${ __CLOUD.pdfHG }( dot( vmDir, vmNewDir ), vmG );
+								let vmNewDir = ${ __CLOUD.phaseSample }( vmDir, vmPh, vec2f( vmH0, vmH1 ) );
+								scatterPdf = ${ __CLOUD.phasePdf }( dot( vmDir, vmNewDir ), vmPh );
 								minPdf = min( minPdf, scatterPdf );
 								vmDir = vmNewDir;
 

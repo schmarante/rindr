@@ -8554,7 +8554,7 @@ export async function createPlayer(options = {}) {
             : lens.style.animated ? 'style' : splatMesh?.reveal?.active ? 'reveal'
             : !preloaderGone ? 'preloader' : optimizeWait ? 'optimize' : frameRaster && (!batcher.synced || batcher.pending) ? 'batcher'
             : graphApplier.pending.size || graphApplier.waiting.size || graphApplier.baking.size || graphApplier.previewing ? 'bake' : screenFade.active ? 'transition'
-            : pathTracing._dragging ? 'drag' : frameRaster && rasterAO.on && rasterAO.dirty ? 'ao' : splatEnv.busy ? 'splats' : null;
+            : pathTracing._dragging ? 'drag' : frameRaster && rasterAO.on && rasterAO.dirty ? 'ao' : splatEnv.busy ? 'splats' : clouds.busy ? 'clouds' : null;
     }
     // until the raster picture is settled (fades, flights, baking done – a few frames in a row), at most maxMs
     async function rasterSettled(maxMs = 5000) {

@@ -3,7 +3,7 @@
 //  - a ray hitting a cloud proxy (ptVolume 3) walks through the volume: free flights by delta tracking (majorant =
 //    the material's σ, density ≤ 1), at every scattering event next event estimation (one light or the environment,
 //    transmittance through clouds and glass by the glass-shadow snippet, MIS with the phase function) and a new
-//    direction from Henyey-Greenstein; leaving the box or reaching a surface inside continues the normal path.
+//    direction from the phase function (two Henyey-Greenstein lobes, CLOUD_PHASE); leaving the box or reaching a surface inside continues the normal path.
 //    Without any scattering the ray counts like a transparent pass (the background behind stays the background).
 //  - shadow rays (glass-shadow.js) take the transmittance through the box (marched, jittered).
 //  - density: the same lookups as the raster (field atlas + tiling noise, clouds.js) – must match densityAt there.
@@ -11,7 +11,7 @@
 //    glass-shadow.js
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { texture3D, sampler } from 'three/tsl';
-import { CLOUD_TEXTURES, CLOUD_SIGMA, CLOUD_NOISE, CLOUD_REACH, EROSION } from './clouds.js';
+import { CLOUD_TEXTURES, CLOUD_SIGMA, CLOUD_NOISE, CLOUD_WARP, CLOUD_REACH, EROSION, CLOUD_PHASE } from './clouds.js';
 import { FIELD_RES, FIELD_RANGE } from './cloud-field.js';
 
 const f = v => (Number.isInteger(v) ? `${v}.0` : String(v));
@@ -36,8 +36,10 @@ const DENSITY = wgslTagFn/* wgsl */`
         let reach = puff * ${ f(CLOUD_REACH) };
         let coverage = clamp( ( reach - ${ FIELD }( local, slot ) ) / reach, 0.0, 1.0 );
         let q = world / scale;
-        let billow = textureSampleLevel( ${ noiseNode }, ${ sampler(noiseNode) }, q * ( ${ f(CLOUD_NOISE.billow) } / puff ) + vec3f( 0.13, 0.71, 0.37 ), 0.0 ).r;
-        let wisp = textureSampleLevel( ${ noiseNode }, ${ sampler(noiseNode) }, q * ( ${ f(CLOUD_NOISE.wisp) } / puff ), 0.0 ).g;
+        let bend = textureSampleLevel( ${ noiseNode }, ${ sampler(noiseNode) }, q * ( ${ f(CLOUD_NOISE.warp) } / puff ) + vec3f( 0.41, 0.17, 0.89 ), 0.0 ).gba - vec3f( 0.5 );
+        let b = textureSampleLevel( ${ noiseNode }, ${ sampler(noiseNode) }, q * ( ${ f(CLOUD_NOISE.billow) } / puff ) + vec3f( 0.13, 0.71, 0.37 ) + bend * ${ f(CLOUD_WARP.billow) }, 0.0 );
+        let billow = b.r;
+        let wisp = textureSampleLevel( ${ noiseNode }, ${ sampler(noiseNode) }, q * ( ${ f(CLOUD_NOISE.wisp) } / puff ) + ( b.gba - vec3f( 0.5 ) ) * ${ f(CLOUD_WARP.wisp) }, 0.0 ).g;
         let lo1 = min( ( 1.0 - billow ) * ${ f(EROSION.billow) }, 0.999 );
         let d = clamp( ( coverage - lo1 ) / ( 1.0 - lo1 ), 0.0, 1.0 );
         let lo2 = wisp * ${ f(EROSION.wisp) };
@@ -107,4 +109,37 @@ const PDF_HG = wgslTagFn/* wgsl */`
     }
 `;
 
-export const CLOUD_PT = { density: DENSITY, gap: GAP, boxExit: BOX_EXIT, pcg: PCG, sampleHG: SAMPLE_HG, pdfHG: PDF_HG, sigma: CLOUD_SIGMA };
+// phase function of a medium as a mixture of two Henyey-Greenstein lobes ph = ( g1, g2, share of g2 ) – the cloud's
+// (CLOUD_PHASE: broad + narrow forward lobe), grid volumes and splats one lobe (share 0): pdf, and a direction (the lobe
+// picked by u.x, which is then stretched back to [0, 1))
+const PHASE_PDF = wgslTagFn/* wgsl */`
+    fn rindrPhasePdf( c: f32, ph: vec3f ) -> f32 {
+
+        var p = ${ PDF_HG }( c, ph.x );
+        if ( ph.z > 0.0 ) {
+
+            p = mix( p, ${ PDF_HG }( c, ph.y ), ph.z );
+
+        }
+        return p;
+
+    }
+`;
+const PHASE_SAMPLE = wgslTagFn/* wgsl */`
+    fn rindrPhaseSample( dir: vec3f, ph: vec3f, u: vec2f ) -> vec3f {
+
+        if ( u.x < ph.z ) {
+
+            return ${ SAMPLE_HG }( dir, ph.y, vec2f( u.x / ph.z, u.y ) );
+
+        }
+        return ${ SAMPLE_HG }( dir, ph.x, vec2f( ( u.x - ph.z ) / ( 1.0 - ph.z ), u.y ) );
+
+    }
+`;
+const CLOUD_PHASE_WGSL = `vec3f( ${f(CLOUD_PHASE.g)}, ${f(CLOUD_PHASE.sharp)}, ${f(CLOUD_PHASE.sharpWeight)} )`;
+
+export const CLOUD_PT = {
+    density: DENSITY, gap: GAP, boxExit: BOX_EXIT, pcg: PCG, sampleHG: SAMPLE_HG, pdfHG: PDF_HG, sigma: CLOUD_SIGMA,
+    phasePdf: PHASE_PDF, phaseSample: PHASE_SAMPLE, phase: CLOUD_PHASE_WGSL,
+};
