@@ -387,8 +387,7 @@ export class PathTracingView {
         Promise.resolve(promise).catch(() => {}).finally(() => this._compileJobs.delete(job));
     }
 
-    /** Prepare a new environment in advance – nothing to do any more: the library builds its importance-sampling
-     *  table on the GPU (three-gpu-pathtracer 0.0.29+); kept for its callers (resolves at once) */
+    /** Prepare a new environment in advance – a no-op: the library builds its importance-sampling table on the GPU */
     prepareEnvironment() {
         return Promise.resolve();
     }

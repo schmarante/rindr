@@ -1,4 +1,4 @@
-// service.h – the accelerator protocol on the GPU of this computer.
+// service.cpp – the accelerator protocol on the GPU of this computer.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>

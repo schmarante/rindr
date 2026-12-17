@@ -756,7 +756,6 @@ export async function createPlayer(options = {}) {
     // player in the Default view leaves them out (~420 KB): HQ (key 3) then loads them first (docs/player.md "schlank")
     if (APP_MODE || !playerEl || options.mode === 'hq') (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(() => {
         pathTracing.load().catch(err => console.warn('[Pathtracer] preload failed:', err));
-        pathTracing.prepareEnvironment(scene.environment);   // importance-sampling table in a worker
     }, { timeout: 4000 });
 
     // GPU errors (e.g. model too large for the buffer limits): switch path tracing off instead of
