@@ -1,6 +1,6 @@
-# Aufteilung Oberfläche / Rendering / Bucket-Rendering (Plan, Branch `render-split`)
+# Aufteilung Oberfläche / Rendering / Bucket-Rendering
 
-Ziel: RINDR läuft in drei Teilen, die im selben Browser oder auf verschiedenen Rechnern laufen können.
+RINDR läuft in drei Teilen, die im selben Browser oder auf verschiedenen Rechnern laufen können.
 
 | Teil | Inhalt |
 |---|---|
@@ -10,7 +10,7 @@ Ziel: RINDR läuft in drei Teilen, die im selben Browser oder auf verschiedenen 
 
 Betriebsarten (alle aus demselben Code):
 
-1. **Alles lokal** – wie heute.
+1. **Alles lokal** – Oberfläche, Engine und HQ in einem Tab.
 2. **Lokale Vorschau + entfernte Buckets** – Oberfläche und Engine lokal, Endbilder (EXR/PSD/PNG) über Render-Clients.
 3. **Lokale Oberfläche + entferntes 3D-Fenster** – die Engine läuft auf dem Render-Rechner (alle Darstellungsarten),
    das 3D-Fenster kommt als Video, die Oberfläche bleibt lokal und scharf; keine GPU auf dem Gerät nötig.
@@ -21,34 +21,22 @@ keine zweite Version der Oberfläche.
 
 ## Ist-Stand (Analyse)
 
-- `viewer.js` `createPlayer` (≈ 9000 Zeilen, ≈ 400 innere Funktionen) ist eine Closure ohne Schicht zwischen
-  Oberfläche und Engine. Abschnitte: Engine (Szene, Renderer, Batcher, Schatten, Pathtracer, Umgebung, Materialien,
-  Import, `setViewMode`, Render-Loop), Oberfläche (Status/Fortschritt, HQ-Status `#pt-status*`, Drop-Overlay, Setup,
-  Werkzeugleiste, Dialoge), gemischt (Properties-Kontext, Szenen-Graph, Picking + Quad-Menü, Tasten, Distributed).
-- **Hauptblocker** (in dieser Reihenfolge):
-  1. Auswahl und Scene-Graph-Einträge halten lebende `THREE.Object3D` (`entry.object`); fast jedes Oberflächen-Modul
-     nimmt oder liefert solche Objekte.
-  2. `SceneGraph` ist keine reine Ansicht: schaltet `object.visible`, läuft über `parent/children`, hält Sperren,
-     Gelöscht/Versteckt-Zustand (den scene-state.js und host-api lesen).
-  3. `PropertiesPanel` verändert Lichter, Kamera, Umgebung, Schnittebene, DOF, Objektiv-Effekte direkt am Objekt.
-  4. GPU-Arbeit in Oberflächen-Modulen: `MaterialThumbs` (Kugel mit dem echten Renderer + Readback),
-     Bibliotheks-Vorschau (`graphApplier.applyNow`), Node-Vorschau (`previewNode`), HDRI-Editor erzeugt `DataTexture`,
-     Umgebungs-Vorschau liest `texture.image.data`.
-  5. `history.js`: Schritte sind Closures – Rückgängig bleibt in der Engine, die Oberfläche bekommt nur Labels.
-  6. Render-Loop ruft Oberfläche (`viewCube.update(camera)`, HQ-Status) direkt.
-- **Vorhandene Ansätze für das Protokoll:** `player/host-api.js` (Teile per Pfad aus `part-paths.js`, Methoden +
-  Ereignisse), `player/frame.js`/`frame-proxy.js` (funktionierendes RPC über postMessage: Aufruf/Antwort/Ereignis,
-  Whitelist, Blobs), `scene-state.js` (`captureState`/`applyState` = kompletter Zustand als JSON), Setup-Bindungen
-  (`get`/`set` auf `pathTracing.*` – fast 1:1 `getOption`/`setOption`), die API-Objekte `lightApi`, `cameraViewApi`,
-  `morphApi`, `skeletonApi`, `hdriApi`, `uvMapping`, `volumes`, `partQuality` (schon befehlsförmig, nur mit Objekten
-  statt IDs), `distributed/protocol.js` (Transporte: BroadcastChannel, WebRTC-Datenkanal mit Binärteilen, Hub).
-- **Bucket-Client** ist heute die ganze App mit `?render-client`; `loadScene` → `openSceneFile`, `renderRegion` →
-  `ensurePathTracer` → `setViewMode('hq')`. Szenen-Wiederherstellung und HQ-Aufbau müssen aus `viewer.js` heraus,
-  damit eine Engine ohne Oberfläche Buckets rendern kann.
+- `viewer.js` `createPlayer` (≈ 9400 Zeilen) ist eine Closure; Oberfläche und Engine trennen die Module unten und der
+  Port `toUi`. Hindernisse der Aufteilung (aufgelöst in den Stufen 1–3): Auswahl und Scene-Graph-Einträge hielten lebende
+  `THREE.Object3D`; `SceneGraph` schaltete Sichtbarkeit und hielt Sperren/Gelöscht; das Eigenschaften-Panel änderte
+  Lichter, Kamera, Umgebung … direkt am Objekt; GPU-Arbeit in Oberflächen-Modulen (Material-Kugeln, Bibliotheks-, Node-,
+  Umgebungs-Vorschau, HDRI-Editor); die Render-Loop rief die Oberfläche direkt. `history.js`: Schritte sind Closures –
+  Rückgängig bleibt in der Engine, die Oberfläche bekommt nur Labels.
+- **Grundlagen des Protokolls:** `player/host-api.js` (Teile per Pfad aus `part-paths.js`, Methoden + Ereignisse),
+  `player/frame.js`/`frame-proxy.js` (RPC über postMessage: Aufruf/Antwort/Ereignis, Whitelist, Blobs), `scene-state.js`
+  (`captureState`/`applyState` = kompletter Zustand als JSON), Setup-Bindungen (`get`/`set` auf `pathTracing.*` per
+  Name), die API-Objekte `lightApi`, `cameraViewApi`, `morphApi`, `skeletonApi`, `hdriApi`, `uvMapping`, `volumes`,
+  `partQuality` (befehlsförmig), `distributed/protocol.js` (Transporte: BroadcastChannel, WebRTC-Datenkanal mit
+  Binärteilen, Hub).
 
 ## Stufen
 
-Jede Stufe auf dem Branch in kleinen Schritten, Verhalten unverändert, geprüft mit `tools/player-check` (run.js,
+Jede Stufe in kleinen Schritten ohne Verhaltensänderung, geprüft mit `tools/player-check` (run.js,
 multi.js, api.js …) und Bildvergleichen vorher/nachher.
 
 **Stufe 0 – Engine-Kern herauslösen (ohne Verhaltensänderung).** `viewer.js` in Engine (`engine/…`) und
@@ -59,8 +47,7 @@ Stand Stufe 0: Oberflächen-Module `ui/hq-status.js`, `ui/status-line.js`, `ui/d
 (Pathtracer-Einstellungen per Name, `PT_OPTIONS` in viewer.js), `ui/keys.js` (Taste → Befehlsname, `keyCommands`);
 Engine-Module `engine/environment.js` (Umgebungs-Objekt, meldet die Statustext-Farbe per `onBackdrop`),
 `engine/env-preview.js`; Port Engine → Oberfläche `toUi` in viewer.js (Darstellungsart, Einstellungen neu lesen,
-Kamera für den View-Cube). Offen für später: die übrigen direkten Aufrufe der Engine in die Oberfläche hängen fast alle
-an Scene Graph (≈ 80) und Eigenschaften-Panel (≈ 55) – Stufe 1.
+Kamera für den View-Cube).
 
 **Stufe 1 – IDs statt Objekte.** Einträge, Lichter, Kameras über stabile IDs (Pfade/Schlüssel wie `part-paths.js`
 und scene-state); Scene Graph als reine Ansicht eines Baum-Schnappschusses (Sichtbarkeit, Sperren, Gelöscht in der
@@ -81,7 +68,7 @@ UV-Mapping, Instanzen (`byKey` – Schnittstellen, die einen Eintrag nehmen, üb
 wenn ihr Schlüssel passt – Mehrfachauswahl, mehrere Kameras –, sonst der Scene Graph), Volumen (Liste `{ name, look }`,
 Ändern per Index), Sperren, Ausgeblendet, fehlende Modelle, BIM, Splats.
 Material-Panel: bekommt die Material-IDs der Auswahl (`selectionMaterials()` in viewer.js; `setSelection(ids)`, `refresh(ids)`, `hasSelection()`), kein 3D-Objekt. View-Cube: View-Matrix als Zahlen (`toUi.view`), Klick liefert die Richtung als Array. IES-Editor: arbeitet mit dem Licht-Schlüssel (`open(key)`, Hooks per Schlüssel über `lightByKey`).
-Offen in Stufe 1: viewer.js selbst greift noch über Einträge auf den Scene Graph zu (Auswahl, Sichtbarkeit, Sperren).
+Offen: viewer.js selbst greift noch über Einträge auf den Scene Graph zu (Auswahl, Sichtbarkeit, Sperren).
 
 **Stufe 2 – Vorschauen in die Engine.** Material-Kugeln, Bibliotheks-Vorschau, Node-Vorschau, Umgebungs-Vorschau
 rendert die Engine und liefert Bilder; HDRI-Editor schickt Pixel statt Texturen.
@@ -100,10 +87,10 @@ dunkle Schrift) samt den Timern kurzer Meldungen liegt in `engine/status.js`; je
 über `toUi.status(state, part)` an `ui/status-line.js` (zeichnet nur). Die Engine fragt ihren eigenen Zustand
 (`status.progressVisible()`/`progressLabel()` – HQ-Status, Gras/Haar-Fortschritt), nicht mehr die Seite. `toUi` entsteht
 früh (Statuszeile) und wird weiter unten um Darstellungsart, Einstellungen und Kamera ergänzt. Alle Meldungen der Engine
-an die Oberfläche laufen über `toUi` – die Liste dort ist das spätere Protokoll: `status`, `hq.*` (Pathtracing-/
+an die Oberfläche laufen über `toUi` – die Liste dort ist das Protokoll des entfernten 3D-Fensters (Stufe 4): `status`, `hq.*` (Pathtracing-/
 Verteilt-Status), `tree` (Scene-Graph-Zeilen neu), `panel` (Eintrag als reine Daten), `cameraValues`, `focusValues`,
-`viewState`, `environmentPreview`, `selectionMaterials`, `openMaterial`, `mode`, `settings`, `view`. Offen: Fenster mit
-eigener Logik (Asset-Fenster, HDRI-/IES-/Node-Editor, Dialoge/Hinweise) werden noch direkt aufgerufen.
+`viewState`, `environmentPreview`, `selectionMaterials`, `openMaterial`, `mode`, `settings`, `view`; Fenster mit
+eigener Logik (Asset-Fenster, HDRI-/IES-/Node-Editor, Dialoge/Hinweise) ebenso (Stufe 4).
 
 **Stufe 4 – Entferntes 3D-Fenster (Betriebsart 3).** Engine-Seite ohne Oberfläche (`?engine`), Oberflächen-Seite
 verbindet sich (Kopplung wie beim verteilten Rendern); Befehle/Zustand über den Datenkanal, 3D-Fenster als Video
@@ -148,7 +135,6 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   fragt – mit `captureStream` hängt es, mit `VideoFrame` nicht). Der Hardware-Encoder steigt beim Start ein-, zweimal aus
   („Encoding error“, während die Engine ihren Pathtracer kompiliert): sofort neu eingerichtet, still (`debugLog`); erst ab
   dem vierten Mal Warnung und Software.
-  Die Oberfläche begrenzt das Pixelverhältnis auf ≤ 1920 × 1080 (hochkant 1080 × 1920 – Grenze des Hardware-Encoders).
 - `remote/ui-client.js` (Oberfläche; `rindr-player.js` mit `remoteUi` statt `createPlayer`): Statuszeile, HQ-Status,
   Darstellungsarten, View-Cube, Scene Graph (Zeilen asynchron – `SceneGraphView.render` nimmt auch ein Promise), Tasten,
   Datei-Drop, 3D-Bereich (Video + Eingaben, Zeigerbewegungen je Bild zusammengefasst).
@@ -201,7 +187,7 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   Datei-Kanal hält höchstens 1 MB im Puffer (`channelTransport(…, { buffer })`): die Kanäle teilen sich den Weg, was in
   einem wartet, geht vor die Nachrichten der anderen – mit 8 MB wartete ein Klick während des Hochladens 3,4 s, mit 1 MB
   0,5 s. Fallstrick: der HQ-Status ging jedes Bild an die Oberfläche (ohne Bildratenbremse ~3000 Nachrichten/s, ~1 MB/s)
-  – die Datei in der Gegenrichtung kam kaum durch (2 MB in 40 s). Jetzt nur bei Änderung, neue Phase sofort, Fortschritt
+  – die Datei in der Gegenrichtung kam kaum durch (2 MB in 40 s). Darum nur bei Änderung, neue Phase sofort, Fortschritt
   höchstens alle 100 ms (`THROTTLED` in engine-host.js; ein neues `hello` bekommt ihn trotzdem). Ohne `how` (Datei-Dialog)
   kommt `null` über den Kanal – `openFiles(files, how ?? undefined)`. Geprüft (`remote-upload-test.cjs`: gekoppelt wie
   zwei Rechner, Bytes je Kanal auf beiden Seiten gezählt): 19 MB in ~2 s übertragen, IFC geladen.
@@ -226,17 +212,16 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
 - Tiefenschärfe von der Oberfläche geprüft (`remote-dof-test.cjs`): Kamera im Scene Graph der Oberfläche, DOF an, Blende,
   Autofokus aus, Fokus per Klick ins Modell, Drehpunkt, Schärfe-Regler, 0 getippt → 1 mm; HQ-Bild mit Unschärfe.
 - Bibliothek: die Kategorien lädt eine Seite erst beim ersten Blick auf die Bibliothek (`loadLibraryPresets`) – die
-  Bibliothek zeigt nur die Oberfläche, die Engine kannte sie nie. Ihre Vorschauen (Holz, Kristallglas …: nur der
-  CSS-Ersatz mit Glanzpunkt, „Material thumbnail failed“) und das Übernehmen in die Szene (Doppelklick: nichts angelegt)
-  scheiterten; nur die Grund-Presets gingen. Jetzt lädt die Engine sie, wenn ein Preset fehlt
-  (`engine/material-previews.js` `source`, engine-host `fromLibrary`); die Material-Befehle laufen dafür nacheinander
-  (ein Befehl direkt nach dem Übernehmen gilt diesem Material). Geprüft (`remote-library-test.cjs`): Holz 13/13
-  sichtbare Kacheln mit Bild (vorher 0), Glas 13/13 (vorher 7), „Eiche geölt“ per Doppelklick mit Graph angelegt.
+  Bibliothek zeigt nur die Oberfläche. Fehlt der Engine ein Preset (Vorschau, Übernehmen per Doppelklick), lädt sie die
+  Kategorien selbst (`engine/material-previews.js` `source`, engine-host `fromLibrary`) – sonst nur CSS-Ersatz statt
+  Vorschau und nichts angelegt; die Material-Befehle laufen dafür nacheinander (ein Befehl direkt nach dem Übernehmen
+  gilt diesem Material). Geprüft (`remote-library-test.cjs`): Holz 13/13 sichtbare Kacheln mit Bild, Glas 13/13,
+  „Eiche geölt“ per Doppelklick mit Graph angelegt.
 - Regler auf der Oberfläche (`remotePanelCtx` in ui-client.js): je Feld höchstens ein Schreiben unterwegs, ein neuer Wert
   ersetzt den wartenden (Schlüssel: Pfad + Felder des Patches – ein anderes Feld ist ein eigenes Schreiben); danach
-  höchstens eine Runde Neu-Lesen gleichzeitig, eine weitere, wenn inzwischen geschrieben wurde. Vorher ging jeder
-  Reglerschritt einzeln hinaus und danach jedes Mal alle Werte neu: die Engine zeigte die Drehung des HDRI sofort, die
-  Oberfläche Sekunden später. Gemessen (`remote-lag-test.cjs`, HDRI-Drehung 3 s über das Panel, gekoppelt wie zwei
+  höchstens eine Runde Neu-Lesen gleichzeitig, eine weitere, wenn inzwischen geschrieben wurde. Grund: ging jeder
+  Reglerschritt einzeln hinaus und danach jedes Mal alle Werte neu, zeigte die Oberfläche die Drehung des HDRI Sekunden
+  nach der Engine. Gemessen (`remote-lag-test.cjs`, HDRI-Drehung 3 s über das Panel, gekoppelt wie zwei
   Rechner; misst je Bild Kodieren → Decoder der Oberfläche → dekodiert und den Drehwert der Engine mit Zeit): jeder
   Schritt auf der Engine ≈ 30 ms nach dem Senden, der letzte 24 ms nach dem letzten; Bild unterwegs 11 ms (Raster) bzw.
   30 ms (HQ beim Ziehen – Bewegungsvorschau), Dekodieren 1–2 ms. Was die Oberfläche nach dem Loslassen noch an
@@ -244,11 +229,11 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   `drawImage`/`VideoFrame` der WebGPU-Leinwand außerhalb des Animations-Takts liefert immer dasselbe Bild; Reglerwerte
   außerhalb seines Bereichs bleiben am Anschlag.
 - Bildqualität des Videos: (1) Farbraum – die Oberfläche bekommt die Decoder-Konfiguration, wie der Encoder sie meldet
-  (`meta.decoderConfig` mit dem ersten Paket: Farbraum-Matrix, Wertebereich; nur bei Änderung erneut), vorher nur Format
-  und Größe: der Decoder rechnete YUV mit anderen Annahmen zurück, das Bild war heller und blasser (wirkte „stark
+  (`meta.decoderConfig` mit dem ersten Paket: Farbraum-Matrix, Wertebereich; nur bei Änderung erneut); mit nur Format
+  und Größe rechnet der Decoder YUV mit anderen Annahmen zurück, das Bild wird heller und blasser (wirkt „stark
   komprimiert“). Gemessen am selben Bild (Eingang Encoder ↔ Ausgang Decoder, `remote-orbit-test.cjs`, beim Drehen in HQ):
-  26,3 → 41,8 dB. (2) Ratensteuerung – der Hardware-H.264-Encoder nutzte mit seiner eigenen Steuerung nur einen Bruchteil
-  der Rate (Drehen: 1,4–9 von 26 Mbit/s); jetzt feste Quantisierung je Bild (`bitrateMode: 'quantizer'`, `avc.quantizer`),
+  41,8 dB statt 26,3 dB. (2) Ratensteuerung – der Hardware-H.264-Encoder nutzt mit seiner eigenen Steuerung nur einen Bruchteil
+  der Rate (Drehen: 1,4–9 von 26 Mbit/s); darum feste Quantisierung je Bild (`bitrateMode: 'quantizer'`, `avc.quantizer`),
   hier gesteuert: Ziel-Rate = Basis × Faktor (0,25–3, beginnt bei 1,5; voller Kanal −30 %, sonst +10 %/s), QP 18–44
   (gröber über dem Ziel oder bei vollem Kanal, sofort +2 bei einem Bild über dem Doppelten seines Anteils – Bewegung nach
   Standbild –, feiner nur wenn Bilder fließen und klein sind). 41,8 dB bei ≈ 19–36 Mbit/s gegen 38,9 dB bei 8,7 Mbit/s
@@ -266,17 +251,16 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
   teilen dort einen Renderer-Prozess, die Drossel bremst beide).
 - Mauszeiger: die Engine meldet den Zeiger ihrer Leinwand (`cursor`, z.B. Fadenkreuz bei Fokus/Licht per Klick), das
   Video der Oberfläche übernimmt ihn (`remote-hidpi-test.cjs`).
-- HiDPI: die Oberfläche fordert ihr Pixelverhältnis an, bis zur Grenze des Hardware-Encoders der Engine
-  (`hardwareVideoLimit`, mit `hello`). Chrome auf Windows kodiert H.264/HEVC in Hardware nur bis 1080p (die Karte könnte
-  mehr) – darüber nur Software. Gemessen (wechselndes Bild): 1080p Hardware 20 ms je Bild, Software 1080p 38 ms, 1440p
-  68 ms, 4K 145 ms. Darum bleibt das Video bis 1080p; offen: scharfes Standbild in voller Auflösung, wenn die Kamera ruht
-  (Software, einzelnes Schlüsselbild), oder Kacheln ≤ 1080p mit mehreren Hardware-Encodern.
+- HiDPI (Pixelverhältnis und Format siehe `remote/video.js` oben): Kodieren gemessen (wechselndes Bild) – 1080p
+  Hardware 20 ms je Bild, Software 1080p 38 ms, 1440p 68 ms, 4K 145 ms; darum sinkt der Faktor, wenn der
+  Software-Encoder nicht nachkommt. Offen: scharfes Standbild in voller Auflösung, wenn die Kamera ruht (einzelnes
+  Schlüsselbild).
 - Offen (Browser): neben einer Engine-Seite im selben Browser-Prozess wird bei anderen Seiten kein asynchrones Kompilieren
   mehr fertig (eine frische Seite: Adapter und Gerät ja, `createComputePipelineAsync` nie – auch ohne Oberfläche und Video;
   neben einer App-Seite nicht). Ein Render-Client-Tab neben der Engine hing deshalb beim Laden der Szene (Node-Graphen
   backen). Ursache nicht weiter eingegrenzt (Szenen-Zustand identisch, Ruhezustand gleich). Darum: kein „Client-Tab öffnen“
   auf der Oberfläche; Render-Slaves laufen in einem eigenen Browser-Prozess (`clients/`: eigenes Profil) oder auf einem
-  anderen Rechner – geprüft mit `remote-slave-test.cjs` (`SLAVE_PORT`: Slave in einer zweiten Chrome-Instanz): Kopplung über
+  anderen Rechner – geprüft mit `remote-slave-test.cjs` (Slave in einer zweiten Chrome-Instanz): Kopplung über
   die Einstellungen der Oberfläche, 77/77 Buckets vom Slave, PNG auf der Oberfläche.
 - Fallstrick: die Engine-Seite muss sichtbar sein – ein Hintergrund-Tab (oder minimiertes Fenster) zeichnet keine Bilder,
   es kommt kein Video (im Test: Engine in eigenem Fenster, `Target.createTarget` mit `newWindow`). Für einen
@@ -349,17 +333,17 @@ verteilten Rendern, WebRTC-Datenkanal, `remote/pairing-view.js`).
 - Offen: Szene speichern/laden (in der App noch ausgeschaltet).
 
 **Stufe 5 – Bucket-Rendering auf der Engine (Betriebsart 2).** Render-Client = Engine ohne Oberfläche; Szene auf den
-Clients behalten, nur Änderungen schicken (offener Punkt aus `docs/distributed.md`).
+Clients behalten, nur Änderungen schicken.
 
 Stand Stufe 5: Clients behalten Szene und Dateien zwischen Aufträgen (Master schickt nur fehlende Dateien + Zustand –
-docs/distributed.md). Ein Render-Client ist die Engine mit seiner Statusseite (`?render-client`), die Oberfläche fehlt dort
-schon. Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.md Punkt 2).
+docs/distributed.md). Ein Render-Client ist die Engine mit seiner Statusseite (`?render-client`), die Oberfläche fehlt dort.
+Offen: aufbereitete Szenendaten statt Originaldateien (docs/distributed.md Punkt 2).
 
-**Stufe 6 – Render-Rechner als Programm.** Paket wie der Test (Chrome/Edge im Hintergrund + Starter), später native
-Engine mit Hardware-Raytracing (`tests/render-server`, RayQuery 1,2–12×).
+**Stufe 6 – Render-Rechner als Programm.** Starter für Windows und Linux (RINDR in eigenen
+Fenstern); Hardware-Raytracing in Stufe 7 (Messung in `tests/render-server`: RayQuery 1,2–12×).
 
 Stand Stufe 6: Render-Rechner-Starter in `clients/` – Windows `clients/windows/RINDR-Render.exe` (Quelle
-`rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset; aus WSL immer mit `clients/windows/build-wsl.sh`: `cmd.exe` baut nicht in einem WSL-Pfad, das Skript baut im Windows-Temp-Ordner (`rindr-render-build`) und legt Exe samt `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` nach `clients/windows` – ohne die Werkzeuge daneben läuft die Exe ohne Beschleuniger; Exe und Werkzeuge sind nicht in git),
+`rindr-render.cpp`, gebaut mit `build.bat` – sucht Visual Studio und das installierte C++-Toolset, das WebView2-SDK holt einmal `clients/windows/webview2/get-webview2.bat`; aus WSL immer mit `clients/windows/build-wsl.sh`: `cmd.exe` baut nicht in einem WSL-Pfad, das Skript baut im Windows-Temp-Ordner (`rindr-render-build`) und legt Exe samt `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` nach `clients/windows` – ohne die Werkzeuge daneben läuft die Exe ohne Beschleuniger; Exe und Werkzeuge sind nicht in git),
 Linux `clients/linux/rindr-render.sh` (→ `rindr-render.py`, unten); je eine `LIESMICH.txt` (deutsch) und `README.txt` (englisch, inhaltsgleich – Änderungen in beiden nachziehen). Beide nehmen den Kopplungs-Link (als Argument oder
 eingefügt) und erkennen daran, was dieser Rechner wird: `…?engine#pair=…` die Engine eines entfernten 3D-Fensters,
 `…?render-client#pair=…` ein Render-Slave des verteilten Renderns (Link aus „Rechner koppeln …“ des Masters, auch auf der
@@ -375,7 +359,7 @@ der Liste des Beschleunigers (`so.origins` der Exe bzw. `TRUSTED` in rindr-rende
 die öffentliche Adresse) öffnen sich, wie sie sind – sonst nimmt der Starter nur den `#pair=`-Code und öffnet ihn auf der
 eigenen RINDR-Adresse. Grund: ein untergeschobener „Kopplungs-Link“ öffnete sonst eine beliebige Seite im Fenster des
 Programms – mit Zugang zum Beschleuniger (Exe) bzw. zur Brücke samt Token und ohne Rückfrage ins lokale Netz (Linux).
-Geprüft: Linux mit `--print`, die Exe-Logik wortgleich in einem g++-Prüfprogramm (Scratchpad) – auch
+Geprüft: Linux mit `--print`, die Exe-Logik wortgleich in einem g++-Prüfprogramm – auch
 `rindr.dev.dasachtegebot.local.boese.example`, `localhost.boese.example:80`, `localhost:43x` gehen auf die eigene Adresse.
 
 **Linux-Starter** (`clients/linux/rindr-render.py`, gestartet über `rindr-render.sh`; Python 3, nur Standardbibliothek): dieselben
@@ -392,10 +376,10 @@ Die App-Seite verbindet sich gleich beim Start (`app.js`): das Programm endet, w
 da ist (nach 30 s Anlauf – ein schon laufender Browser mit demselben Profil übernimmt das Fenster, sein Prozess endet
 sofort). Doppelklick im Dateimanager: kein Terminal – Ausgabe (auch die des Browsers) nach `log.txt` bzw. `log-node.txt`/
 `log-manager.txt`, Fehler als Dialog (kdialog/zenity/notify-send); aus einem Terminal eingefügte Links öffnen weitere
-Fenster. Fallstricke: die alte Fassung fragte den Link per `read` ab – per Doppelklick ohne Terminal EOF, stiller Abbruch;
+Fenster. Fallstricke: den Link nicht per `read` abfragen – per Doppelklick ohne Terminal EOF, stiller Abbruch;
 TCP-Ports mit SO_REUSEADDR (sonst schlägt ein Neustart kurz nach einer Kopplung an TIME_WAIT fehl – einen zweiten Listener
 lässt Linux trotzdem nicht zu, ein zweiter Knoten scheitert schon am UDP-Port); `--disable-features=LocalNetworkAccessChecks`
-im eigenen Profil (die https-Seite erreicht 127.0.0.1 ohne Rückfrage). Prüfweg (Scratchpad): Schein-Browser
+im eigenen Profil (die https-Seite erreicht 127.0.0.1 ohne Rückfrage). Geprüft mit Schein-Browser
 (`RINDR_BROWSER`, merkt sich die URL) + Python-Clients als Seiten – Suche, Kopplung mit/ohne richtiges Farm-Passwort,
 falsches Token/Herkunft abgewiesen, „open“, Manager-Weiterleitung beider Richtungen (3 MB binär); dann Chromium headless
 (`--use-angle=vulkan`) gegen die lokale Seite: Viewer koppelt den Knoten von selbst, ein Viewer-WebSocket auf 39841 bekommt
@@ -431,17 +415,17 @@ Hell/dunkel wie Windows („App-Modus“, `AppsUseLightTheme`; `native/theme.cpp
 `SetPreferredAppMode` (Ordinal 135, nicht dokumentiert – fehlt es, bleiben nur die Menüs hell); Wechsel bei offenem Fenster
 über `WM_SETTINGCHANGE` „ImmersiveColorSet“, das Menü im Infobereich liest die Einstellung beim Öffnen.
 Das letzte geschlossene Fenster beendet das Programm. `--service`: nur der Beschleuniger (normaler Browser-Tab mit der
-Einstellung), ohne Fenster – Symbol im Infobereich mit „Quit“ (`native/tray.cpp`). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Linux: gleiches Verhalten mit dem
-installierten Chrome/Chromium, Kernel über Tint → SPIR-V (Vulkan, Ray-Query), WebSocket bleibt. Reihenfolge der Ausbaustufen: (1) lokal, Vollbild ✓,
-(2) entfernte Engine nutzt ihn (Exe mit Engine-Link: `&native` ✓, ungetestet auf zwei Rechnern), (3) Render-Slave mit
-aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
+Einstellung), ohne Fenster – Symbol im Infobereich mit „Quit“ (`native/tray.cpp`). Die Seite versucht mit `?native` bis zu 8 s lang zu verbinden (die Exe startet parallel). Linux hat keinen
+Beschleuniger (der Starter dort nur die Rollen, oben „Linux-Starter“; möglicher Weg: Kernel über Tint → SPIR-V, Vulkan mit
+Ray-Query). Ausbaustufen: (1) lokal ✓, (2) entfernte Engine nutzt ihn (Exe mit Engine-Link: `&native` ✓, ungetestet auf
+zwei Rechnern); offen (3) Render-Slave mit aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Aufteilung: die Seite bleibt das Gehirn (Szene, Materialien, Kernel-WGSL, Bildkette, Entrauscher); die Exe ist eine
   kleine entfernte GPU hinter einem WebSocket auf 127.0.0.1 (Ports 39821–39824, `service::PORTS`; 47821 war auf dem
   Testrechner trotz freier Anzeige nicht bindbar – WSAEADDRINUSE) mit Origin-Liste (feste Adressen, localhost, die Adresse
   des Links, `--allow-origin`). Protokoll `clients/windows/native/service.h`: Ressourcen per Schlüssel, Schreiben,
   Kopieren, Kernel (WGSL), Dispatch mit Binding-Liste – mehrere Seiten gleichzeitig (App-Fenster + eingefügte Links, ein
   Browser-Tab): ein Thread je Seite, Schlüssel mit Präfix `c<n>:`, eigene BLAS/TLAS je Seite, eine Sperre um die GPU,
-  Kompilieren außerhalb der Sperre (bis dahin bediente der Dienst nur eine Seite – die zweite gab nach 5 s auf) (einmal je Liste als „Set“, danach nur die Nummer), Lesen
+  Kompilieren außerhalb der Sperre (einmal je Liste als „Set“, danach nur die Nummer), Lesen
   (`half`: Float-Daten als Float16), Sync mit GPU-Zeit.
 - Exe (`clients/windows/native/`): `ws.cpp` (WebSocket-Server, Winsock + bcrypt), `kernel.cpp` (WGSL → `tint.exe` →
   HLSL, Namen von Intrinsics als lokale Variablen umbenannt, RT-Patch (`raycastFirstHit` und `raycastShadow` als
@@ -452,7 +436,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   mit Weitergabe-Bedingungen, unnötig); Cache je WGSL im Prozess), `gpu.cpp` (Ressourcen, Root-Signatur je Kernel aus den Registern, Deskriptor-Ringe,
   Zustände, Command-Lists ohne Warten mit drei Allocatoren, Upload-Arena je Liste – ein `CreateCommittedResource` je
   Uniform-Schreiben kostete ~1 ms je Dispatch –, BLAS/TLAS aus den BVH-Puffern der Szene, neu gebaut, wenn einer
-  geschrieben wurde; Pipeline des Treibers außerhalb der GPU-Sperre – `createKernel`, eingetragen mit `addKernel`). `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
+  geschrieben wurde; Pipeline des Treibers außerhalb der GPU-Sperre – `createKernel`, eingetragen mit `addKernel`); dazu `service.cpp` (Protokoll auf der GPU: Seiten, Sperre, Kanäle; `json.h` liest und schreibt die JSON-Köpfe), `webview.cpp` (Fenster, oben), `farm.cpp` (Render-Knoten finden und koppeln), `manager.cpp` (WebSocket-Tür des Render-Managers für Viewer), `theme.cpp` (hell/dunkel), `tray.cpp` (Symbol im Infobereich) – je Modul ein `.h` (`ws.h`, `kernel.h`, `gpu.h`, `service.h`, `webview.h`, `farm.h`, `manager.h`, `theme.h`, `tray.h`) mit Schnittstelle und Beschreibung im Kopfkommentar. `build.bat` kopiert DXC aus dem Windows-SDK und `tint.exe` (`%TINT_EXE%`, gebaut mit
   `clients/windows/tint/build-tint.bat` – Dawn, nur WGSL-Leser + HLSL-Schreiber; `shim/atlbase.h` ersetzt ATL).
 - Seite (`src/scripts/native/accelerator.js`, geladen von `runtime.js` vor dem Renderer – nur wenn gewollt: Einstellung
   „HQ-Beschleuniger“ je Browser, wirkt nach Neuladen, oder `?native`): Hooks auf den WebGPU-Objekten (Puffer bekommen
@@ -484,7 +468,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   nur das Bild (`pt.pause`) – nicht beim Drehen (dort rechnet der Browser selbst; Warten zeigte einen Takt lang sein noch leeres
   Bewegungsbild: schwarzes Aufblitzen). Nach einem Neustart deckt die Raster-Ansicht das Bild ab, bis das erste Bild der Exe
   zurück ist (`accelCover`; das erste Zurückholen sofort nach der ersten Runde – `soon`); ein Zwischenbild, das erst nach Beginn
-  des Drehens oder nach einem weiteren Neustart ankommt, wird verworfen (`wanted`). Vorher ~150 ms Schwarz nach jedem
+  des Drehens oder nach einem weiteren Neustart ankommt, wird verworfen (`wanted`). Grund: sonst ~150 ms Schwarz nach jedem
   Neustart (die Überblendung zählt die Samples schon beim Abschicken). Prüfweg: `tests/render-split/flash-watch.cjs`
   (das Fenster der Exe mit `--debug-port`: Helligkeit jedes gezeichneten Bilds samt Zustand – nur Takte mit Zeichnen zählen,
   sonst liefert das Auslesen der WebGPU-Leinwand Schwarz). Buckets (`renderRegion`, nicht mit Licht-Passes): Ergebnis direkt aus der Exe. Verlust der
@@ -492,12 +476,8 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
 - Verworfen: Weiterleiten des ganzen Bildes per Video/Tiles statt WebGPU-Ebene (dann wäre die Bildkette doppelt);
   „Kernel, die exe-Daten lesen, laufen dort“ ohne Eingrenzung auf den Sample-Schritt – erfasste die Bildkette
   (Kuwahara, Überblendung), deren Texturen wurden laufend kopiert, der Browser lief aus dem Speicher für Lesepuffer.
-- Messung mit three-gpu-pathtracer 0.0.28 (RTX 3080, Beispielszene 1600 × 900, Kamera ruht, `tests/render-split/native-rate-test.cjs`; mit 0.0.30 siehe unten): Browser
-  14 Samples/s, Beschleuniger 39 Samples/s (Exe zu ~80 % ausgelastet; ~10 ms je Dispatch). Buckets 32 Samples:
-  128 px 34 ms statt 49–84 ms, 256 px 71 ms statt 114–163 ms. Bild gegen Browser 0,03 % mittlere Abweichung
-  (Hardware-Dreieckstest statt Software-BVH: einzelne Ausreißer an anderer Stelle; Browser gegen Browser bitgleich).
-  Alltag (`native-done-test.cjs`, frische Seite, 128 Samples bis fertig): erstes Bild wie ohne Beschleuniger (5–5,5 s;
-  vor `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
+- Alltag (RTX 3080, Beispielszene 1600 × 900, `tests/render-split/native-done-test.cjs`, frische Seite, 128 Samples
+  bis fertig): erstes Bild wie ohne Beschleuniger (5–5,5 s; ohne `worthIt` 8–12 s), danach Übertragung im Hintergrund (Seite bleibt bedienbar: längste Aufgabe < 100 ms); zweites Bild
   2,8–2,9 s statt 3,2–3,4 s – bei dieser kleinen Szene wenig, der Gewinn wächst mit schweren Materialien, Auflösung und
   Samplezahl.
 - three-gpu-pathtracer 0.0.30 / three-mesh-bvh 0.10 (Megakernel neu geschrieben, `docs/pathtracer.md` „Bibliothek und RINDRs Anpassungen“):
@@ -511,8 +491,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   - BLAS je Dreiecksbereich einer Geometrie (Instanzen teilen ihn), Vertex-Puffer = Vertex-Block mit dessen Stride.
     Wolle (`fogVolume` 4) und Haar (Wort 38): Boxen = die Blätter der eigenen BVH des Objekts – RINDRs `getBVH`-Hülle
     (`pt-shading.js`) hat deren Grenzen schon um Fasern bzw. Radius wachsen lassen; der Kernel prüft die Dreiecke des
-    Blatts mit seiner Routine. Vorher rechnete die Exe Boxen je Dreieck aus Faserlänge und Radius nach (doppelte
-    Kenntnis der Fasern). t41: je Objekt das erste Dreieck bzw. wo seine Blätter (Offset, Anzahl) beginnen.
+    Blatts mit seiner Routine. Die Exe braucht so keine eigene Kenntnis der Fasern. t41: je Objekt das erste Dreieck bzw. wo seine Blätter (Offset, Anzahl) beginnen.
   - Opak (die Hardware entscheidet allein): Seite 0/1, nicht transparent, kein Alpha-Test, `fogVolume` 0 (keine Medien,
     Wolken, Wolle, Splat-Box), sichtbar für Schattenstrahlen. Alles andere: jeder Kandidat durch `intersectRange` bzw.
     `intersectShadowRange` des Kernels (mit RINDRs Patches: Wolle, Haar, `CURVE_SKIP`, Splat-Box per `getHitOpacity`,
@@ -521,27 +500,26 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
     `raycastFirstHit`, 1 `raycastShadow`) DXC 45 → 7,5 s, Pipeline des Treibers 38 → 7,6 s; Bild weiter im Rauschen
     (Beispielszene 0,019 % statt 0,009 %, Glas 0,12 % statt 0,07 %: der Abstand der Hardware ist minimal anders, Glaspfade
     biegen dann woanders ab).
-  - Schattenstrahlen (`raycastShadow`, seit 0.0.29 eine eigene Traversierung der Bibliothek) ebenfalls per RayQuery:
+  - Schattenstrahlen (`raycastShadow`, eine eigene Traversierung der Bibliothek) ebenfalls per RayQuery:
     `ACCEPT_FIRST_HIT_AND_END_SEARCH`, beide Seiten (wie die Bibliothek), teilweise Verdeckung je Kandidat genau einmal
     (`NO_DUPLICATE_ANYHIT_INVOCATION` an allen Geometrien – sonst zählte ein doppelt gemeldetes Dreieck doppelt).
     Entschieden nach Messung (Beispielszene, Fenster der Exe): 65 Samples/s gegen 39 mit Schatten über den BVH-Code
     (Prüfschalter `RINDR_RT_SHADOWS=0` als Umgebungsvariable der Exe); Preis: das erste Übersetzen dauert länger (s. u.).
-  - Seite: `writesOf` sieht die Ausgabe am `textureStore` je Lage (0.0.30 reichte sie an `storeOutput( … )` weiter –
-    die Erkennung als Funktionsargument ist mit 0.0.31 entfallen); Rückholen und `_readOutput` mit Lagen (Ausgabe 4 × r32float, je Lage nacheinander, Zeilen
-    von oben); die Sample-Zähler zählt seit 0.0.29 ein Kernel auf der GPU (`_measureSampleCounts`, auch außerhalb von
-    `update`) – er läuft jetzt im Gültigkeitsbereich, also dort, wo die Exe die Zähler hat (sonst zählte er die alten des
+  - Seite: `writesOf` sieht die Ausgabe am `textureStore` je Lage; Rückholen und `_readOutput` mit Lagen (Ausgabe 4 × r32float, je Lage nacheinander, Zeilen
+    von oben); die Sample-Zähler zählt ein Kernel auf der GPU (`_measureSampleCounts`, auch außerhalb von
+    `update`) – er läuft im Gültigkeitsbereich, also dort, wo die Exe die Zähler hat (sonst zählte er die alten des
     Browsers: Fortschritt/„fertig“ falsch). Kernel-Cache `rindr-kernel-cache-3`, der Text des RT-Patches und die
     DXC-Argumente im Schlüssel (ein geänderter Patch übersetzt neu).
   - Fallstrick (gefunden mit der Exe, betrifft auch den Browser allein): HQ hing nach einem Neustart während eines langen
     Kompilierens der Bibliothek (Wolke auf dem Sockel im Fenster der Exe – Browser und Exe übersetzen gleichzeitig, der
     Browser brauchte 20–47 s statt 4 s). `_renderFirstSample` rief `update()` der Bibliothek, solange sie noch übersetzte:
     mit laufender Render-Aufgabe prüft `compileKernels` den Stand nie wieder, die Stufe bleibt „compiling“, nichts wird
-    gerechnet. Jetzt keine eigenen `update()`-Aufrufe (erstes Sample, Zusatz-Samples, Drehen), solange
+    gerechnet. Darum keine eigenen `update()`-Aufrufe (erstes Sample, Zusatz-Samples, Drehen), solange
     `_pathTracer.compiling`.
   - Pipeline außerhalb der GPU-Sperre: der Treiber braucht beim ersten Mal für einen Megakernel mit RayQuery bis ~40 s
-    (danach aus seinem Cache 0,2 s); vorher stand solange jede Seite der Exe. Eine zweite Seite mit demselben Kernel
+    (danach aus seinem Cache 0,2 s); in der Sperre stünde solange jede Seite der Exe. Eine zweite Seite mit demselben Kernel
     nimmt den fertigen.
-  - Gemessen (RTX 3080, Fenster der Exe 1578 × 844, Kamera ruht, ohne Entrauscher/adaptiv; Scratchpad `accel-ab.cjs`:
+  - Gemessen (RTX 3080, Fenster der Exe 1578 × 844, Kamera ruht, ohne Entrauscher/adaptiv;
     Samples/s Browser → Exe, Bild nach N Samples gegen den Browser – mittlere relative Abweichung):
     | Fall | Browser | Exe | Faktor | Bild |
     |---|---|---|---|---|
@@ -557,18 +535,18 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
     | Haar (`hair-badger`) | 3,5 | 5,1 | 1,5× | 1,2 % |
 
     (Beispielszene, Kanten, Glas, Haar mit dem fertigen Stand; die übrigen vor `-Gis` – das kostet auf einfachen Szenen
-    5–8 %: Beispielszene vorher 65–66, Kanten 96 Samples/s.)
-    Mit three-gpu-pathtracer 0.0.31 (Exe neu gebaut, C++ unverändert; GPU nebenher anderweitig belegt): Beispielszene
+    5–8 %: Beispielszene ohne `-Gis` 65–66, Kanten 96 Samples/s.)
+    Mit three-gpu-pathtracer 0.0.31 (GPU nebenher anderweitig belegt): Beispielszene
     16,0 → 43,2 Samples/s (2,7×, Bild 0,019 %), Glas 1,27 → 8,58 (6,8×, 0,11 %), Wolke 1,76 → 8,28 (4,7×, 0,03 %),
     Kaustik in der Exe 5,9 (0,11 %) – Abweichungen wie mit 0.0.30.
     Licht-Passes (`native-passes-test.cjs`, Bucket 256 × 256, 16 Samples): 203 → 193 ms, Bild 0,024 %, Passes 0,048 %
     (einzeln ≤ 0,3 %); EXR-Job 10,4 → 9,3 s (Entrauschen und Kodieren im Browser). Wolle, Haar, Gaussians gewinnen wenig:
     dort zählt der Fasertest bzw. das Marschieren durch die Splats, nicht die Traversierung.
     Abweichungen: einzelne Pixel, deren Pfad am Hardware-Dreieckstest anders abbiegt (Glas, Haar: viele Flächen
-    hintereinander); Mittelwerte gleich, Browser gegen Browser bitgleich. Haar wich zuerst um 3,7 % ab und war 0,13 %
+    hintereinander); Mittelwerte gleich, Browser gegen Browser bitgleich. Ohne `-Gis` weicht Haar um 3,7 % ab und ist 0,13 %
     heller – auch ganz ohne Hardware-Raytracing (Prüfschalter `RINDR_RT=0`: der Kernel mit seiner eigenen BVH, nur von
-    der Exe übersetzt): DXC rechnete ohne `-Gis` mit schneller Gleitkomma-Mathematik, das Haar-Modell (viele Fasern,
-    chaotische Pfade) driftete. Mit `-Gis` (IEEE-genau, wie der Browser übersetzt) 1,2 % bei gleicher Helligkeit; Haar
+    der Exe übersetzt): DXC rechnet dann mit schneller Gleitkomma-Mathematik, das Haar-Modell (viele Fasern,
+    chaotische Pfade) driftet. Mit `-Gis` (IEEE-genau, wie der Browser übersetzt) 1,2 % bei gleicher Helligkeit; Haar
     nicht langsamer, einfache Szenen 5–8 % (entschieden für dasselbe Bild wie im Browser).
   - Erstes Übersetzen eines neuen Kernels (Variante je Szene/Funktionen): Tint 0,5 s, DXC 6–8 s, Pipeline 5–8 s; hat der
     Browser seinen schon (Shader-Cache), rechnet er derweil selbst, die Exe übernimmt danach; aus dem Cache (Exe + Treiber)
@@ -602,7 +580,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
     scheitert umgekehrt die echte Pipeline, steht `console.error` – ohne Exe kann der Browser diesen Kernel dann nicht.
     Gemessen (RTX 3080, Fenster der Exe 1578 × 844, Beispielszene, je 2–3 Läufe; leerer Browser-Cache:
     `native-cold-cache.sh cold`, Zeiten `native-early-time.cjs`: Bild sichtbar / fertig mit Entrauscher):
-    | Fall | vorher | jetzt |
+    | Fall | ohne Stellvertreter | mit Stellvertreter |
     |---|---|---|
     | Seite neu, Browser-Cache leer, Kernel der Exe im Cache (ab Navigation) | 21,5–22,3 s / 25,1–25,5 s | 5,4–5,6 s / 7,9–8,0 s |
     | dazu Kernel der Exe neu (Tint + DXC + Pipeline ~8 s) | ≈ wie oben | 11,6–12,2 s / 14,3–15,0 s |
@@ -630,7 +608,7 @@ aufbereiteten Szenendaten übers Netz, (4) Linux (Vulkan).
   verdeckt ist es kein Problem. `tests/render-split/restore.ps1 <pid>` holt die Fenster der Exe ohne Fokus zurück
   (`windows.ps1 <pid>`: Fenster, Zustand).
 - Offen: das Zwischenbild ohne Blockieren der
-  Runden, Mehr-GPU, Stufen (2)–(4).
+  Runden, Mehr-GPU, Ausbaustufen (3)–(4), (2) auf zwei Rechnern prüfen.
 
 ## Messwerte und Grenzen aus den Tests (`tests/render-server`)
 

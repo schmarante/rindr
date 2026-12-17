@@ -229,7 +229,7 @@ Das gemeinsame Modell für DXF und DWG:
 - Darüber ein Wurzelprodukt mit dem Namen der Zeichnung. Layer ohne Körper hängt `mergeCadExtras` unter diese Wurzel, dann zeigt der Scene Graph alle Layer auf einer Ebene.
 - Einfügungen werden in die Koordinaten gerechnet; Kopien findet der Kern selbst (B-Rep-Kopien).
 
-**Gemeinsamer STEP-Schreiber:** `step-text.js`, gemeinsam mit dem IGES-Übersetzer (aus ihm herausgelöst; dessen Ausgabe ist unverändert byte-gleich, MD5 von drei Testdateien).
+**Gemeinsamer STEP-Schreiber:** `step-text.js`, gemeinsam mit dem IGES-Übersetzer.
 
 **Prüfung:**
 - **Öffentliche Beispieldatei** (SAT 7.0, Würfel mit Kugelmulden, Kantenrundungen): richtig in Raster und HQ, Farben aus Attributen.
@@ -244,7 +244,7 @@ Das gemeinsame Modell für DXF und DWG:
 
 ## DWG (`src/scripts/cad/dwg/`, Stufe 3)
 
-Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freies Vergleichswerkzeug (GPL) lief nur lokal im Scratchpad, um Ausgaben zu vergleichen – kein Code daraus. Er schreibt in dasselbe Zeichnungsmodell wie der DXF-Leser; Aufbau, Annotationen und Körper sind gemeinsam.
+Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freies Vergleichswerkzeug (GPL) diente nur lokal zum Vergleich der Ausgaben – kein Code daraus. Er schreibt in dasselbe Zeichnungsmodell wie der DXF-Leser; Aufbau, Annotationen und Körper sind gemeinsam.
 
 **`container.js`** – Datei → Abschnitte (Details im Kopfkommentar):
 - R13–R2000: Abschnitts-Locator, keine Kompression.
@@ -271,7 +271,7 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 - **SAT Version 2** liegt mitten im Bit-Strom, nicht auf einer Byte-Grenze (`bitBytes`) – ab dem abgerundeten Byte gelesen ist die Datei Datenmüll, die Körper fehlen.
 - **Datenspeicher** (2013+): Die Kopf-Einträge der Datensätze (Größe, 1, Handle, Versatz) stehen nach dem 48-Byte-Segmentkopf, die Daten direkt dahinter.
 - **Tabellen** (ACAD_TABLE): die Daten beginnen wie eine Einfügung (Punkt, Maßstab, Drehung, Extrusion, Attribute), der erste eigene Handle ist der Block – auch ab 2010 (dort wanderte nur der Zellinhalt in ein eigenes Objekt). Gezeichnet wird der Block `*T…`; 2007, 2010, 2013 und 2018 derselben Zeichnung gleich und wie die DXF.
-- **Einfügungen: Zahl der eigenen Objekte nur mit Attributen.** Die Formatbeschreibung führt das BL ab 2004 immer auf; tatsächlich steht es nur, wenn das Attribut-Bit gesetzt ist. Belegt an der Tabelle: ohne das BL lesen sich die Flags als 0x16 („hat Block“ + „nach unten“) und die Richtung als (1, 0, 0) – wie in der DXF. Bei einer Einfügung ohne Attribute folgt nichts mehr (der Fehler fällt dort nicht auf), bei MINSERT wären Spalten und Zeilen verschoben. Geprüft an 61 Beispiel-DWGs (`inscmp.mjs`): alle übrigen Einfügungen unverändert.
+- **Einfügungen: Zahl der eigenen Objekte nur mit Attributen.** Die Formatbeschreibung führt das BL ab 2004 immer auf; tatsächlich steht es nur, wenn das Attribut-Bit gesetzt ist. Belegt an der Tabelle: ohne das BL lesen sich die Flags als 0x16 („hat Block“ + „nach unten“) und die Richtung als (1, 0, 0) – wie in der DXF. Bei einer Einfügung ohne Attribute folgt nichts mehr (der Fehler fällt dort nicht auf), bei MINSERT wären Spalten und Zeilen verschoben. Geprüft an 61 Beispiel-DWGs: alle übrigen Einfügungen unverändert.
 - **LIGHT**: Version (BL), Name, Art (BL: 1 entfernt, 2 Punkt, 3 Spot, 10 Web), an (B), eigene Farbe (CMC), Symbol (B), Stärke, Position, Ziel (BD/3BD), Abschwächung (BL, B, BD, BD), Hotspot und Abfall (BD, Radiant), Schatten (B, BL, BS, RC); danach der Name noch einmal als UTF-16 im Datenstrom (Länge BS, 16 Bit je Zeichen) – an 17 Lichtern ging die Bitzahl damit genau auf.
 - **Splines** nur mit Fit-Punkten: das CAD-Programm schreibt in DXF zusätzlich berechnete Kontrollpunkte, in DWG nicht; wir zeichnen durch die Fit-Punkte.
 - **Klassennamen** sind die DXF-Namen: die Multi-Führungslinie heißt „MULTILEADER“, nicht „MLEADER“. Unter dem falschen Namen gilt sie als Nicht-Objekt und fehlt still, ohne Hinweis. Sie steckt auch in Dateien im 2000er/2004er Format (als Klassenobjekt, gleiche Feldfolge).
@@ -299,21 +299,14 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 
 **Text-Material:** Abdeckung = smoothstep um 0,5 mit `fwidth`.
 
-## Prüfung (Scratchpad)
+## Prüfung
 
 **Testdateien:**
-- Synthetisch (`cad/t/gen.py` mit einem freien Python-DXF-Werkzeug, nur lokal): jede Objektart, Blöcke (gedreht, gespiegelt, verschachtelt, MINSERT, Attribute), zwei Layouts (eins mit gedrehtem Ansichtsfenster). Als R2018, R2004, R2000 und binär.
-- Groß (`big.py`): 3 600 Räume, 26 400 Objekte.
-- Referenzbilder desselben Werkzeugs: `ref.py`.
+- Synthetisch (mit einem freien Python-DXF-Werkzeug erzeugt, nur lokal): jede Objektart, Blöcke (gedreht, gespiegelt, verschachtelt, MINSERT, Attribute), zwei Layouts (eins mit gedrehtem Ansichtsfenster). Als R2018, R2004, R2000 und binär.
+- Groß: 3 600 Räume, 26 400 Objekte.
+- Referenzbilder aus demselben Werkzeug.
 
-**Skripte:**
-- `cad/t/read.mjs` und `build.mjs` (Node): Objektzahlen.
-- `orient.mjs`/`orient2.mjs`: Wicklung vorher/nachher.
-- `textdbg.mjs`: Lage der Texte.
-- `harness/cadtest.js` (Browser): Laden, Layout-Knopf, Bilder Default/HQ/oben/Zoom.
-- `harness/cadscene.js`: Szene speichern/öffnen.
-- DWG: `cad/t/dwg.mjs` (lesen + bauen, Zahlen, Zeiten), `ml.mjs` (Multileader beider Formate), `dwgcmp.mjs` (DWG gegen die DXF derselben Zeichnung: Layer, Objekte, Blöcke), `dwgsolids.mjs` (Körper → STEP; mit Ausgabedatei für das Prüfwerkzeug), `mem.mjs` (Speicher je Stufe), `satdump.mjs`/`bodies.mjs` (SAT-Datensätze einer DWG), `inscmp.mjs` (Einfügungen alter gegen neuen Leser).
-- SAT: `cad/t/survey.mjs` (ausgelassene Flächen/Kurven über alle Beispiele), `icfail2.mjs` (warum eine Schnittkurve abgelehnt wird: Abstand der Ecken zur Kurve), `facemap.mjs` (STEP-Fläche → SAT-Fläche und Unterart), `rec.mjs`/`procdump.mjs` (Datensätze roh), `faceloop.mjs` (Schleifen einer Fläche). Prüfwerkzeug auf der Übersetzung: `tools/stepcheck/check.mjs` (`dwgsolids.mjs <dwg> tools/stepcheck/cad/x.stp`), Vergleich mit dem alten Stand über `--src` (Quellbaum per `git archive`).
+**Prüfwerkzeug** auf der Übersetzung der Körper: `tools/stepcheck/check.mjs` (anderer Quellbaum über `--src`, z.B. ein älterer Stand per `git archive`).
 
 **Ergebnisse (Windows-Chrome, RTX 3080):**
 - **Synthetische Datei:** deckungsgleich mit dem Referenzbild – Lage, Bögen (auch Extrusion −Z), Ellipsen, Splines, Blöcke, Schraffur mit Insel, Muster mit Bogenkante, Linientypen, Linienstärke, Texte samt Umbruch, ⌀/°/±, gedrehter Text.
@@ -326,8 +319,8 @@ Eigener Leser nach der öffentlichen Formatbeschreibung der DWG-Datei. Ein freie
 - **DWG 2018, Flächen-Baugruppe** (48 MB, 101 MESH, 1,25 Mio. Dreiecke – dieselbe Zahl wie die .fbx): lesen 0,9 s, aufbauen 1,1 s (Node), im Browser 4,8 s bis zum Bild, Raster und HQ richtig.
 - **DWG 2004** (23 MB, 94 Polyface-Netze, 619 000 Dreiecke): 4,6 s im Browser.
 - **Weitere Testdateien** (lokal unter `tests/dwg/`, nicht im Repo): Dachziegel-Zeichnung als DWG und DXF (2 Multileader, Bemaßungen in Blöcken), 3D-Bett aus Polyface-Netzen, imperiale Beispiele (Grundriss, Maschinenbau, Tablett mit 3D-Flächen), Visualisierungsszenen mit 15–76 Volumenkörpern: alle lesen in < 0,1 s und öffnen in 1–2 s, ohne ausgelassene Flächen und Kanten, mit ihren Lichtern, und die Blätter zeigen die Körper als Kanten. Offen: die Sonne einer Szene. Eine `.dwf` (Plot-/Ansichtsformat, kein DWG) wird nicht gelesen.
-- **Multileader-Testdatei** (`cad/t/mlgen.py` mit dem Python-DXF-Werkzeug, Referenzbild per `ref.py`): Text mit Landung, zwei Wurzeln mit Spline-Linien und Punkt-Pfeilen, Positionsnummer als Block mit Attribut – deckungsgleich bis auf die Rundung der Splines.
+- **Multileader-Testdatei** (mit dem Python-DXF-Werkzeug erzeugt, ebenso das Referenzbild): Text mit Landung, zwei Wurzeln mit Spline-Linien und Punkt-Pfeilen, Positionsnummer als Block mit Attribut – deckungsgleich bis auf die Rundung der Splines.
 
-**Regression** (`run.js`/`compare.js`, alter gegen neuen Stand): erwartete Abweichungen sind nur der Starttext (neu genannte Formate, auch unscharf hinter dem Setup-Fenster) und das bekannte Rauschen – Schnittbild, Splat-Kamera, Gras-IDs, Wolke.
+**Regression** (`tools/player-check` `run.js`/`compare.js`, alter gegen neuen Stand): erwartete Abweichungen sind nur der Starttext (neu genannte Formate, auch unscharf hinter dem Setup-Fenster) und das bekannte Rauschen – Schnittbild, Splat-Kamera, Gras-IDs, Wolke.
 - Das Schnittbild weicht stabil ab (7,9 % der Pixel, Innenseite einer Kugel hinter dem Schnitt), ohne echte Änderung: eingegrenzt bis auf **eine Zeile im GLB-Export**, ein Modul, das erst beim Export geladen wird und im Szenario gar nicht läuft. Allein in den alten Stand gebaut, erzeugt sie dieselbe Abweichung: Bündel-Rauschen wie bei der Wolke (`docs/player.md`).
 - Fallstrick: eine Kernel-Übersetzung von 7,5 s statt 0,1 s kann vom neuen Port des Prüfservers kommen – der Shader-Cache des Browsers gilt je Origin, ein neuer Port ist ein kalter Cache.
