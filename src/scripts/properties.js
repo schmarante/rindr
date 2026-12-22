@@ -6,7 +6,7 @@
 //  - Camera: focal length (FOV)
 //  - Section plane: position + rotation, axis X/Y/Z, flip side, colour of the cut surface
 //  The values come from parameter objects of the engine (engine/panel-params.js – ctx.params): plain data in, patches out;
-//  no scene objects here (docs/render-split.md stage 1).
+//  no scene objects here (notes/render-split.md stage 1).
 import { focusedIn } from './shadow-dom.js';
 import { PERSPECTIVE_LIMIT, MAX_VIEW_ANGLE, MIN_VIEW_ANGLE } from './fisheye.js';
 import { t, has, getLocale } from './i18n.js';

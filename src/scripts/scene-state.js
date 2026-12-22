@@ -16,7 +16,7 @@
 //   assets         list of the external files the scene needs (models, HDRI, missing textures) – the asset
 //                  window checks it when opening
 //   materials      all materials of the scene (like the material export)
-//   models[].paths (stage 4, docs/player.md) the node path (player/part-paths.js) of every node and mesh key the model's
+//   models[].paths (stage 4, notes/player.md) the node path (player/part-paths.js) of every node and mesh key the model's
 //                  entries use – a variant of the file (nodes added or reordered) still finds its parts by name
 //
 // Mesh keys (mesh.userData.key) and material origin (def.origin) are stable across reloads and

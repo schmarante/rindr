@@ -50,7 +50,7 @@ const _adaptiveSize = new Vector2();
 // output (16 bytes per pixel) and their working memory within its budget of 448 MiB
 const DENOISE_BUFFER_PIXELS = 12.5e6;
 
-// One path tracing engine per page (docs/player.md, stage 3): the library's path tracer with the scene's buffers, the
+// One path tracing engine per page (notes/player.md, stage 3): the library's path tracer with the scene's buffers, the
 // denoisers, upscalers and image filters, the kernels and the hooks into the renderer's backend exist once – they are
 // large (buffers at the size of the view, the denoiser's network) and the kernels compile once. The view of the player
 // showing HQ owns it (claim); every other view waits (not ready, its settings kept) and sets its scene again once it
@@ -621,7 +621,7 @@ export class PathTracingView {
         return { inputs, packed };
     }
 
-    // Tile edge of a picture beyond the strips (texture inputs: oidn-webgpu's rectangular tiles, docs/pathtracer.md
+    // Tile edge of a picture beyond the strips (texture inputs: oidn-webgpu's rectangular tiles, notes/pathtracer.md
     // "OIDN-Wege"): the largest edge whose tile – input with `overlap` on each side – stays within the time target at
     // this GPU's speed from the last denoise (ms per input pixel); nothing measured yet or cautious mode: the library's
     // own sizing. The edge lives in its tile controller – an internal field of oidn-webgpu 0.7 (no option for it; checked
@@ -1068,7 +1068,7 @@ export class PathTracingView {
     }
 
     /**
-     * Render one bucket of a larger image (distributed rendering, docs/distributed.md): the camera's view offset
+     * Render one bucket of a larger image (distributed rendering, notes/distributed.md): the camera's view offset
      * narrows the projection to the rectangle, the path tracer renders it as an image of its own with `samples`
      * samples; noise and fisheye follow the full image (distributed/bucket.js) – the result equals that part of a
      * full-frame render. Normal rendering pauses meanwhile (render() returns false). Several samples per round as

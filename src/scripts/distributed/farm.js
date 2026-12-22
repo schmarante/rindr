@@ -1,4 +1,4 @@
-// Render nodes in the local network (docs/distributed.md "Render-Knoten"): a page in a window of RINDR-Render.exe (Linux:
+// Render nodes in the local network (notes/distributed.md "Stage 3: Render nodes in the network"): a page in a window of RINDR-Render.exe (Linux:
 // rindr-render.py – native/host.js) asks its
 // program for the nodes it finds (clients/windows/native/farm.h – RINDR-Render.exe --node on the render computers) and
 // pairs with them without links: the master's WebRTC offer goes to the node through the programs, the node's page

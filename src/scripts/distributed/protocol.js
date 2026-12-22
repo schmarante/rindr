@@ -1,4 +1,4 @@
-// Distributed rendering (docs/distributed.md): messages between the master (the user's browser) and render clients.
+// Distributed rendering (notes/distributed.md): messages between the master (the user's browser) and render clients.
 // Transport: one object with send(msg) and an onmessage callback – a BroadcastChannel between tabs of this browser
 // (clients opened with ?render-client) or WebRTC data channels to other computers (rtc.js, pairing by code; the master
 // joins both in a hub). Every message carries `from`; messages to one peer carry `to`.

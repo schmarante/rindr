@@ -1,4 +1,4 @@
-// Material types (docs/materials.md): a material is Standard or one special kind – Toon, cloud, wool, grass, soap
+// Material types (notes/materials.md): a material is Standard or one special kind – Toon, cloud, wool, grass, soap
 // film, glowing marble. The type decides which parameters the panel shows and whether the node editor is offered;
 // the special effects exclude each other (one path tracer slot, ptVolume – mixed, the raster showed a blend while
 // HQ took one). Stored as params.type; older materials get it from their values (first special effect found wins,

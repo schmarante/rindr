@@ -1,4 +1,4 @@
-// The player's background as CSS (docs/environment.md "Hintergrund wählen"): before the viewer has drawn anything (script
+// The player's background as CSS (notes/environment.md "Choosing the background"): before the viewer has drawn anything (script
 // loading, GPU start, the import's first parts) the element shows the background the page asked for instead of the dark
 // default – the same look the 3D background has (environment.js VignetteBackground: linear top → bottom, radial with a
 // smoothstep falloff to the far corner), and the start text in a colour that reads on it. Small – part of the element's

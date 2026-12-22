@@ -1,5 +1,5 @@
 // The player's markup (until Nov. 2026 static in index.astro): view, panels, status, drop area, logo – rendered into
-// the shadow root of <rindr-player> (rindr-player.js, docs/player.md). Same order and classes as the page had; window
+// the shadow root of <rindr-player> (rindr-player.js, notes/player.md). Same order and classes as the page had; window
 // units became container units (cqw/cqh – the player element is the size container); everything sits in one root
 // (`data-rindr-root`, display: contents – takes `ui-hidden`), windows/menus/notices go into the layer at its end
 // (`data-rindr-layer`, shadow-dom.js layerFor).
@@ -19,7 +19,7 @@ const DROP_ZONE = 'flex flex-1 flex-col items-center justify-center gap-2 rounde
 const DROP_TITLE = 'text-lg font-medium';
 const DROP_HINT = 'max-w-md text-sm text-balance text-white/60';
 
-/** markup of one player (all parts; features are switched later – docs/player.md) */
+/** markup of one player (all parts; features are switched later – notes/player.md) */
 export function playerTemplate() {
     return `<div data-rindr-root class="contents">
 <div id="viewport" class="size-full"></div>

@@ -535,8 +535,8 @@ export class MaterialPanel {
         }
 
         // the material's groups – the same list as the node editor's material output (material-groups.js): a value
-        // the node graph drives stays in its field, locked and showing the graph's value (user: "das Feld deaktivieren
-        // und mit dem jeweiligen Wert füllen"); the graph's settings and its inputs without a value in their groups
+        // the node graph drives stays in its field, locked and showing the graph's value (user: "disable the
+        // field and fill it with the respective value"); the graph's settings and its inputs without a value in their groups
         const withGraph = !!def.graph?.nodes?.length && typeAllowsGraph(type);
         const linked = new Map();   // graph input → its source node
         if (withGraph) {

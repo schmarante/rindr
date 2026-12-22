@@ -1,4 +1,4 @@
-// OpenPBR in the raster view (docs/material-format.md): three.js' physical lighting with the parts it lacks – wrapped
+// OpenPBR in the raster view (notes/material-format.md): three.js' physical lighting with the parts it lacks – wrapped
 // around PhysicalLightingModel (its terms are scaled or replaced, not copied). base_diffuse_roughness is three's own
 // since r187 (EON like the path tracer, direct light and environment, diffuseRoughnessMap – its flag is passed on);
 // before, a ratio EON / Lambert on the direct diffuse term here, the environment stayed Lambert.

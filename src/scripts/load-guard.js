@@ -3,7 +3,7 @@
 // a model loads and removed when the load ends or the page is left normally (pagehide – reload, close, navigation).
 // Still there at the next start → the tab died while loading. The same file is then opened in safe mode (smaller
 // memory budget: coarser tessellation, fewer workers in parallel – memory-budget.js).
-// Several players on a page (docs/player.md, stage 3): the marker is read once for the page (when this module loads,
+// Several players on a page (notes/player.md, stage 3): the marker is read once for the page (when this module loads,
 // before any player loads – a player started later would take a neighbour's running load for a crash) and lists every
 // load running on the page; a load that ends removes only itself.
 

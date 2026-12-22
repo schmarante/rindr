@@ -1,5 +1,5 @@
-// Hair material (hair-field.js; user, Nov. 2026: a cylinder filled with thousands of hairs, a shaving brush – "Wolle geht
-// hier nicht"): every mesh with a hair material gets real fibres in the format of imported hair (curves/curve-mesh.js) –
+// Hair material (hair-field.js; user, Nov. 2026: a cylinder filled with thousands of hairs, a shaving brush – "wool does
+// not work here"): every mesh with a hair material gets real fibres in the format of imported hair (curves/curve-mesh.js) –
 // the path tracer traces them as cylinders with the hair scattering model, the raster draws them as shaded lines.
 //  - mode fill: the mesh is only the shape – it is hidden (raster: the material's visible, toon.js setHair; path tracer:
 //    userData.ptHidden), the fibres fill it along world up; mode grow: fibres stand on the surface, which stays

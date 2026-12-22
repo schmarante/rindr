@@ -15,7 +15,7 @@
 // Fields of the stand-in (no other use on this material): color = override colour (white without), sheen = override
 // on, sheenColor = glow, metalness = 1 relit / 0 baked, roughness = σ of density 1 (per world unit), clearcoat = mean
 // brightness, ior = structure, anisotropy = phase g, iridescence = 1 hidden from camera rays.
-// Traced Gaussians (gaussian-bvh-worker.js, gaussian-pt.js – docs/splats.md "Gaussian Ray Tracing"): built instead of
+// Traced Gaussians (gaussian-bvh-worker.js, gaussian-pt.js – notes/splats.md "Gaussian Ray Tracing"): built instead of
 // the grid when they fit on the device; every look is then traced exactly (ptGaussians in the stand-in → kernel feature
 // 'gaussians', the grid's medium off) and the guides use them too. The grid stays the fallback (too large for the
 // device, ?gaussians=0).
@@ -63,7 +63,7 @@ const GAUSSIANS = typeof location === 'undefined' || new URLSearchParams(locatio
 const BOX = new THREE.BoxGeometry(1, 1, 1);
 BOX.boundsTree = new MeshBVH(BOX);   // the path tracer needs it before setScene
 
-// the shared textures, the Gaussians' buffer and the uniforms hold one player's bake (docs/player.md, stage 3 – it bakes
+// the shared textures, the Gaussians' buffer and the uniforms hold one player's bake (notes/player.md, stage 3 – it bakes
 // for HQ, which one player has at a time): the volume that baked last; another player's volume bakes again when its
 // player gets HQ back
 let volumeOwner = null;

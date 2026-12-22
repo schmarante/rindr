@@ -1,4 +1,4 @@
-// Library presets: liquids and food (docs/material-library.md). Clear and cloudy ones are glass with an OpenPBR medium
+// Library presets: liquids and food (notes/material-library.md). Clear and cloudy ones are glass with an OpenPBR medium
 // (transmission colour over its depth, haze = transmission_scatter – a random walk in HQ, materials/medium.js); opaque
 // ones (milk, yoghurt, creamy honey) subsurface scattering, chocolate and ketchup plain glossy. Pieces (fruit pulp, jam chunks, seeds) as speckles in the colour
 // map – it tints the light passing the surface; the medium itself is even. Distances in mm, `size` = mm per tile.

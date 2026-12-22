@@ -1,4 +1,4 @@
-// Description of a custom, procedurally generated HDRI (HDRI editor, docs/hdri-editor.md). Plain JSON – stored in
+// Description of a custom, procedurally generated HDRI (HDRI editor, notes/hdri-editor.md). Plain JSON – stored in
 // the scene state, rendered by hdri-render.js (worker). No DOM/three here (also used in the worker).
 
 export const HDRI_VERSION = 1;

@@ -124,7 +124,7 @@ export function loadLibraryPresets() {
         for (const mod of mods) {
             if (!Array.isArray(mod.default)) continue;
             // displacement (cm) of the presets that look better with real relief (bricks, stone, roofs … – written at the
-            // preset, docs/material-library.md): onto the output node of its graph
+            // preset, notes/material-library.md): onto the output node of its graph
             for (const p of mod.default) {
                 const out = p.displacement > 0 && p.graph?.nodes?.find(n => n.type === 'output');
                 if (out) out.params = { ...out.params, displacement: p.displacement };

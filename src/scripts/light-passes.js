@@ -1,4 +1,4 @@
-// Light passes of the path tracer (Vite plugin rindr-light-passes in astro.config.mjs, docs/pathtracer.md "Licht-Passes").
+// Light passes of the path tracer (Vite plugin rindr-light-passes in astro.config.mjs, notes/pathtracer.md "Light passes").
 //
 // Every bit of light the megakernel adds to a sample is known where it is added: which light it comes from (one of the
 // analytic lights, the environment, the background, emission) and – once the path has scattered for the first time –

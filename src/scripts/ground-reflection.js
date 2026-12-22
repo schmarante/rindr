@@ -1,6 +1,6 @@
 // Ground reflection and bad weather (puddles) on the ground disc (ground.js) – path tracer (HQ) only (user's
 // choice, Oct. 2026: the raster view stays without mirror image; a planar reflection there cost a second render
-// of the scene per frame – see docs/environment.md).
+// of the scene per frame – see notes/environment.md).
 //
 // The shadow catcher branch (shadow-catcher.patch.wgsl) calls GROUND_SURFACE_WGSL: at a ground point seen from a
 // direction → reflection share r, roughness (blur) and darkening d of the background below.

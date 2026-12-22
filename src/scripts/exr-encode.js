@@ -1,5 +1,5 @@
 // Minimal EXR writer (scanline, one part, layers by channel name "layer.R") – linear float images for compositing
-// (light passes, docs/export-ki.md). Written after the open format description: header attributes, offset table,
+// (light passes, notes/export-ai.md). Written after the open format description: header attributes, offset table,
 // chunks of 16 scanlines, ZIP compression (bytes split into two halves, delta predictor, zlib via the browser's
 // CompressionStream('deflate') – a chunk that does not shrink is stored as it is). Channels half or float, little endian.
 // Large images: the layers are read in bands (read(y0, rows)), not held whole.

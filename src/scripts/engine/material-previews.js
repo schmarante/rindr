@@ -1,4 +1,4 @@
-// Material previews (engine side, docs/render-split.md stage 2): the sphere images of the material panel. The panel asks
+// Material previews (engine side, notes/render-split.md stage 2): the sphere images of the material panel. The panel asks
 // for an image by a plain description – a library preset or a scene material by its id – and gets an image URL (events
 // of material-thumbs.js); which material is rendered (built from the preset, the scene's own instance, a node graph
 // baked first) is decided here. A remote engine answers the same calls and sends the images.

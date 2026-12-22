@@ -1,6 +1,6 @@
 // Scene graph: the scene tree (engine/scene-tree.js – entries with their scene objects, visibility, locks, deleted
 // parts, selection) and its view (ui/scene-graph-view.js – rows, expanding, clicks, hover). The view only sees plain
-// row data and keys; a remote engine would answer the same row and command calls (docs/render-split.md). Same interface
+// row data and keys; a remote engine would answer the same row and command calls (notes/render-split.md). Same interface
 // as before for viewer.js, scene-state.js and host-api.js.
 //   handlers: onVisibility(entries), onSelect(entry|null), onHover(entry|null), onActivate(entry) (double click),
 //             onVisibilityEdit(before, after) (Map key -> visible; undo), onWarn(entry) (⚠), onSkeleton(entry)

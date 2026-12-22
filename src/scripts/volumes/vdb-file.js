@@ -1,7 +1,7 @@
 // Dropped VDB files (.vdb OpenVDB, .nvdb NanoVDB) → the import structure of mesh-importer.js: one Scene Graph node (the
 // volume as an object), no meshes, one grid volume (grid-volumes.js) – smoke, clouds, fire as a model of their own.
 // Reading and resampling in a worker (vdb-worker.js → vdb-import.js); here: units and the default medium
-// (volume-look.js – the Properties panel edits it). Details: docs/mesh-import.md "VDB".
+// (volume-look.js – the Properties panel edits it). Details: notes/mesh-import.md "VDB".
 //
 // Units: VDB files carry no unit; simulation and 3D programs work in metres → × 1000 (mm). Density: σt = 1 per metre at
 // density 1 (the usual convention of volume shaders), the panel's density scales it. Colour: smoke grey, a fire's soot

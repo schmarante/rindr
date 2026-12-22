@@ -1,4 +1,4 @@
-// Render client (distributed rendering, docs/distributed.md): RINDR opened with ?render-client. Announces itself
+// Render client (distributed rendering, notes/distributed.md): RINDR opened with ?render-client. Announces itself
 // every second, takes the scene of the first master that sends one, renders the buckets it is given and sends the
 // accumulated linear pixels back. One bucket at a time; a new job or cancel aborts the running one. Whole pictures too
 // (the render manager's animation jobs – `frame`): rendered, denoised and saved here, the file goes back.

@@ -1,4 +1,4 @@
-// <rindr-player> – RINDR as an element for other pages (PIM systems, shops – docs/player.md): the viewer in its own
+// <rindr-player> – RINDR as an element for other pages (PIM systems, shops – notes/player.md): the viewer in its own
 // shadow root with its own styles. The app (index.astro → app.js) is one of these with every feature.
 //
 //   <rindr-player src="models/chair.glb" mode="hq"></rindr-player>
@@ -22,7 +22,7 @@ import { t } from './i18n.js';
 // lie (denoiser weights …) – the player build's entry sets it to its own folder (player-entry.js); the app: its page
 export const playerDefaults = { assetBase: null };
 
-// Page-wide settings (RINDR.configure – README.md "Embedding the RINDR player" → Colours): theme = { accent, panel, background, font } as CSS values
+// Page-wide settings (RINDR.configure – docs/player/README.md "Colours"): theme = { accent, panel, background, font } as CSS values
 // for every player of the page (a rule on an element of the page still wins), base = where the player's own files lie
 const themeSheet = new CSSStyleSheet();
 const THEME_KEYS = { accent: 'color', panel: 'color', background: 'color', font: 'font-family' };
@@ -48,7 +48,7 @@ let viewerModule = null;
 const loadViewer = () => (viewerModule ??= import('./viewer.js'));
 
 // players starting at the same time (GPU set-up, model download, tessellation): a page full of players starts them a few
-// at a time (docs/player.md, stage 3) – a start ends once the player shows its model (or fails)
+// at a time (notes/player.md, stage 3) – a start ends once the player shows its model (or fails)
 const MAX_STARTING = 2;
 let starting = 0;
 const waiting = [];
@@ -84,7 +84,7 @@ function playerSheet(source = css) {
     return sheet;
 }
 
-// The element's methods for the host page (docs/player.md, stage 4 – player/host-api.js; load() has its own below): each
+// The element's methods for the host page (notes/player.md, stage 4 – player/host-api.js; load() has its own below): each
 // returns a promise; a player still waiting for its activation (activate="click" / "visible") starts on the first call
 const HOST_METHODS = ['getParts', 'getMaterials', 'getLibrary', 'setMaterial', 'updateMaterial', 'setVisible', 'select', 'frame', 'getViews', 'setView',
     'setMode', 'getMode', 'render', 'getScene', 'getPackage', 'save', 'exportGlb'];   // (setBackground has its own below)
@@ -135,7 +135,7 @@ export class RindrPlayer extends HTMLElement {
                 ...(attrs.hdr ? { hdrUrl: url(attrs.hdr) } : {}),
                 ...(attrs.mode ? { mode: attrs.mode } : {}),
                 ...(attrs.background ? { background: attrs.background } : {}),
-                // own material libraries (packages) of the host page – docs/player.md
+                // own material libraries (packages) of the host page – notes/player.md
                 ...(this.getAttribute('libraries') ? { libraries: this.getAttribute('libraries') } : {}),
                 features: options.features ?? this.getAttribute('features') ?? '',
                 emit: (type, detail, { cancelable = false } = {}) => this._emit(type, detail, cancelable),

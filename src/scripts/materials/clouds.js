@@ -109,7 +109,7 @@ function cacheTexture(res, type) {
 const densityCache = cacheTexture(CACHE_RES, THREE.UnsignedByteType);   // rgba8unorm: r = density
 const lightCache = cacheTexture(CACHE_RES, THREE.HalfFloatType);       // rgba16float: ∫density ds / scale towards light 0…3
 const skyCache = cacheTexture(SKY_RES, THREE.HalfFloatType);           // rgba16float: x = open sky above, y = below
-// the atlas is the page's (docs/player.md, stage 3): a cloud volume of any player takes a free slot while it shows a cloud
+// the atlas is the page's (notes/player.md, stage 3): a cloud volume of any player takes a free slot while it shows a cloud
 // material – CLOUD_SLOTS for the page; the media (below) are written by each player's system in its own frame
 const slotOwners = new Array(CLOUD_SLOTS).fill(null);
 function takeSlot(vol) {

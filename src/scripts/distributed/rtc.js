@@ -1,4 +1,4 @@
-// Distributed rendering between computers (docs/distributed.md): WebRTC data channels without a server (user's
+// Distributed rendering between computers (notes/distributed.md): WebRTC data channels without a server (user's
 // decision: no signalling script). Pairing by codes: the master makes an offer and shows it as a link
 // (…?render-client#pair=<code>), the render computer opens it and shows its answer code, which goes back into the
 // master. Only the local network – no STUN server, the browsers offer their own addresses (host candidates, usually as

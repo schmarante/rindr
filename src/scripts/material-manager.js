@@ -17,7 +17,7 @@ import { parsePresetId, originOf, libraryMaps, embeddedMaps, pictureData, getLib
 
 // Parameter description (also for the editor panel). Labels: materials.params.<key>,
 // group labels: materials.paramGroups.<group> (group = id, also used for the collapse state); step: slider step
-// (default: a hundredth of the range); toggle: a checkbox (0 / 1). The physical ones follow OpenPBR (docs/material-format.md: names, mapping,
+// (default: a hundredth of the range); toggle: a checkbox (0 / 1). The physical ones follow OpenPBR (notes/material-format.md: names, mapping,
 // what the raster view leaves out) – defaults of the newer ones as before them, so saved materials look the same.
 export const PARAMS = [
     { key: 'color', type: 'color', default: '#808080', group: 'base' },
@@ -28,7 +28,7 @@ export const PARAMS = [
     { key: 'specularIntensity', type: 'number', min: 0, max: 1, default: 1, group: 'base' },
     // Fresnel at the shading normal: a dielectric's gloss by Fresnel at the angle between view and shading normal,
     // the diffuse × (1 − F) – the model of renderers that weigh reflection and diffuse that way (MAX import); off =
-    // OpenPBR's per-microfacet Fresnel (docs/materials.md "Fresnel an der Flächennormale")
+    // OpenPBR's per-microfacet Fresnel (notes/materials.md "Fresnel at the surface normal")
     { key: 'fresnelNormal', type: 'number', min: 0, max: 1, step: 1, toggle: true, default: 0, group: 'base' },
     // OpenPBR specular_color: tint of the dielectric reflection; on metals the edge tint (F82, path tracer)
     { key: 'specularColor', type: 'color', default: '#ffffff', group: 'base' },

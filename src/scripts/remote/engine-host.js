@@ -1,4 +1,4 @@
-// Engine side of a remote 3D window (docs/render-split.md stage 4): this page renders, a UI page (?remote) shows the
+// Engine side of a remote 3D window (notes/render-split.md stage 4): this page renders, a UI page (?remote) shows the
 // panels and the picture. What the engine reports to its UI (viewer.js toUi, the Scene Graph view's calls) goes over the
 // link as well; the UI's commands come back by name; the canvas goes as video (remote/video.js); input from the UI's 3D
 // area is replayed on the canvas as pointer/wheel/key events (orbiting, picking, gizmo work as here).

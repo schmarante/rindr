@@ -1,6 +1,6 @@
 /* global VideoFrame, VideoEncoder, VideoDecoder, EncodedVideoChunk */
 import { debugLog } from '../log.js';
-// The 3D window of a remote engine as video (docs/render-split.md stage 4; measured in tests/render-server/remote:
+// The 3D window of a remote engine as video (notes/render-split.md stage 4; measured in tests/render-server/remote:
 // WebCodecs H.264 over a data channel ~80 ms input → picture, a WebRTC video track 117–175 ms – its playout buffer).
 //   engine: startVideoSender(canvas, send) – the canvas's frames → H.264/VP9 chunks: send({ config }) when the video's
 //           size or codec changes,

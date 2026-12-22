@@ -2,7 +2,7 @@
 // baked into tileable maps; `size` = mm per tile from real-world dimensions.
 import { graph } from './graph.js';
 
-// extra: { displacement } – cm, the relief moves the surface (docs/material-library.md "Displacement der Presets")
+// extra: { displacement } – cm, the relief moves the surface (notes/material-library.md "Displacement of the presets")
 const P = (libraryId, params, g, extra = {}) => ({ libraryId, category: 'outdoor', params: { metalness: 0, ...params }, graph: g.done(), ...extra });
 
 /** a · k (scale a height before adding it) */

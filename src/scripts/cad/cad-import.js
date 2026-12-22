@@ -1,6 +1,6 @@
 // Drawing files (DXF; DWG next) on the main thread: read in a worker (cad-worker.js), ask for the space when the file has
 // layouts with content (model space or a layout – chooseSpace), build there. Returns the STEP text of its SAT bodies
-// (empty without – the viewer goes the STEP way like IGES, docs/cad-drawings.md) and the extras (lines, fills, texts,
+// (empty without – the viewer goes the STEP way like IGES, notes/cad-drawings.md) and the extras (lines, fills, texts,
 // 3D surfaces) that hang on the same nodes.
 import { t } from '../i18n.js';
 import { debugLog } from '../log.js';

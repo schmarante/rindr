@@ -823,8 +823,8 @@ function convert(object, scale, materialManager, fileName = '') {
     });
     // UsdLux lights (usd-importer.js keeps their values in userData.usdLight)
     if (/\.usd[acz]?$/i.test(fileName)) object.traverseVisible(o => { if (o.isLight && o.userData.usdLight) lights.push(usdLight(o, scale)); });
-    // glTF that brings its own light (user: "dann würden wir natürlich unsere lichter/kameras ausschmeißen und nur das aus
-    // dem gltf übernehmen"): lamps (KHR_lights_punctual) or glowing surfaces meant as light sources – emissive strength
+    // glTF that brings its own light (user: "then of course we would throw out our lights/cameras and take only what
+    // the gltf brings"): lamps (KHR_lights_punctual) or glowing surfaces meant as light sources – emissive strength
     // from LAMP_STRENGTH on (KHR_materials_emissive_strength; screens and LEDs stay at 1) → the viewer switches all its
     // default lights off; the file's first camera becomes the active view
     const gltf = /\.(gltf|glb)$/i.test(fileName);
@@ -1065,7 +1065,7 @@ async function convertLeanFbx({ scene, geometries: parts }, source, materialMana
     }
 }
 
-// --- cameras of a file (MAX, .fbx, glTF) → saved views in the viewer (docs/mesh-import.md "Kameras") ---
+// --- cameras of a file (MAX, .fbx, glTF) → saved views in the viewer (notes/mesh-import.md "Cameras") ---
 
 /**
  * One camera in the model's space (mm, Y up – like the meshes): { name, position, direction, target (null: unknown – the
@@ -1086,7 +1086,7 @@ function importedCamera(name, world, { forward, up, target = null, distance = 0,
 }
 const FORWARD_MINUS_Z = new THREE.Vector3(0, 0, -1), UP_Y = new THREE.Vector3(0, 1, 0), FORWARD_MINUS_Y = new THREE.Vector3(0, -1, 0);
 
-// --- lights of a file (glTF, .fbx, MAX, .c4d, .blend, USD) → scene lights in the viewer (docs/mesh-import.md "Lichter") ---
+// --- lights of a file (glTF, .fbx, MAX, .c4d, .blend, USD) → scene lights in the viewer (notes/mesh-import.md "Lights") ---
 
 /**
  * One light in the model's space (mm, Y up – like the meshes and cameras):
@@ -1411,7 +1411,7 @@ function maxLight(name, matrix, L, target, scale) {
  * MAX' environment map – an HDR found by file name (supplied files / next to the model, else listed as missing), its
  * Output amount × the override's multiplier as intensity. MAX' spherical environment ↔ RINDR's panorama: mirrored and
  * turned by MAX_ENV_TURN – the best fit of all eight (4 turns × mirror) against two reference renders, though the
- * differences are within the noise there (the big lamps dominate; docs/mesh-import.md "MAX-Studio"). A render plugin's infinite plane is the floor (its height at
+ * differences are within the noise there (the big lamps dominate; notes/mesh-import.md "MAX studio"). A render plugin's infinite plane is the floor (its height at
  * frame 0 – it stays there while parts move); with a Matte/Shadow material that puts its shadows into the alpha channel the
  * picture is the model and its shadows on a transparent background → RINDR's shadow catcher on a white backdrop (the
  * studio test files' references are that picture on white: background clipped to 255, shadows exactly neutral grey – the
@@ -1524,15 +1524,15 @@ async function maxMaterialSet(scene, manager, idle) {
             cutout(params, texture(m.cutoutMap, false));
             // a metal: the render plugin keeps the reflection layer's own reflectance (reflectivity × F0 of the IOR, ~4 %)
             // on top of the metal colour – calibration spheres and studio files: its metals ~10–25 % brighter than the
-            // colour alone, most where the colour is dark; with it the means within ~1–2 levels (docs/mesh-import.md
-            // "Dielektrika und Lampen gegen die Rohbilder"). A colour picture stays as it is
+            // colour alone, most where the colour is dark; with it the means within ~1–2 levels (notes/mesh-import.md
+            // "Dielectrics and lamps against the raw renders"). A colour picture stays as it is
             if (params.metalness > 0 && !params.map) {
                 const lift = params.metalness * Math.min(1, m.reflectivity ?? 1) * ((params.ior - 1) / (params.ior + 1)) ** 2;
                 params.color.setRGB(...params.color.toArray().map(c => Math.min(1, c + lift)));
             }
             mat = new THREE.MeshPhysicalMaterial(params);
             // the render plugin weighs the gloss by Fresnel at the shading normal – a dielectric's and a metal's
-            // (docs/mesh-import.md "Dielektrika und Lampen gegen die Rohbilder": spheres flat over n·v with it, metals
+            // (notes/mesh-import.md "Dielectrics and lamps against the raw renders": spheres flat over n·v with it, metals
             // 14–19 % too dark at grazing angles without)
             mat.userData.fresnelNormal = true;
         } else if (m.kind === 'plugin') {
@@ -1771,7 +1771,7 @@ async function convertMax({ scene, geometries: parts }, source, materialManager)
             if (light) lights.push(light);
         });
         const result = { nodes, geometries, meshes, cameras, lights, animation: null };
-        // the file's studio (environment map, floor, colour mapping – docs/mesh-import.md "MAX-Studio")
+        // the file's studio (environment map, floor, colour mapping – notes/mesh-import.md "MAX studio")
         const studio = await maxStudio(scene, source, byName, missing, world, scale);
         if (studio) {
             result.environment = studio.environment;

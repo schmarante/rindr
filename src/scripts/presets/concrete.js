@@ -315,7 +315,7 @@ const perforated = graph({ size: 1200, relief: 0.5 });
 
 const m = (color, roughness, extra = {}) => ({ color, metalness: 0, roughness, ...extra });
 
-// displacement: cm – the relief moves the surface (docs/material-library.md "Displacement der Presets")
+// displacement: cm – the relief moves the surface (notes/material-library.md "Displacement of the presets")
 export default [
     // --- concrete & plaster ---
     { libraryId: 'concrete-smooth', category: 'concrete', params: m('#99958d', 0.85), graph: smooth.done() },

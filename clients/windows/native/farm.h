@@ -1,4 +1,4 @@
-// Render computers in the local network finding each other (docs/distributed.md "Stufe 3: Render-Knoten im Netz"): no pairing links to
+// Render computers in the local network finding each other (notes/distributed.md "Stage 3: Render nodes in the network"): no pairing links to
 // copy. A render node (RINDR-Render.exe --node) answers searches on UDP FARM_PORT and takes pairings on TCP FARM_PORT;
 // a viewer (RINDR-Render.exe's window) searches every few seconds and lists the nodes for its page. Pairing = the
 // WebRTC codes of distributed rendering carried across by the programs (offer from the master's page → the node's page

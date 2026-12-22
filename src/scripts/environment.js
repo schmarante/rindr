@@ -6,7 +6,7 @@ import * as THREE from 'three/webgpu';
 import { ProceduralEquirectTexture } from 'three-gpu-pathtracer/src/textures/ProceduralEquirectTexture.js';
 import { renderStudioHall } from './studio-hall.js';
 
-// Environments the players of a page share (docs/player.md, stage 3): the built-in studio (small and 4k – 64 MB) and
+// Environments the players of a page share (notes/player.md, stage 3): the built-in studio (small and 4k – 64 MB) and
 // HDRIs by URL are made once and counted per use; releaseEnvironment() frees one when no player uses it any more
 const shared = new Map();   // key → { promise, texture, users }
 function share(key, make) {

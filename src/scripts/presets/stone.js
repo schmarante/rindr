@@ -230,7 +230,7 @@ const riverStone = (() => {
     return g.done();
 })();
 
-// displacement: cm – the relief moves the surface (docs/material-library.md "Displacement der Presets")
+// displacement: cm – the relief moves the surface (notes/material-library.md "Displacement of the presets")
 export default [
     // --- stone ---
     { libraryId: 'stone-marble-white', category: 'stone', params: { color: '#e8e6e1', ...POLISHED, roughness: 0.15 }, graph: marbleWhite },

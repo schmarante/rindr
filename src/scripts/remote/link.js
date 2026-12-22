@@ -1,4 +1,4 @@
-// Link between a remote UI page (?remote) and the engine page (?engine) of a remote 3D window (docs/render-split.md
+// Link between a remote UI page (?remote) and the engine page (?engine) of a remote 3D window (notes/render-split.md
 // stage 4): calls with answers and notifications in both directions.
 //   createLink(transport, { fallback }) → { call(method, ...args) → Promise, callWith(method, args, sendOptions),
 //                             notify(type, data), handle(method, fn), handlerFor(method), on(type, fn), onclose,

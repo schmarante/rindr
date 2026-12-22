@@ -103,7 +103,7 @@ function lazy(create) {
     };
 }
 
-// STEP and mesh importers: loaded with the first file of their kind (docs/player.md "schlank"); the mesh importer brings
+// STEP and mesh importers: loaded with the first file of their kind (notes/player.md "lean"); the mesh importer brings
 // the STEP importer along (shared worker pool) – both module references kept for synchronous calls (abort, release)
 let stepModule = null, meshModule = null;
 const loadStepImporter = () => import('./step-importer.js').then(m => (stepModule = m));
@@ -111,8 +111,8 @@ const loadMeshImporter = () => Promise.all([import('./mesh-importer.js'), loadSt
 // the splat loader (file type check, worker) with the first .ply/.sog
 const loadSplatLoader = () => import('./splat/splat-loader.js');
 
-// distributed rendering (docs/distributed.md): the app's only – its modules come with the app's start, an embedded player
-// never loads them (docs/player.md "schlank")
+// distributed rendering (notes/distributed.md): the app's only – its modules come with the app's start, an embedded player
+// never loads them (notes/player.md "lean")
 const loadDistributed = () => Promise.all([
     import('./distributed/master.js'), import('./distributed/client.js'), import('./distributed/display.js'),
     import('./distributed/protocol.js'), import('./distributed/rtc.js'), import('./distributed/settings.js'),
@@ -123,14 +123,14 @@ const loadDistributed = () => Promise.all([
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 /**
- * One player (docs/player.md): the viewer on the elements of a <rindr-player> – several per page share the runtime
+ * One player (notes/player.md): the viewer on the elements of a <rindr-player> – several per page share the runtime
  * (runtime.js: renderer, render loop, path tracing engine).
  * @param {object} [options]
  * @returns {Promise<object>} the debug/test interface (app.js: globalThis.__viewer with ?debug)
  */
 export async function createPlayer(options = {}) {
     // where the player's elements are: `dom` holds its fixed elements (index.astro – looked up by id; the page today, a
-    // shadow root later), `host` takes the hidden file inputs (docs/player.md)
+    // shadow root later), `host` takes the hidden file inputs (notes/player.md)
     const dom = options.dom ?? document;
     const host = options.host ?? document.body;
     // notices and dialogs in this player's layer: ids and the one-dialog rule per player (notice.js, dialog.js) – through
@@ -139,7 +139,7 @@ export async function createPlayer(options = {}) {
     const confirmDialog = o => toUi.confirm({ anchor: host, ...o });
     const choiceDialog = o => toUi.choice({ anchor: host, ...o });
     const dialogOpen = () => dialogs.dialogOpen(host);
-    // events for the host page (docs/player.md, stage 4): 'rindr-<type>' on the player's element (options.emit from
+    // events for the host page (notes/player.md, stage 4): 'rindr-<type>' on the player's element (options.emit from
     // rindr-player.js); the host interface (player/host-api.js) is made before the first model loads
     const emit = options.emit ?? (() => true);
     let hostApi = null;
@@ -153,7 +153,7 @@ export async function createPlayer(options = {}) {
     }
     async function idle() { while (opening.size || loading) await Promise.allSettled([...opening, loading ? loadLoop : null]); }
     let lastSelect = 'null';   // the selection last told to the host page (told once per change)
-    // a file a scene names, from the host page (element.resolveAsset(name, kind) – docs/player.md stage 4): its URL, Blob or
+    // a file a scene names, from the host page (element.resolveAsset(name, kind) – notes/player.md stage 4): its URL, Blob or
     // File, or nothing (then the usual places). hostAsset → File, hostAssetUrl → URL (a Blob as an object URL)
     async function hostAssetSource(name, kind) {
         try { return (await options.resolveAsset?.(name, kind)) || null; } catch (err) { console.warn(`[Player] resolveAsset(${name}): ${err.message}`); return null; }
@@ -191,7 +191,7 @@ export async function createPlayer(options = {}) {
     // size changes: the window's resize event for the app (timing as before); an embedded player watches its element
     // and applies a new size before its next frame (resizing inside the observer would clear the already drawn canvas –
     // a black frame while dragging)
-    // Drawing only while something changes (every player – the app, an embedded one, the engine page; docs/player.md
+    // Drawing only while something changes (every player – the app, an embedded one, the engine page; notes/player.md
     // stage 3): a player whose picture is settled (busyReason: nothing loading, fading, moving, animating, the HQ picture
     // done …) stops drawing – its canvas keeps the last frame, no GPU work – until something changes (wake: input in the
     // player, a resize, a load, an export, HQ coming back, a command from a remote UI …); a player out of sight sleeps
@@ -227,7 +227,7 @@ export async function createPlayer(options = {}) {
     }
 
     // where the app's files lie (models/, hdr/, oidn/, samplescene/): the page's base path; an embedded player gets its
-    // own (docs/player.md)
+    // own (notes/player.md)
     const ASSET_BASE = options.assetBase ?? import.meta.env.BASE_URL;
     // model at the start: file name from public/models (app.js: ?model=…) or a URL (<rindr-player src>), otherwise empty
     // scene (open a file via drag & drop)
@@ -243,7 +243,7 @@ export async function createPlayer(options = {}) {
     // ui/status-line.js draws it
     const statusLine = createStatusLine(dom, { onOpenFile: () => modelFileInput.click() });
     // engine → UI: what the engine reports to the UI – here direct calls into the panels; a remote engine would send the
-    // same messages (docs/render-split.md). More of it further down, where those panels are made.
+    // same messages (notes/render-split.md). More of it further down, where those panels are made.
     // the bar's tools by name (toUi.tool) – filled where each tool is made
     const toolSetters = {};
     let bucketLabels = null;   // (made with the first distributed render)
@@ -454,7 +454,7 @@ export async function createPlayer(options = {}) {
     // restarted completely), otherwise graphics card/driver are not supported; gpuRecovering: a GPU reset in this tab before
     const { adapter, renderer, webgpuBlocked, gpuRecovering } = runtime;
     // this player's canvas: the first player of the page takes the renderer's own; without WebGPU (WebGL2) the renderer
-    // draws only into that one – every later player says so instead (docs/player.md, stage 3)
+    // draws only into that one – every later player says so instead (notes/player.md, stage 3)
     const ownCanvas = claimCanvasTarget(renderer);
     if (!ownCanvas && !renderer.backend?.isWebGPUBackend) {
         hidePreloader();
@@ -753,7 +753,7 @@ export async function createPlayer(options = {}) {
     window.addEventListener('keydown', e => { if (ownsEvent(e)) takeHQ(); });
     // path tracer modules: not in the start bundle – loaded when the browser is idle after the start, so
     // switching to HQ later does not wait for the download (setScene() waits for it if HQ comes earlier). An embedded
-    // player in the Default view leaves them out (~420 KB): HQ (key 3) then loads them first (docs/player.md "schlank")
+    // player in the Default view leaves them out (~420 KB): HQ (key 3) then loads them first (notes/player.md "lean")
     if (APP_MODE || !playerEl || options.mode === 'hq') (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(() => {
         pathTracing.load().catch(err => console.warn('[Pathtracer] preload failed:', err));
     }, { timeout: 4000 });
@@ -812,7 +812,7 @@ export async function createPlayer(options = {}) {
         return isClosedGeometry(mesh.geometry);
     };
     // Special systems that only matter when the scene uses them – cloud and grass materials, voxel volumes: loaded with
-    // the first such material or volume (docs/player.md "schlank"). Until then a stand-in answers the same calls with
+    // the first such material or volume (notes/player.md "lean"). Until then a stand-in answers the same calls with
     // nothing; each keeps its place in the scene (an empty group now, the real system's group hangs in it later – the
     // drawing order stays as it was).
     const modelRoots = () => [rootGroup, ...extraModels.map(x => x.root)];
@@ -1000,7 +1000,7 @@ export async function createPlayer(options = {}) {
         else if (grassProgress) { grassProgress = false; if (status.progressLabel() === label) hideProgress(); }
     }
 
-    // HDRI editor (hdri/, docs/hdri-editor.md): own procedural HDRIs, rendered in a worker
+    // HDRI editor (hdri/, notes/hdri-editor.md): own procedural HDRIs, rendered in a worker
     const hdriService = new HdriRenderService();
     // the environment (engine/environment.js): HDRI, background, ground disc – applied to the scene and the path tracer
     const environment = createEnvironment({
@@ -1475,7 +1475,7 @@ export async function createPlayer(options = {}) {
         canvasEl.style.cursor = '';
         hideStatus();
     }
-    // a light of the HDRI editor set by a click on the model (hdri-editor.js "+ cube", docs/hdri-editor.md): the next click
+    // a light of the HDRI editor set by a click on the model (hdri-editor.js "+ cube", notes/hdri-editor.md): the next click
     // into the 3D view gives the direction the environment has to shine from – onHit({ azimuth, elevation, mode }) in the
     // description's frame; Esc, a second click on the button or another pick ends it (onEnd)
     let lightPick = null;   // { onHit, onEnd }
@@ -2315,10 +2315,10 @@ export async function createPlayer(options = {}) {
         // an open node editor follows the material opened in the panel
         onCurrentChange: id => followNodeEditor(id),
         onMergeDuplicates: () => mergeDuplicateMaterials(),
-        // MaterialX (docs/material-format.md): a material as a package, .mtlx / packages into the scene
+        // MaterialX (notes/material-format.md): a material as a package, .mtlx / packages into the scene
         onExportMaterial: id => exportMaterialX(id),
         onImportMaterials: () => materialFileInput.click(),
-        // own libraries (material-libraries.js, docs/material-library.md "Eigene Bibliotheken")
+        // own libraries (material-libraries.js, notes/material-library.md "Own libraries")
         onLoadLibrary: () => libraryFileInput.click(),
         onExportLibrary: () => exportSceneLibrary(),
         onLibraryShown: () => { if (APP_MODE) libraries.loadStoredLibraries(); },
@@ -3005,8 +3005,8 @@ export async function createPlayer(options = {}) {
         if (notice) flashStatus(t('status.ownLight'), 4000);
     }
     // Lights a file switched off (default lights, ambient light), the lamps it brought (`fixed`) and its cameras (`fromFile`)
-    // belong to that file: a new main model drops lamps and cameras and switches those lights on again (user: "wenn wir ein
-    // gltf reinziehen und die szene ersetzen …") – lights and cameras the user made or switched stay as they are
+    // belong to that file: a new main model drops lamps and cameras and switches those lights on again (user: "when we drag
+    // in a gltf and replace the scene …") – lights and cameras the user made or switched stay as they are
     const switchedOffByFile = new Set();
     function resetFromFile() {
         // the file's camera was looked through: the free camera's own picture back (depth of field, exposure, tone curve,
@@ -5041,7 +5041,7 @@ export async function createPlayer(options = {}) {
     };
     host.append(sceneFileInput);
     // export dialog: loaded with its first opening (lazy)
-    // the render manager (docs/distributed.md "Render-Manager"): it brokers the render nodes in its network – this viewer
+    // the render manager (notes/distributed.md "Render manager"): it brokers the render nodes in its network – this viewer
     // is the master of the job (buckets, the picture, the denoiser, every node's status in the view); the free nodes are
     // paired for the job (attach) and released after it (detach) for other viewers (the render window – image-export.js
     // ctx.manager)
@@ -5159,7 +5159,7 @@ export async function createPlayer(options = {}) {
         releaseHeld: () => releaseExportScale(),
         samples: () => pathTracing.maxSamples,
         onError: err => showError(err),
-        // distributed rendering (docs/distributed.md): clients ready, render, manage them in the settings
+        // distributed rendering (notes/distributed.md): clients ready, render, manage them in the settings
         distributed: renderMaster && {
             ready: () => ({ clients: renderMaster.list().filter(c => c.online && !c.busyOther).length, local: distSettings.renderLocal }),
             render: (size, samples, transparent) => renderDistributedImage(size, samples, transparent),
@@ -5167,7 +5167,7 @@ export async function createPlayer(options = {}) {
         },
         // EXR/PSD with a layer per light pass: rendered as buckets – on this computer or distributed – then saved
         renderPasses: renderMaster && pathTracing.lightPassesSupported && ((size, samples, distributed, format) => renderLightPasses(size, samples, distributed, format)),
-        // the render manager (docs/distributed.md "Render-Manager"): the job goes there, the picture comes back
+        // the render manager (notes/distributed.md "Render manager"): the job goes there, the picture comes back
         manager: managerApi,
     }));
     // the render manager's address: the player's attribute render-manager, the app's setting (Settings > Distributed)
@@ -5605,7 +5605,7 @@ export async function createPlayer(options = {}) {
     // compiles itself beforehand, render-batcher.js). Instead the next frame only compiles: compileAsync
     // (shader-compile.js; through the batches, into the same target as the raster view) builds object by object
     // with pauses and creates the pipelines asynchronously. Until done no frame is drawn – the canvas keeps the previous image, the status shows
-    // "Übernehme Szene", the page stays responsive.
+    // "Taking over scene", the page stays responsive.
     const preparedModes = new Set();
     const prepare = { compile: false, live: new Set(), jobs: 0, shown: false, generation: 0 };
     const preparing = () => prepare.jobs > 0 || prepare.compile || prepare.live.size > 0;
@@ -6947,7 +6947,7 @@ export async function createPlayer(options = {}) {
         const json = JSON.stringify(state, null, 1);
         const firstName = state.models[0]?.file?.name || model?.name || (studio ? 'studio' : 'scene');
         const suggested = sceneFileName || firstName.replace(/\.[^.]+$/, '') + '.scene.json';
-        // the host page keeps the scene itself (PIM – docs/player.md stage 4): 'rindr-save' cancelled = taken over, no file
+        // the host page keeps the scene itself (PIM – notes/player.md stage 4): 'rindr-save' cancelled = taken over, no file
         if (event && !emit('save', { scene: state, json, name: suggested, package: () => scenePackage(state, suggested) }, { cancelable: true })) return;
         if (window.showSaveFilePicker) {
             let handle;
@@ -6985,7 +6985,7 @@ export async function createPlayer(options = {}) {
         return sceneFileName?.replace(/\.scene\.json$|\.json$/i, '') || model?.name.replace(/\.[^.]+$/, '') || 'rindr';
     }
 
-    // GLB export (glb-export.js – docs/mesh-import.md "GLB-Export"): the visible models with their materials as one glTF
+    // GLB export (glb-export.js – notes/mesh-import.md "GLB export"): the visible models with their materials as one glTF
     // binary, in metres; the code is loaded with the first export. → { file: File, warnings }
     async function buildGlb({ camera: withCamera = false } = {}) {
         const models = runtimeModels();
@@ -7115,7 +7115,7 @@ export async function createPlayer(options = {}) {
 
     // --- Open files via drag & drop into the window ---
     // IGES goes the STEP way (converted to STEP text when read – readCadContent); drawings (DXF, DWG) too: the STEP text of their
-    // bodies + the extras on the same nodes (cad/, docs/cad-drawings.md)
+    // bodies + the extras on the same nodes (cad/, notes/cad-drawings.md)
     const IGES_EXTENSIONS = ['igs', 'iges'];
     const CAD_EXTENSIONS = ['dxf', 'dwg'];
     const SAT_EXTENSIONS = ['sat', 'sab'];   // SAT bodies: converted to STEP like IGES (sat/)
@@ -7214,7 +7214,7 @@ export async function createPlayer(options = {}) {
     };
     host.append(modelFileInput);
 
-    // --- MaterialX (materialx.js, docs/material-format.md) ---
+    // --- MaterialX (materialx.js, notes/material-format.md) ---
 
     const materialFileInput = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true, accept: '.mtlx,.zip,.json,image/*' });
     materialFileInput.onchange = () => {
@@ -7246,7 +7246,7 @@ export async function createPlayer(options = {}) {
         return left.some(f => MAIN_EXTENSIONS.includes(extOf(f.path))) || !res.used.size ? left : null;
     }
 
-    // --- own material libraries (material-libraries.js, docs/material-library.md "Eigene Bibliotheken") ---
+    // --- own material libraries (material-libraries.js, notes/material-library.md "Own libraries") ---
 
     // a package or a MAX material library (.mat, with its pictures) picked in the library tab
     const libraryFileInput = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true, accept: '.zip,.mat,image/*' });
@@ -7718,7 +7718,7 @@ export async function createPlayer(options = {}) {
     // Start: empty scene or ?model=<file from public/models>
     initDistributed();
     // ?engine=<session>: this page is the engine of a remote 3D window – a UI page (?remote=<session>) shows the panels and
-    // the picture as video (remote/engine-host.js, docs/render-split.md stage 4); the app only
+    // the picture as video (remote/engine-host.js, notes/render-split.md stage 4); the app only
     if (ENGINE_PAGE) {
         import('./remote/engine-host.js').then(m => m.startEngineHost({
             toUi,
@@ -7985,7 +7985,7 @@ export async function createPlayer(options = {}) {
             });
         }
     }
-    // The host page's interface (docs/player.md, stage 4 – player/host-api.js on these internals; rindr-player.js offers it
+    // The host page's interface (notes/player.md, stage 4 – player/host-api.js on these internals; rindr-player.js offers it
     // as the element's methods)
     hostApi = createHostApi({
         runtimeModels,
@@ -8043,7 +8043,7 @@ export async function createPlayer(options = {}) {
     }
 
     // Debug access for automated tests + fps/memory/polygon display (app.js: globalThis.__viewer with ?debug in the URL);
-    // what createPlayer returns – the start of the player's interface (docs/player.md)
+    // what createPlayer returns – the start of the player's interface (notes/player.md)
     const debugApi = {
         host: hostApi,   // the public interface (the element's methods)
         libraries, assignLibraryByName, buildSceneLibrary, openLibraryFiles,   // own material libraries (tests)
@@ -8607,7 +8607,7 @@ export async function createPlayer(options = {}) {
     }
     addPlayer(player);
 
-    // --- Distributed rendering (docs/distributed.md) ---
+    // --- Distributed rendering (notes/distributed.md) ---
     // ?render-client[=name]: this page is a render client (status page, renders buckets for a master); otherwise this page
     // is a master that knows the clients from their heartbeat – tabs of this browser (BroadcastChannel) and computers in the
     // network paired by code (WebRTC, rtc.js) in one hub
@@ -8677,7 +8677,7 @@ export async function createPlayer(options = {}) {
         // the finished picture stays until the view changes
         controls.addEventListener('change', () => { if (distDisplay.active && !renderMaster.running) endDistributedView(); });
     }
-    // The render manager's page (docs/distributed.md "Render-Manager"; distributed/manager-page.js): it brokers the render
+    // The render manager's page (notes/distributed.md "Render manager"; distributed/manager-page.js): it brokers the render
     // nodes its program finds to the viewers that connect – the view itself is not needed
     async function initManager() {
         const { startManager } = await import('./distributed/manager-page.js');
@@ -9025,7 +9025,7 @@ export async function createPlayer(options = {}) {
             } else if (outcome === 'done') holdRenderView(mode);
         }
     }
-    // Render window, EXR/PSD (docs/pathtracer.md "Licht-Passes"): the buckets with their light passes – on this computer alone
+    // Render window, EXR/PSD (notes/pathtracer.md "Light passes"): the buckets with their light passes – on this computer alone
     // (localOnly) or distributed – into their GPU textures (light-mix.js), the image injected as the path tracer's finished
     // one; the denoiser then denoises the passes instead of the image (the picture shows their sum), afterwards the file is
     // written with one layer per pass (light-mix-export.js) and saved.

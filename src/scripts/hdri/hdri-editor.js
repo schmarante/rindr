@@ -1,4 +1,4 @@
-// HDRI editor window (docs/hdri-editor.md): canvas with the equirect image (2:1) and the pins as outlines with
+// HDRI editor window (notes/hdri-editor.md): canvas with the equirect image (2:1) and the pins as outlines with
 // handles (drag = move, corner = size), sun handle for sun & sky; sidebar with background, sun & sky, pin list and
 // the selected pin's settings; header with name, resolution, export (.hdr, .exr – the description as .json),
 // load (.json – a new own HDRI), duplicate/delete, close.

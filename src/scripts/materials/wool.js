@@ -154,7 +154,7 @@ export class WoolSystem {
             const local = wool.length * scale / Math.max(minScale(mesh.matrixWorld) * instanceScale, 1e-9);
             need.set(mesh.geometry, Math.max(need.get(mesh.geometry) ?? 0, local));
         }
-        // the map is the page's (every player's wool – docs/player.md, stage 3): this system changes only its own entries
+        // the map is the page's (every player's wool – notes/player.md, stage 3): this system changes only its own entries
         const own = this._boundsOwn ??= new Set();
         let stale = need.size !== own.size;
         for (const [geometry, local] of need) {

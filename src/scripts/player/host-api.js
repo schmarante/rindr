@@ -1,4 +1,4 @@
-// The player's interface for the host page (docs/player.md, stage 4): what <rindr-player> offers as methods – load a model
+// The player's interface for the host page (notes/player.md, stage 4): what <rindr-player> offers as methods – load a model
 // or scene, list and address parts by name (part-paths.js), assign materials, show/hide, select, views, view mode, render
 // an image, the scene as data. viewer.js hands in its internals (ctx); everything here works on them only. Every
 // method returns a promise (the element awaits the player's start first). Errors are thrown as Error with a `code`.

@@ -1,4 +1,4 @@
-// Parameter objects of the properties panel (engine side, docs/render-split.md stage 1): per area the values as plain
+// Parameter objects of the properties panel (engine side, notes/render-split.md stage 1): per area the values as plain
 // data (get) and changes as plain patches (set) – the panel touches no scene objects. Locally direct calls; a remote engine
 // answers the same calls (values mirrored on the UI side). Undo is recorded here: set(…, patch, { undo: { label,
 // mergeKey, always } }) – the changed keys before and after (equal: no step unless `always`), undo/redo set them again.

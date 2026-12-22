@@ -1,4 +1,4 @@
-// Values the players of a page share in one place (docs/player.md, stage 3): module uniforms the shaders read (one shader
+// Values the players of a page share in one place (notes/player.md, stage 3): module uniforms the shaders read (one shader
 // for every player – fisheye, background dome, ground, shadow catcher, the materials' ambient occlusion …) and texture
 // slots of shared nodes. Each player keeps its own values: when another player becomes the current one (runtime.js
 // usePlayer) the leaving player's values are captured and the coming player's put back – a player that never had a

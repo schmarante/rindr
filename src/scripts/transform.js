@@ -15,7 +15,7 @@
 //
 // The gizmo lives in its own overlay scene (drawn after the image) – so it shows up neither in
 // the path tracer nor in picking.
-// Remote 3D window (docs/render-split.md): the UI page draws the gizmo over the video and drags it; here only the
+// Remote 3D window (notes/render-split.md): the UI page draws the gizmo over the video and drags it; here only the
 // computation (this.remote – remote-gizmo.js: undo, multi-selection, Shift copy unchanged).
 import * as THREE from 'three/webgpu';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';

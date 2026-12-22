@@ -33,7 +33,7 @@ const BLUR = [[-2, 0.5], [-1, 1], [0, 1], [1, 1], [2, 0.5]];   // per axis: an e
 const STEPS = [0.71, 1];
 const BYTES_PER_TEXEL = 3 * 8 + 4;   // three RGBA half float targets + the pre-pass depth
 
-// Shared by the players of a page (docs/player.md, stage 3): the materials' hook (renderer.contextNode – one shader per
+// Shared by the players of a page (notes/player.md, stage 3): the materials' hook (renderer.contextNode – one shader per
 // material for all of them) reads these uniforms and the blurred occlusion through one texture node; each player's
 // RasterAO has its own targets and puts its values back when it becomes the current player (player-slots.js)
 let shared = null;

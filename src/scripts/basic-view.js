@@ -15,7 +15,7 @@ import * as THREE from 'three/webgpu';
 import { FADE_MASK } from './material-manager.js';
 
 // one wrapper per renderer, the view of the scene being drawn found by its scene (several players share the renderer –
-// docs/player.md)
+// notes/player.md)
 const views = new Map();   // scene → BasicView
 let wrapped = null;
 

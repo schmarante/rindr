@@ -1,4 +1,4 @@
-// A gizmo drawn and dragged elsewhere – the UI page of a remote 3D window (docs/render-split.md): the owner of a
+// A gizmo drawn and dragged elsewhere – the UI page of a remote 3D window (notes/render-split.md): the owner of a
 // TransformControls on a handle (transform.js: objects, skeleton-view.js: joints) keeps its computation; the remote drag
 // arrives as the same steps as its own gizmo's – start, the handle's world matrix, end ('dragging-changed',
 // 'objectChange'). use() hides the own gizmo (no drawing, no input). 'state' events: what the remote gizmo shows changed.

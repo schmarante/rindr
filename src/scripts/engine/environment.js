@@ -12,7 +12,7 @@ import { GROUND_SURFACE } from '../ground-reflection.js';
 import { t } from '../i18n.js';
 import { environmentPreview } from './env-preview.js';
 
-// own HDRIs of the HDRI editor (hdri/, docs/hdri-editor.md) are named 'editor:<id>'
+// own HDRIs of the HDRI editor (hdri/, notes/hdri-editor.md) are named 'editor:<id>'
 export const CUSTOM_HDRI = 'editor:';
 
 export function createEnvironment(ctx) {

@@ -1,4 +1,4 @@
-// The interface parts a player can have (docs/player.md): <rindr-player features="scene-graph materials …">, `all` =
+// The interface parts a player can have (notes/player.md): <rindr-player features="scene-graph materials …">, `all` =
 // everything (the app). Without the attribute a minimal player: the 3D view only. The code of a part is only loaded
 // when the player has it.
 export const FEATURES = ['scene-graph', 'properties', 'materials', 'material-editor', 'explode', 'transform', 'section',

@@ -158,7 +158,7 @@ function gridMaterial(slot) {
     return material;
 }
 
-// The atlas, the block grid, the emission table and the media are the page's (docs/player.md, stage 3): a volume of any
+// The atlas, the block grid, the emission table and the media are the page's (notes/player.md, stage 3): a volume of any
 // player takes a free page slot (GRID_SLOTS for the page – index k = GRID_MEDIA[k] = each system's mesh k) and the
 // upload packs the volumes of every player
 const pageSlots = new Array(GRID_SLOTS).fill(null);   // page slot → the slot entry (of some system) showing a volume there

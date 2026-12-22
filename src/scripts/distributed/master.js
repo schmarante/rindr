@@ -1,4 +1,4 @@
-// Master of distributed rendering (docs/distributed.md): the user's browser. Knows the render clients from their
+// Master of distributed rendering (notes/distributed.md): the user's browser. Knows the render clients from their
 // heartbeat, sends them the scene, hands out buckets one at a time from a queue (fast clients simply take more –
 // no imbalance from expensive regions such as glass), collects the results, puts a lost client's bucket back
 // into the queue. The own computer can render along as a worker of its own (in process, no transport).

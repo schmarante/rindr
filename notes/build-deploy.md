@@ -1,0 +1,37 @@
+# Build, deployment, isolation, security headers
+
+The commands and environment variables for outsiders are in `docs/development.md`.
+
+## Stack
+
+Astro 7 + Tailwind 4, npm (`npm run build` → `dist/`, DDEV docroot `dist`). A purely static page without server code (AI runs in the browser). three ^0.187 (WebGPU), three-mesh-bvh 0.10.1, three-gpu-pathtracer 0.0.31 (WebGPU; changes in `notes/pathtracer.md`), oidn-webgpu 0.7.1, @pmndrs/upscaler ^0.2 (pinned), earcut (lil-gui is still in package.json but no longer used).
+
+`overrides` in package.json: `css-what` ^8.1.0 (security holes in 7.x, comes in through astro → svgo, only at build time; svgo 4.1.0 still asks for ^7 – remove as soon as svgo can do it itself; checked: build byte-identical).
+
+## Build and paths
+
+- Sub directory on the server: `BASE_PATH=/rindr/ npm run build` (`base` in astro.config.mjs; runtime paths through `import.meta.env.BASE_URL` or relative; open the URL with the slash at the end).
+- Absolute social preview links through `SITE_URL` in `.env` (see `.env.example`; astro.config reads `.env` with `loadEnv`).
+- Paths in the HTML through `base` (icons/manifest too; manifest icons relative).
+
+## Deployment
+
+GitHub Pages https://schmarante.github.io/rindr/ – `.github/workflows/static.yml` builds on push to `master` (`npm ci` + `npm run build`, `BASE_PATH`/`SITE_URL` from `configure-pages`, the repository variable `SITE_URL` takes precedence) and publishes `dist/`.
+
+Pitfall: the source in the Pages settings has to be "GitHub Actions" – otherwise GitHub's Jekyll build "pages build and deployment" runs as well and fails with "Invalid YAML front matter in src/pages/index.astro" (the setting can flip back).
+
+## Cross-origin isolation
+
+GitHub Pages sets no COOP/COEP → `public/coi-serviceworker.js` as the first script in the `<head>` of index.astro: one reload on the first visit, isolated after that. It is coi-serviceworker 0.1.7 with additions:
+- security headers;
+- the page request is repeated once on a network error instead of `undefined` – otherwise "Failed to convert value to 'Response'";
+- reload after an update only once the new worker is active.
+
+If the page is already isolated (own server with `.htaccess`, `npm run dev`) it does not register. Messages only with `?debug` (`public/coi-config.js` – a file instead of an inline script because of the CSP). Without isolation (e.g. private mode without service workers) fallbacks apply: STEP workers with copies (number by file size), splats without shared memory.
+
+## Security headers
+
+- Content-Security-Policy as `<meta>` in index.astro (only in the production build – the dev server needs HMR/inline scripts): no inline script, `'wasm-unsafe-eval'` for WebAssembly, `worker-src blob:` for Draco/KTX2, `connect-src https:` (AI service `KI.endpoint` and textures from other servers – these only on a click in the asset window with progress per file, `remote-textures.js`, `notes/mesh-import.md`). Referrer-Policy as `<meta>`.
+- Only possible as headers (frame-ancestors, X-Frame-Options, X-Content-Type-Options, Permissions-Policy, HSTS): own server through `public/.htaccess`, GitHub Pages through the service worker (`SECURITY_HEADERS` in `coi-serviceworker.js` – keep in sync with `.htaccess`; takes effect only from the second load on, GitHub sends HSTS itself).
+- Permissions-Policy only with features Chrome knows (`bluetooth` causes a console warning).
+- Checked headless: all formats + HQ without a CSP violation; server without headers → 2 navigations, isolated, large STEP assembly (294 MB) with 12 workers + SharedArrayBuffer; server with headers → no service worker.

@@ -1,4 +1,4 @@
-// Scattering media after OpenPBR (docs/material-format.md): the homogeneous medium inside a mesh, as coefficients per
+// Scattering media after OpenPBR (notes/material-format.md): the homogeneous medium inside a mesh, as coefficients per
 // world unit (mm), for the path tracer's random walk – three-gpu-pathtracer's own (KHR_materials_scatter: a subsurface
 // walk through the volume behind the glass lobe, medium.wgsl.js):
 // - transmission_scatter: μ_t = −ln(transmission colour) / depth, μ_s = scatter / depth, μ_a = μ_t − μ_s, lifted so

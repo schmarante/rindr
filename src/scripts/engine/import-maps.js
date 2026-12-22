@@ -1,5 +1,5 @@
 // The pictures a material took from its model file (def.render.maps) as plain data for the node editor (engine side,
-// docs/render-split.md stage 2): per map key an id of its texture (several maps can share one – glTF metallicRoughness)
+// notes/render-split.md stage 2): per map key an id of its texture (several maps can share one – glTF metallicRoughness)
 // and a small preview image (data URL; compressed textures and raw data: none).
 //   importMaps(manager, materialId, slots) → { [mapKey]: { id, thumb } }
 

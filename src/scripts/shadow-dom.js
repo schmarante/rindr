@@ -1,5 +1,5 @@
 // Helpers so the interface works the same in the page (the app) and inside a shadow root (<rindr-player>,
-// docs/player.md). In the page they give exactly what the plain DOM calls gave.
+// notes/player.md). In the page they give exactly what the plain DOM calls gave.
 //  - Listeners on window/document see `e.target` retargeted to the shadow host – eventTarget(e) is the real element.
 //  - `document.activeElement` / `document.elementFromPoint` stop at the host – ask the node's own root instead.
 //  - Windows, menus and notices belong into the player's layer (layerFor), positions relative to it (layerRect).
