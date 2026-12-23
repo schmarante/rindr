@@ -242,7 +242,15 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 ` }
+                ${ rindrFeature('cutout')/* wgsl */`
                 return ${ getHitOpacityFunc }( materialIndex, objectAlpha, indices, attributesOffset, barycoord, side );
+                ` }
+                // nothing see-through in the scene: only the side counts (the library's test reads two textures, and the
+                // compiler copies it into every ray test – a third of the glass kernel)
+                ${ rindrFeature('cutout', true)/* wgsl */`
+                let shownSide = ${ materials }[ materialIndex ].side;
+                return select( 1.0, 0.0, side != 0.0 && shownSide != 0.0 && side != shownSide );
+                ` }
 
             }
         `;

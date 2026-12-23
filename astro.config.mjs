@@ -1648,8 +1648,25 @@ const PT_PATCHES = [
   ['openPbr', openPbrPatch], ['fresnelNormal', fresnelNormalPatch], ['opaqueLights', opaqueLightsPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
   ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch], ['rayOffset', rayOffsetPatch],
-  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch],
+  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch], ['scatterWalk', scatterWalkPatch],
 ];
+
+// The walk inside scattering media (megakernel): its ray test, light sample and shadow test only when a material scatters
+// (the library's own feature SUBSURFACE, a superset – GLTFShadingModel.detectFeatures; nothing else sets medium.subsurface).
+// After the patches whose anchors are in the block
+function scatterWalkPatch() {
+  return {
+    name: 'rindr-scatter-walk',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replace(/\\/g, '/').split('?')[0].endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      const block = /\n(\t+)if \( medium\.subsurface != 0u \) \{\n[\s\S]*?\n\1\}\n/g;
+      const found = code.match(block);
+      if (found?.length !== 1 || !found[0].includes('walkMediumStepFn') || !/\bifFeature\b[^;]*from/.test(code)) this.error('rindr-scatter-walk: the subsurface walk not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
+      return { code: code.replace(block, m => `\n\${ ifFeature( 'SUBSURFACE' )/* wgsl */\`${m}\` }\n`), map: null };
+    },
+  };
+}
 
 export default defineConfig({
   // Sub directory on the server: BASE_PATH=/rindr/ npm run build (default: domain root).

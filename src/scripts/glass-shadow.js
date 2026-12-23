@@ -42,7 +42,7 @@
 // scatter event through this test, the medium put on the stack): no bend term, the glass lobe's tint (white for accurate
 // subsurface), at the exit face of such a sample × cos θ out / (η² cos θ in).
 import { uniform } from 'three/tsl';
-import { contextProxy, contextProxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
+import { contextProxy, contextProxyFn, wgslTagCode, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
 import { mediumStackStruct, getShadowMediumDepthFn, getShadowTransmittanceFn, getFogShadowDistanceFn } from 'three-gpu-pathtracer/src/webgpu/nodes/medium.wgsl.js';
 import { getShadowRayFn } from 'three-gpu-pathtracer/src/webgpu/nodes/lights.wgsl.js';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
@@ -66,6 +66,17 @@ const getMaterialMedium = contextProxyFn('shadingModel.fns.getMaterialMedium');
 const getHitOpacity = contextProxyFn('shadingModel.fns.getHitOpacity');
 const getHitTransmission = contextProxyFn('shadingModel.fns.getHitTransmission');
 
+// the library's test (no glass in the scene or glass shadows opaque)
+const LIBRARY_TEST = wgslTagCode/* wgsl */`
+        var shadowHit = ${ raycastOutput }();
+        if ( ${ raycastShadow }( shadowRay, &shadowHit ) ) {
+
+            return vec4f( 0.0 );
+
+        }
+        return vec4f( ${ getShadowTransmittanceFn }( mediumDepth + shadowHit.fogDepth, shadowHit.occlusion ), shadowHit.skippedOcclusion );
+`;
+
 /**
  * The light a light sample lets through on its way: rgb transmittance, a = skipped occlusion (the library's MIS share
  * of surfaces hidden from shadow rays). `glass` is set when the light came through glass (the caller weights it
@@ -83,11 +94,12 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
         var shadowRay: ${ rayStruct };
         ${ getShadowRayFn }( origin, normal, direction, lightDist, &shadowRay );
         let mediumDepth = ${ getShadowMediumDepthFn }( stack, shadowRay.maxDist );
-        ${ rindrFeature('glass,volume')/* wgsl */`
+        // one of the two tests in the kernel, never both (each is a ray test of its own, copied to every light sample)
+        ${ rindrFeature('glass,volume')/* wgsl */`${ rindrFeature('glassOpaque', true)/* wgsl */`
         // the walk: with glass and glass shadows on, and always with RINDR's volumes (their transmittance – the library's
         // test would stop at their boxes); glass blocks then while glass shadows are opaque
         let gsMode = ${ GLASS_SHADOW.mode };
-        if ( gsMode != 0u${ rindrFeature('volume')/* wgsl */` || true` } ) {
+        {
 
             var gsResult = vec4f( 0.0 );
 
@@ -347,15 +359,9 @@ export const GLASS_SHADOW_TEST = wgslTagFn/* wgsl */`
             return gsResult;
 
         }
-        ` }
-        // the library's test (no glass in the scene or glass shadows opaque)
-        var shadowHit = ${ raycastOutput }();
-        if ( ${ raycastShadow }( shadowRay, &shadowHit ) ) {
-
-            return vec4f( 0.0 );
-
-        }
-        return vec4f( ${ getShadowTransmittanceFn }( mediumDepth + shadowHit.fogDepth, shadowHit.occlusion ), shadowHit.skippedOcclusion );
+        ` }` }
+        ${ rindrFeature('glass,volume', true)/* wgsl */`${ LIBRARY_TEST }` }
+        ${ rindrFeature('glassOpaque')/* wgsl */`${ LIBRARY_TEST }` }
 
     }
 `;

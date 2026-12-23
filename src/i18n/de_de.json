@@ -2958,7 +2958,8 @@
             "denoiseLoading": "KI-Netz wird geladen…",
             "doneDenoised": "{samples} · entrauscht",
             "motionSamples": "Auflösung {value} % · {samples}",
-            "compiling": "Kompiliere {list} · {time}"
+            "compiling": "Kompiliere {list} · {time}",
+            "compilingOnce": "nur beim ersten Mal, danach startet HQ sofort"
         },
         "compile": {
             "kernel": "Pathtracing-Kernel",

@@ -356,8 +356,15 @@ export class PathTracingView {
         backend.createComputePipeline = (pipeline, bindings, promises = null) => {
             // own kernels (denoiser guides, _prepareMotionDenoiser): asynchronously, the caller waits for the list
             if (this._ownCompile && !promises) return create(pipeline, bindings, this._ownCompile);
-            if (promises || !this._tracing || pipeline.computeProgram.code.length < PATHTRACING.asyncCompileMinChars) {
-                return create(pipeline, bindings, promises);
+            const bytes = pipeline.computeProgram.code.length;
+            if (promises || !this._tracing || bytes < PATHTRACING.asyncCompileMinChars) {
+                const before = promises?.length;
+                const result = create(pipeline, bindings, promises);
+                // the library compiles its kernel itself (compileComputeAsync): named in the status while it does
+                if (promises && bytes >= PATHTRACING.asyncCompileMinChars && promises.length > before) {
+                    this._trackCompile(kernelFeatures.passes ? 'kernelPasses' : 'kernel', Promise.all(promises.slice(before)), bytes);
+                }
+                return result;
             }
             const list = [];
             create(pipeline, bindings, list);
@@ -382,7 +389,7 @@ export class PathTracingView {
 
     // a shader compiling (key: pathtracing.compile.<key> in the status, bytes: its WGSL) until the promise settles
     _trackCompile(key, promise, bytes = 0) {
-        const job = { key, bytes };
+        const job = { key, bytes, since: performance.now() };
         this._compileJobs.add(job);
         Promise.resolve(promise).catch(() => {}).finally(() => this._compileJobs.delete(job));
     }
@@ -824,13 +831,13 @@ export class PathTracingView {
     /** Shadows of glass: { mode: 'transparent' | 'opaque' | 'caustics', fringe 0–1, range (share of the scene size),
      *  photons (caustics, millions per picture) } */
     setGlassShadow(options) {
-        const caustics = this.glassShadow.mode === 'caustics';
+        const mode = this.glassShadow.mode;
         // another photon count: the grid starts over (the picture shows what is set, also with fewer)
         if (options.photons != null && options.photons !== this.glassShadow.photons && this.owner && this._caustics) this._caustics.signature = '';
         Object.assign(this.glassShadow, options);
         this._applyGlassShadow();
-        // caustics: a kernel feature (photon grid lookup) – the materials collect it again
-        if ((this.glassShadow.mode === 'caustics') !== caustics) this.updateMaterials();
+        // the kernel has the code of one mode (photon grid lookup, walk or the library's test) – the materials collect it again
+        if (this.glassShadow.mode !== mode) this.updateMaterials();
         this.reset();
     }
 
@@ -846,6 +853,7 @@ export class PathTracingView {
         const g = this.glassShadow;
         GLASS_SHADOW.mode.value = g.mode === 'opaque' ? 0 : g.mode === 'caustics' ? 2 : 1;
         kernelFeatures.caustics = g.mode === 'caustics';
+        kernelFeatures.opaque = g.mode === 'opaque';
         GLASS_SHADOW.fringe.value = Math.max(g.fringe, 0) * GLASS_FRINGE_SPREAD;
         GLASS_SHADOW.falloff.value = Math.max(g.range, 1e-3) * this.sceneSize;
     }
@@ -2263,9 +2271,11 @@ export class PathTracingView {
 
         const pt = this.pathTracer;
         if (this.interacting) return { ...status, phase: 'preview' };
-        if (this._compiling) {
+        // RINDR's own compiles or the library's (its kernel – `compiling`, no samples meanwhile)
+        if (this._compiling || pt._pathTracer?.compiling) {
             // which shaders (status text: one entry each, the kernel with its size) and for how long
-            return { ...status, phase: 'compiling', compileMs: performance.now() - this._compileStart,
+            const since = Math.min(...[...this._compileJobs].map(j => j.since), this._compiling ? this._compileStart : Infinity);
+            return { ...status, phase: 'compiling', compileMs: Number.isFinite(since) ? performance.now() - since : 0,
                 jobs: [...this._compileJobs].map(j => ({ key: j.key, bytes: j.bytes })) };
         }
         // orbiting: the preview accumulates while the camera rests with the mouse still pressed – the noise gets finer
