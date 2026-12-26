@@ -1,5 +1,5 @@
-// Library presets: car paint (category 'paint') – a clear coat over the base; docs/materials.md (speckle flake normal,
-// scratches node) and docs/material-library.md (the recipes from the old library's paints).
+// Library presets: car paint (category 'paint') – a clear coat over the base; notes/materials.md (speckle flake normal,
+// scratches node) and notes/material-library.md (the recipes from the old library's paints).
 import { graph } from './graph.js';
 
 // swirl marks ("holograms"): fine straight micro scratches in the clear coat, smooth along and rough across

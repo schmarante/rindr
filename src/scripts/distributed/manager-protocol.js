@@ -1,4 +1,4 @@
-// Render manager (docs/distributed.md "Render-Manager"): a computer running RINDR-Render.exe --manager knows the render
+// Render manager (notes/distributed.md "Render manager"): a computer running RINDR-Render.exe --manager knows the render
 // nodes in the network (its program finds them – clients/windows/native/farm.h) and brokers them to viewers: a viewer
 // (the app in a browser, an embedded player) renders a picture distributed as the master – buckets, the picture, the
 // denoiser, every node's status are its own – and gets the free nodes for the job through the manager: its WebRTC

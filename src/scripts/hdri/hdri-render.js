@@ -1,4 +1,4 @@
-// Generator of the HDRI editor (docs/hdri-editor.md): description (hdri-model.js) → linear RGBA Float32 in three.js'
+// Generator of the HDRI editor (notes/hdri-editor.md): description (hdri-model.js) → linear RGBA Float32 in three.js'
 // equirect layout (u = atan2(z, x)/2π + 0.5 left → right, v = asin(y)/π + 0.5, row 0 = bottom like hdr-worker.js).
 // No DOM/three – runs in the worker (hdri-worker.js) and in Node tests.
 //

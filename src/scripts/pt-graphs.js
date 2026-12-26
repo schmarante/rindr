@@ -6,7 +6,7 @@
 // shows the library only these nodes (graphSource – the raster nodes of RINDR's special materials stay out) and hides
 // the baked maps of these inputs in the stand-in (pt-stand-in.js).
 //
-// OFF by default (URL ?ptgraphs=1 switches it on): measured against the baked maps (docs/pathtracer.md "Node-Graphen")
+// OFF by default (URL ?ptgraphs=1 switches it on): measured against the baked maps (notes/pathtracer.md "Node graphs in the path tracer")
 // the pictures are the same, values stay live, but every sample evaluates the graph again at every hit and every output
 // separately – 25–75 % fewer samples per second (marble a quarter), the megakernel grows with every graph (the sample
 // scene 169 → 288 KB WGSL, first sample ~2× later), and every change of structure – a link, a picture loaded – compiles

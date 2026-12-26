@@ -8,7 +8,7 @@ storage/
 tests/
 # parallel worktrees (agents)
 .worktrees/
-# local tools (add-on for a modelling program, material library rebuild – docs/material-format.md, docs/material-library.md) – not in git
+# local tools (add-on for a modelling program, material library rebuild – notes/material-format.md, notes/material-library.md) – not in git
 tools/
 # built render computer launcher (clients/windows/build.bat)
 /clients/windows/*.exe

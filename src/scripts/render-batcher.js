@@ -58,7 +58,7 @@ const TINT_STEPS = 8;   // debug colours: share of triangles kept, one colour pe
 export const BATCH_LAYER = 30;
 
 // one renderer.render wrapper per renderer: the batcher of the scene being drawn (several players share the renderer –
-// docs/player.md); other scenes go straight through
+// notes/player.md); other scenes go straight through
 const batchers = new Map();   // scene → RenderBatcher
 let wrappedRenderer = null;
 function installRenderWrapper(renderer, batcher) {

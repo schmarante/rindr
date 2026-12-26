@@ -1,4 +1,4 @@
-// The render manager's whole-picture jobs (manager-protocol.js "Whole pictures"; docs/distributed.md "Render-Manager"):
+// The render manager's whole-picture jobs (manager-protocol.js "Whole pictures"; notes/distributed.md "Render manager"):
 // a queue of animation jobs. The manager page pairs free render nodes itself (pairNode – its program carries the offer,
 // as for a viewer), sends them the head job's scene (the render client's `scene`) and one frame after the other
 // (`frame` – the node renders, denoises and saves a whole picture, the file comes back); a node lost gives its frame

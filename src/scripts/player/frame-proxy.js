@@ -1,4 +1,4 @@
-// <rindr-player frame> (README.md "Embedding the RINDR player" → iframe): the player runs in an iframe (player/<version>/frame.html, protocol
+// <rindr-player frame> (docs/player/hosting.md "iframe"): the player runs in an iframe (player/<version>/frame.html, protocol
 // in player/frame.js) and the element keeps its interface – methods go to the frame by postMessage, the frame's events
 // become the element's events, element.resolveAsset is asked across. The fallback for pages whose CSP or framework does
 // not let the player itself in (the frame needs its own GPU device and compiles its own path tracing kernel).

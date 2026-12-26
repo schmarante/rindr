@@ -1,5 +1,5 @@
-// Hair and bristles from a material (hair.js; user, Nov. 2026: "einen Zylinder, der mit tausenden Haaren gefüllt ist, oder
-// einen Rasierpinsel"): real fibres in the format of the imported hair (curves/curve-build.js – straight pieces with a
+// Hair and bristles from a material (hair.js; user, Nov. 2026: "a cylinder filled with thousands of hairs, or
+// a shaving brush"): real fibres in the format of the imported hair (curves/curve-build.js – straight pieces with a
 // radius, one stand-in triangle (a, b, a) each; the path tracer traces cylinders with the hair scattering model, the raster
 // draws lines). Plain data in, plain arrays out – runs in hair-worker.js and, small, on the main thread for previews.
 //  - fill: the shape is filled with fibres along `up` – each fibre from where a ray along it enters the shape to where it

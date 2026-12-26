@@ -1,4 +1,4 @@
-// Own material libraries (docs/material-library.md "Eigene Bibliotheken"): packages `<name>.rindr-lib.zip` with
+// Own material libraries (notes/material-library.md "Own libraries"): packages `<name>.rindr-lib.zip` with
 // materials in RINDR's lossless description plus their pictures – loaded from a file (material panel, drop), from the
 // player's `libraries` attribute or converted from a MAX material library (.mat). In the library tab each one is a
 // category of its own; its materials are presets with the id `lib:<library id>/<material id>` (material-presets.js),

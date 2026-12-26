@@ -1,4 +1,4 @@
-// Bucket rendering (distributed rendering, docs/distributed.md): the path tracer renders one rectangle of a larger
+// Bucket rendering (distributed rendering, notes/distributed.md): the path tracer renders one rectangle of a larger
 // image as an image of its own – the camera's view offset narrows the projection to the bucket, the kernel sees
 // the bucket's size. Two things in the kernel still think in bucket pixels and get the bucket's place in the full
 // image here (Vite patch rindr-bucket in astro.config.mjs):

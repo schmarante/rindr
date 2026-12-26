@@ -9,7 +9,7 @@
 // Own module: only the lazily loaded path tracer imports it.
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { CLOUD_PT } from './materials/cloud-pt.js';
-import { CLOUD_MEDIA, CLOUD_G } from './materials/clouds.js';
+import { CLOUD_MEDIA } from './materials/clouds.js';
 import { SPLAT_PT } from './splat/splat-pt.js';
 import { GRID_MEDIA } from './volumes/grid-volumes.js';
 import { GRID_PT } from './volumes/grid-pt.js';
@@ -247,5 +247,5 @@ const TRANSMITTANCE = fn(
 export const VOLUME_PT = {
     majorant: MAJORANT, pick: PICK, cloudAlbedo: CLOUD_ALBEDO, exit: EXIT, inside: INSIDE, transmittance: TRANSMITTANCE,
     gridAlbedo: GRID_ALBEDO, gridG: GRID_G, gridEmit: GRID_EMIT,
-    cloudG: f(CLOUD_G), splatPrimary: S.primary,
+    cloudPhase: CLOUD_PT.phase, splatPrimary: S.primary,
 };

@@ -1,4 +1,4 @@
-// UI page of a remote 3D window (docs/render-split.md stage 4): the panels of the player without an engine – the
+// UI page of a remote 3D window (notes/render-split.md stage 4): the panels of the player without an engine – the
 // engine page (?engine) renders, its picture comes as video (remote/video.js), what it reports (toUi, the Scene Graph
 // view's calls) arrives over the link (remote/link.js), commands go back by name. Input in the 3D area (pointer, wheel,
 // keys) goes to the engine as fractions of the area and is replayed on its canvas.
@@ -564,7 +564,7 @@ async function remoteClients(link) {
                 save: () => call('dist.setBucket', settings.bucket),
                 cancel: () => call('dist.cancel'),
                 // no render client tab: next to an engine page in the same browser a tab got no GPU work done (its
-                // pipelines never compiled – docs/render-split.md); render slaves pair as computers (RINDR-Render)
+                // pipelines never compiled – notes/render-split.md); render slaves pair as computers (RINDR-Render)
                 openClient: null,
                 pair: {
                     async create() {

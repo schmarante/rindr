@@ -3,7 +3,7 @@
 // icon('close', 'size-3.5'). A new file is picked up by its name, nothing to register.
 //
 // Icons are one colour – the text colour of the element (currentColor). Files saved by a vector program are cleaned up
-// when read (docs/ui.md): every fixed colour becomes currentColor (they come out black), a missing fill on the root
+// when read (notes/ui.md): every fixed colour becomes currentColor (they come out black), a missing fill on the root
 // means currentColor too (the SVG default is black), rules of an embedded <style> block are moved onto the elements
 // (inline in the page they would apply to the whole document – the class names repeat from file to file), XML header,
 // comments, ids, fixed width/height go. Plain string work (no DOMParser): the same code runs in .astro files at build time.

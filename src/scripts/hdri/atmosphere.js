@@ -1,4 +1,4 @@
-// Physical sky of the HDRI editor (Sonne & Himmel, model 'physical' – docs/hdri-editor.md): light scattered in a
+// Physical sky of the HDRI editor (Sonne & Himmel, model 'physical' – notes/hdri-editor.md): light scattered in a
 // spherical atmosphere around the earth, single and multiple scattering, own implementation after the published
 // methods (Bruneton & Neyret 2008 "Precomputed Atmospheric Scattering": the atmosphere and its constants;
 // Hillaire 2020 "A Scalable and Production Ready Sky and Atmosphere Rendering Technique": multiple scattering as a

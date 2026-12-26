@@ -1,4 +1,4 @@
-// The material panel on the UI page of a remote engine (docs/render-split.md stage 4): a mirror of the engine's material
+// The material panel on the UI page of a remote engine (notes/render-split.md stage 4): a mirror of the engine's material
 // manager (material-manager.js – the reading part of its interface, plain descriptions without texture objects) and of
 // its previews (engine/material-previews.js – the same descriptions, the images as bytes from the engine).
 //   createMaterialsMirror(link, state) → { manager, previews, apply(message), thumbsMessage(message) }

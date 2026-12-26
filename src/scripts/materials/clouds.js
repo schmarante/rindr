@@ -11,12 +11,15 @@
 //    scatters through it (cloud-pt.js). The scene's depth copy (viewportDepthTexture) cannot be bound: the canvas
 //    has a stencil (depth24plus-stencil8, both aspects in one view)
 //  - raster lighting: single scattering towards the environment's sun (brightest region of the HDRI, its
-//    irradiance above the average) with a few shadow steps, a softer multiple-scattering term, ambient from the
-//    environment's average darkened with depth inside – an approximation; HQ is the real thing
+//    irradiance above the average) and the scene's directional lights, a softer multiple-scattering term, ambient
+//    from the environment's sky and floor halves – an approximation; HQ is the real thing. The shadows come from a
+//    light cache per volume (baked on the GPU when shape, lights or density change): density 64³, optical depth
+//    towards every light through the whole box 64³, open sky above / below 32³ – the ray march reads it instead of
+//    marching towards each light at every step
 // Scale S = the largest extent of the meshes' box: puffs, noise and density are relative to it (the same look for a
 // 10 mm part and a 10 m building). Optical depth across the cloud ≈ CLOUD_SIGMA × density.
 import * as THREE from 'three/webgpu';
-import { Fn, uniform, uniformArray, texture3D, vec2, vec3, vec4, float, If, Loop, Break, Discard, max, min, exp, mix, smoothstep, clamp, dot, normalize, select, length, positionWorld, cameraPosition, cameraWorldMatrix, cameraViewMatrix, modelWorldMatrixInverse, screenCoordinate, fract } from 'three/tsl';
+import { Fn, uniform, uniformArray, texture3D, textureStore, instanceIndex, uint, uvec3, vec2, vec3, vec4, float, If, Loop, Break, Discard, max, min, abs, exp, mix, clamp, dot, normalize, select, length, positionWorld, cameraPosition, cameraWorldMatrix, cameraViewMatrix, modelWorldMatrixInverse, screenCoordinate, fract } from 'three/tsl';
 import { MeshBVH } from 'three-mesh-bvh';
 import { FIELD_RES, FIELD_RANGE, NOISE_RES, detailNoise, sphereField } from './cloud-field.js';
 import { debugLog } from '../log.js';
@@ -31,22 +34,38 @@ const PREVIEW_LIGHT = 5;                    // material preview: key light from 
 const PREVIEW_CORE = 0.7;                   // material preview: sphere radius – with its puffs as big as the others
 const PREVIEW_AMBIENT = 0.35;               // material preview: environment share (shading of the lumps visible)
 export const CLOUD_SIGMA = 12;              // optical depth across the cloud (scale S) at density 1
-export const CLOUD_G = 0.6;                 // Henyey-Greenstein anisotropy (forward scattering, silver lining)
+// phase function of the cloud medium (raster and HQ): two Henyey-Greenstein lobes – the broad forward lobe g and a
+// narrow one (sharp, its share sharpWeight: the droplets' diffraction peak – silver lining at thin back-lit edges)
+export const CLOUD_PHASE = { g: 0.6, sharp: 0.9, sharpWeight: 0.15 };
+export const CLOUD_G = CLOUD_PHASE.g;
 // noise frequencies per scale S, divided by puff: the lumps scale with the swelling (~2.4 puffs across at 0.07 –
-// fixed sizes made a small puff blobby, the shape got lost; CPU prototype: Scratchpad cloudproto.mjs)
-export const CLOUD_NOISE = { billow: 0.07, wisp: 0.25 };
+// fixed sizes made a small puff blobby, the shape got lost); warp: frequency of the low warp field that bends the
+// billows' lookup
+export const CLOUD_NOISE = { billow: 0.07, wisp: 0.25, warp: 0.03 };
+// domain warping (offsets in noise tiles, × (channel − 0.5)): the billows' lookup bent by a low warp field, the wisps'
+// by the billows' own G/B/A – irregular cauliflower lumps and torn fringes instead of round Worley cells (CPU
+// prototype: projected look of a blob body without / with 0.25 / 0.5 – 0.4 kept)
+export const CLOUD_WARP = { billow: 0.4, wisp: 0.3 };
 export const CLOUD_REACH = 2.0;             // the cloud reaches this many puffs beyond the surface (density 0 there)
 const MARGIN = 2.3;                         // box margin in puffs (beyond the reach)
 const STEPS = 160;                          // raster: view steps at most (empty space is skipped)
 const FINE = 1 / 90;                        // raster: step inside the cloud, × scale
-const LIGHT_STEPS = 5;                      // raster: shadow steps towards a light, doubling (0.02 … 0.62 × scale)
-// raster approximation of what HQ scatters many times: a soft sun term (transmittance^0.25, isotropic) and ambient
-// fading slowly with the depth inside – matched to HQ (test body, studio: centre 187 → 218, edge 142 → 173 before)
-// octaves: light scattered many times seen as ever weaker extinction (× extinction), weight (× weight) and
-// anisotropy (×0.5) per octave – weights matched to HQ (with ×0.25/×0.5 the shadowed bases stayed far too dark)
-// per octave (Wrenninge – bright soft insides); powder: the first stretch below a surface facing away from the light
-// is darker (dark creases between the lumps)
-const RASTER = { ambientFade: 0.04, gain: 0.55, sky: 0.75, octaves: 4, extinction: 0.3, weight: 0.75, floor: 0.12 };
+// light cache (raster): voxels per axis of the density and the lights' optical depth / of the open sky; marches in
+// growing steps (first step and growth in voxels of its grid); sky visibility with a reduced extinction (light
+// spreads inside – the full one closed every pocket)
+const CACHE_RES = 64, SKY_RES = 32;
+const LIGHT_BAKE = { steps: 30, first: 0.75, growth: 1.12 };
+const SKY_BAKE = { steps: 14, first: 1, growth: 1.25, extinction: 0.25 };
+// raster approximation of what HQ scatters many times. Octaves: light scattered many times seen as ever weaker
+// extinction (× extinction), weight (× weight) and anisotropy (× 0.5) per octave (Wrenninge – bright soft insides); the
+// octaves after the first × how enclosed the point is (light cache: 1 − open sky) – near the surface the light scattered
+// many times escapes (HQ darkens towards the rim; without it the raster had a bright rim all round); back: share of a
+// back lobe (g −0.3) beside the medium's forward lobes; powder: the first stretch below a surface facing away from the
+// light is darker; ambient × ambient, fading slowly with the depth inside (ambientFade); gain on everything.
+// Matched to HQ with the light cache (blob body, five lights: dark environment + side / back / top light, studio,
+// outdoor HDRI – mean |raster − HQ| over the cloud summed 72; values tuned for shadows cut off after 0.62 × scale
+// summed 108 – they left the side away from a light far too bright)
+const RASTER = { ambientFade: 0.04, ambient: 0.8, gain: 0.8, back: 0.05, sky: 0.75, octaves: 4, extinction: 0.35, weight: 0.9, floor: 0.12 };
 const RECOMPUTE_MS = 150;                   // pause after the last change before the field is made anew
 const MAX_TRIANGLES = 2e6;                  // more: every n-th triangle (the surface stays dense enough)
 
@@ -61,9 +80,9 @@ atlas.unpackAlignment = 1;
 atlas.needsUpdate = true;
 
 // filled on first use (ensureNoise: ~30 ms – not at the start for everyone)
-const noiseData = new Uint8Array(NOISE_RES ** 3 * 2);
+const noiseData = new Uint8Array(NOISE_RES ** 3 * 4);
 const noise = new THREE.Data3DTexture(noiseData, NOISE_RES, NOISE_RES, NOISE_RES);
-noise.format = THREE.RGFormat;
+noise.format = THREE.RGBAFormat;
 noise.minFilter = noise.magFilter = THREE.LinearFilter;
 noise.wrapS = noise.wrapT = noise.wrapR = THREE.RepeatWrapping;
 noise.unpackAlignment = 1;
@@ -78,7 +97,19 @@ function ensureNoise() {
 }
 
 export const CLOUD_TEXTURES = { atlas, noise, slots: ATLAS_SLOTS };
-// the atlas is the page's (docs/player.md, stage 3): a cloud volume of any player takes a free slot while it shows a cloud
+
+// light cache textures (page-wide like the atlas, one slot per volume + the preview's): written by the bake kernels
+function cacheTexture(res, type) {
+    const t = new THREE.Storage3DTexture(res, res, res * ATLAS_SLOTS);
+    t.type = type;
+    t.minFilter = t.magFilter = THREE.LinearFilter;
+    t.wrapS = t.wrapT = t.wrapR = THREE.ClampToEdgeWrapping;
+    return t;
+}
+const densityCache = cacheTexture(CACHE_RES, THREE.UnsignedByteType);   // rgba8unorm: r = density
+const lightCache = cacheTexture(CACHE_RES, THREE.HalfFloatType);       // rgba16float: ∫density ds / scale towards light 0…3
+const skyCache = cacheTexture(SKY_RES, THREE.HalfFloatType);           // rgba16float: x = open sky above, y = below
+// the atlas is the page's (notes/player.md, stage 3): a cloud volume of any player takes a free slot while it shows a cloud
 // material – CLOUD_SLOTS for the page; the media (below) are written by each player's system in its own frame
 const slotOwners = new Array(CLOUD_SLOTS).fill(null);
 function takeSlot(vol) {
@@ -125,10 +156,17 @@ function fieldAt(local, slot) {
     return f.sub(0.5).mul(2 * FIELD_RANGE);   // signed distance / scale
 }
 
+// a cache texture's value at a local box position (its slot's layers; z clamped – no bleeding into the next slot)
+function cacheAt(tex, res, local, slot) {
+    const h = 0.5 / res;
+    const w = clamp(local.z.add(0.5), h, 1 - h).add(slot).div(ATLAS_SLOTS);
+    return texture3D(tex, vec3(local.x.add(0.5), local.y.add(0.5), w));
+}
+
 // coverage from the shape (1 at the surface and inside, 0 at CLOUD_REACH puffs outside, linear), eroded by
 // remapping: between the billows (inverted Worley) fully, then by the wisps, sharpened (÷ 0.3) – crisp lumps; the
-// core stays dense (remap keeps 1). Before (Oct. 2026): billows pushed the surface out additively – soft edges; a
-// circular coverage rose too fast, the erosion only reached a thin shell (smooth blob)
+// core stays dense (remap keeps 1); both lookups domain-warped (CLOUD_WARP). Rejected: billows pushing the surface out
+// additively – soft edges; a circular coverage rose too fast, the erosion only reached a thin shell (smooth blob)
 export const EROSION = { billow: 1.0, wisp: 0.3, sharp: 0.3 };
 const remap01 = (x, lo) => clamp(x.sub(lo).div(max(float(1).sub(lo), 0.001)), 0, 1);
 function densityAt(local, world, v, cheap = false) {
@@ -136,22 +174,28 @@ function densityAt(local, world, v, cheap = false) {
     const reach = v.puff.mul(CLOUD_REACH);
     const coverage = clamp(reach.sub(sd).div(reach), 0, 1);
     const q = world.div(v.scale);
-    const billow = texture3D(noise, q.mul(float(CLOUD_NOISE.billow).div(v.puff)).add(vec3(0.13, 0.71, 0.37))).r;
-    const d = remap01(coverage, float(1).sub(billow).mul(EROSION.billow));
+    const bend = texture3D(noise, q.mul(float(CLOUD_NOISE.warp).div(v.puff)).add(vec3(0.41, 0.17, 0.89))).gba.sub(0.5);
+    const b = texture3D(noise, q.mul(float(CLOUD_NOISE.billow).div(v.puff)).add(vec3(0.13, 0.71, 0.37)).add(bend.mul(CLOUD_WARP.billow)));
+    const d = remap01(coverage, float(1).sub(b.r).mul(EROSION.billow));
     if (cheap) return min(d.div(EROSION.sharp), 1);
-    const wisp = texture3D(noise, q.mul(float(CLOUD_NOISE.wisp).div(v.puff))).g;
+    const wisp = texture3D(noise, q.mul(float(CLOUD_NOISE.wisp).div(v.puff)).add(b.gba.sub(0.5).mul(CLOUD_WARP.wisp))).g;
     return min(remap01(d, wisp.mul(EROSION.wisp)).div(EROSION.sharp), 1);
 }
 
 const hg = (cos, g) => float(1 - g * g).div(float(1 + g * g).sub(cos.mul(2 * g)).pow(1.5)).mul(1 / (4 * Math.PI));
 
-// light reaching a point: octaves of scattering (exp(−τ·aⁱ) · bⁱ · phase with g·cⁱ, dual lobe) × powder
-function lightEnergy(tau, mu) {
+// light reaching a point: octaves of scattering (exp(−τ·aⁱ) · bⁱ · phase with g·cⁱ, from the second on × enclosed)
+// × powder; phase = a back lobe (the raster's stand-in for light coming back out of the depth) + the medium's two
+// forward lobes (CLOUD_PHASE)
+function lightEnergy(tau, mu, enclosed) {
     const sum = float(0).toVar();
     let a = 1, b = 1, c = 1;
+    const { g, sharp, sharpWeight } = CLOUD_PHASE;
     for (let i = 0; i < RASTER.octaves; i++) {
-        const phase = hg(mu, -0.3).mul(0.25).add(hg(mu, CLOUD_G * c).mul(0.75));
-        sum.addAssign(exp(tau.mul(-a)).mul(phase).mul(b));
+        const forward = hg(mu, g * c).mul(1 - sharpWeight).add(hg(mu, sharp * c).mul(sharpWeight));
+        const phase = hg(mu, -0.3).mul(RASTER.back).add(forward.mul(1 - RASTER.back));
+        const term = exp(tau.mul(-a)).mul(phase).mul(b);
+        sum.addAssign(i === 0 ? term : term.mul(enclosed));
         a *= RASTER.extinction; b *= RASTER.weight; c *= 0.5;
     }
     const powder = float(1).sub(exp(tau.mul(-2)));
@@ -193,26 +237,25 @@ function cloudNode(v) {
             }).Else(() => {
                 const d = densityAt(local, p, v).toVar();
                 If(d.greaterThan(0.001), () => {
-                    // every light: optical depth towards it through the cloud (doubling steps, cheaper density)
+                    // every light: optical depth towards it – the first voxel from the density here, the rest through
+                    // the whole box from the light cache (∫density ds / scale, × density × CLOUD_SIGMA)
                     const sun = vec3(0).toVar();
+                    const near = d.mul(v.voxel).div(v.scale).toVar();
+                    const open = cacheAt(skyCache, SKY_RES, local, v.slot).toVar();
+                    const enclosed = float(1).sub(open.x.add(open.y).mul(0.5)).toVar();
                     for (let l = 0; l < LIGHTS; l++) {
                         const L = lightDir.element(l).xyz, E = lightColor.element(l).xyz;
                         If(lightColor.element(l).w.greaterThan(0), () => {
-                            const tau = float(0).toVar();
-                            let from = 0;
-                            for (let k = 0; k < LIGHT_STEPS; k++) {
-                                const len = 0.02 * 2 ** k;
-                                const pl = p.add(L.mul(v.scale.mul(from + len / 2)));
-                                tau.addAssign(densityAt(modelWorldMatrixInverse.mul(vec4(pl, 1)).xyz, pl, v, true).mul(len));
-                                from += len;
-                            }
-                            sun.addAssign(E.mul(lightEnergy(tau.mul(sigma).mul(v.scale), dot(rd, L))));
+                            const ahead = local.add(modelWorldMatrixInverse.mul(vec4(L, 0)).xyz.mul(v.voxel));
+                            const far = cacheAt(lightCache, CACHE_RES, ahead, v.slot)['xyzw'[l]];
+                            sun.addAssign(E.mul(lightEnergy(near.add(far).mul(v.density).mul(CLOUD_SIGMA), dot(rd, L), enclosed)));
                         });
                     }
-                    // ambient: sky above, floor below (height in the box), fading with the depth inside
-                    const depth = reach.sub(fieldAt(local, v.slot)).max(0).mul(v.scale);
-                    const up = smoothstep(-0.45, 0.45, local.y);
-                    const amb = mix(ambientGround, ambientSky, up).mul(exp(depth.mul(sigma).mul(-RASTER.ambientFade)));
+                    // ambient: between the floor's and the sky's blend by how open the sky is above and below
+                    // (light cache: overhangs and bases see the floor, tops the sky), fading with the depth inside
+                    const up = open.x.sub(open.y).mul(0.5).add(0.5);
+                    const depth = gap.negate().max(0);
+                    const amb = mix(ambientGround, ambientSky, up).mul(exp(depth.mul(sigma).mul(-RASTER.ambientFade))).mul(RASTER.ambient);
                     const absorb = exp(d.mul(sigma).mul(fine).negate());
                     // energy-conserving integration of the step (Hillaire)
                     const scattered = sun.add(amb).mul(v.albedo).mul(float(1).sub(absorb)).mul(RASTER.gain);
@@ -260,16 +303,114 @@ function cloudDepthNode(v, kind) {
     })();
 }
 
+// --- light cache: baked on the GPU per volume (CloudSystem._bake), read by the raster's ray march ---
+
+// the volume being baked (one dispatch after the other, each with its own values)
+const bake = {
+    slot: uniform(0), slotZ: uniform(0, 'uint'), scale: uniform(1), puff: uniform(0.1), sigmaSky: uniform(1),
+    center: uniform(new THREE.Vector3()), size: uniform(new THREE.Vector3(1, 1, 1)),
+    dirs: uniformArray(Array.from({ length: LIGHTS }, () => new THREE.Vector4()), 'vec4'),   // towards light l, w = 1: on
+};
+// this invocation's voxel of a res³ grid: texel in the slot's layers, local position of its centre (−0.5…0.5)
+function voxelOf(res) {
+    const i = instanceIndex, n = uint(res);
+    const x = i.mod(n), y = i.div(n).mod(n), z = i.div(n.mul(n));
+    const local = vec3(x.toFloat(), y.toFloat(), z.toFloat()).add(0.5).div(res).sub(0.5);
+    return { texel: uvec3(x, y, z.add(bake.slotZ.mul(n))), local };
+}
+// ∫ density ds (world units) from local along dir (local change per world unit) to the box's border, in growing steps
+function march(local, dir, voxel, { steps, first, growth }) {
+    const sum = float(0).toVar(), t = float(0).toVar(), ds = voxel.mul(first).toVar();
+    Loop(steps, () => {
+        const q = local.add(dir.mul(t.add(ds.mul(0.5))));
+        If(max(max(abs(q.x), abs(q.y)), abs(q.z)).greaterThan(0.5), () => { Break(); });
+        sum.addAssign(cacheAt(densityCache, CACHE_RES, q, bake.slot).r.mul(ds));
+        t.addAssign(ds);
+        ds.mulAssign(growth);
+    });
+    return sum;
+}
+const longest = () => max(max(bake.size.x, bake.size.y), bake.size.z);
+// 1. density (the same as the ray march's)
+const densityKernel = Fn(() => {
+    const { texel, local } = voxelOf(CACHE_RES);
+    textureStore(densityCache, texel, vec4(densityAt(local, bake.center.add(local.mul(bake.size)), bake), 0, 0, 1));
+})().compute(CACHE_RES ** 3, [64]);
+// 2. towards every light that is on: through the whole box (∫ density ds / scale)
+const lightKernel = Fn(() => {
+    const { texel, local } = voxelOf(CACHE_RES);
+    const voxel = longest().div(CACHE_RES);
+    const tau = vec4(0).toVar();
+    for (let l = 0; l < LIGHTS; l++) {
+        const L = bake.dirs.element(l);
+        If(L.w.greaterThan(0.5), () => {
+            tau['xyzw'[l]].assign(march(local, L.xyz.div(bake.size), voxel, LIGHT_BAKE).div(bake.scale));
+        });
+    }
+    textureStore(lightCache, texel, tau);
+})().compute(CACHE_RES ** 3, [64]);
+// 3. open sky: mean transmittance (reduced extinction) towards straight up and four directions 50° from it – and the
+// same below (towards the floor)
+const SKY_DIRS = (() => {
+    const c = Math.cos(50 * Math.PI / 180), s = Math.sin(50 * Math.PI / 180);
+    return [[0, 1, 0], [s, c, 0], [-s, c, 0], [0, c, s], [0, c, -s]];
+})();
+const skyKernel = Fn(() => {
+    const { texel, local } = voxelOf(SKY_RES);
+    const voxel = longest().div(SKY_RES);
+    const above = float(0).toVar(), below = float(0).toVar();
+    for (const [x, y, z] of SKY_DIRS) {
+        for (const side of [above, below]) {
+            const dir = vec3(x, side === above ? y : -y, z).div(bake.size);
+            side.addAssign(exp(march(local, dir, voxel, SKY_BAKE).mul(bake.sigmaSky).negate()).div(SKY_DIRS.length));
+        }
+    }
+    textureStore(skyCache, texel, vec4(above, below, 0, 1));
+})().compute(SKY_RES ** 3, [64]);
+
+// compiled once per page (asynchronously – three would build compute pipelines synchronously on first use)
+const bakeKernels = { ready: false, compiling: null };
+function compileBake(renderer) {
+    bakeKernels.compiling ??= renderer.compileComputeAsync([densityKernel, lightKernel, skyKernel])
+        .then(() => { bakeKernels.ready = true; })
+        .catch(err => console.warn('Cloud light cache failed:', err));
+    return bakeKernels.compiling;
+}
+/**
+ * Bake (parts of) one volume's cache – kernels compiled
+ * @param {object} renderer
+ * @param {{ slot: number, scale: number, puff: number, density: number, center: THREE.Vector3, size: THREE.Vector3 }} t
+ * @param {{ density?: boolean, light?: boolean, sky?: boolean }} parts
+ */
+function bakeCache(renderer, t, parts) {
+    bake.slot.value = t.slot;
+    bake.slotZ.value = t.slot;
+    bake.scale.value = t.scale;
+    bake.puff.value = t.puff;
+    bake.center.value.copy(t.center);
+    bake.size.value.copy(t.size);
+    bake.sigmaSky.value = t.density * CLOUD_SIGMA / t.scale * SKY_BAKE.extinction;
+    if (parts.density) renderer.compute(densityKernel);
+    if (parts.light) {
+        for (let l = 0; l < LIGHTS; l++) bake.dirs.array[l].copy(lightDir.array[l]).setW(lightColor.array[l].w > 0 ? 1 : 0);
+        renderer.compute(lightKernel);
+    }
+    if (parts.sky) renderer.compute(skyKernel);
+}
+// what the lights' part of a cache depends on: the directions of the lights that are on
+const lightKey = () => lightColor.array.map((c, l) => (c.w > 0 ? lightDir.array[l].toArray().slice(0, 3).map(x => x.toFixed(4)).join() : '-')).join('|');
+
 /** Raster material of a cloud volume (proxy box) + its path tracer stand-in */
 function cloudMaterial(slot) {
     const v = {
         slot: uniform(slot), scale: uniform(1), puff: uniform(0.1), density: uniform(1),
-        albedo: uniform(new THREE.Color(1, 1, 1)),
+        albedo: uniform(new THREE.Color(1, 1, 1)), voxel: uniform(1),   // voxel: of the light cache, world units
+        cached: uniform(0),   // 1: the light cache holds this volume
     };
     const material = new THREE.MeshBasicNodeMaterial({ side: THREE.FrontSide, transparent: true, depthWrite: false, depthTest: true });
     const result = cloudNode(v);
     material.colorNode = result.rgb.div(max(result.a, 1e-4));
-    material.opacityNode = result.a;
+    material.opacityNode = result.a.mul(v.cached);   // hidden until its light cache is baked (kernels compiling)
     material.userData.cloudUniforms = v;
     material.userData.noBatch = true;
     material.allowOverride = false;   // Basic (clay override): the cloud stays a cloud
@@ -321,7 +462,7 @@ export class CloudSystem {
             mesh.frustumCulled = false;
             mesh.userData.cloudProxy = true;
             this.group.add(mesh);
-            return { slot, mesh, material, key: null, signature: '', dirtyAt: null, job: 0, meshes: [] };
+            return { slot, mesh, material, key: null, signature: '', dirtyAt: null, job: 0, meshes: [], fieldVersion: 0, cache: {} };
         });
         this._scan = true;              // materials/assignments changed: search the meshes anew
         this._worker = null;
@@ -344,6 +485,7 @@ export class CloudSystem {
         groundY.value = ground ?? 0;
         if (this.volumes.some(v => v.mesh.visible)) this._updateLights();
         this._updateMedia();
+        for (const vol of this.volumes) if (vol.mesh.visible) this._bake(vol);
         for (const vol of this.volumes) {
             if (vol.mesh.visible && camera) {
                 const local = _local.copy(camera.position).applyMatrix4(_inverse.copy(vol.mesh.matrixWorld).invert());
@@ -363,6 +505,30 @@ export class CloudSystem {
                 this._compute(vol);
             }
         }
+    }
+
+    /** raster clouds waiting for their light cache (kernels compiling) – frames until they show */
+    get busy() {
+        return !bakeKernels.ready && !!bakeKernels.compiling && this.volumes.some(v => v.mesh.visible);
+    }
+
+    // the volume's light cache up to date: density when the shape changed, the lights' part when they or the shape
+    // did, the open sky when the density or the shape did (cheap: a few hundred thousand voxels)
+    _bake(vol) {
+        if (!this.renderer) return;
+        if (!bakeKernels.ready) { compileBake(this.renderer); return; }
+        const v = vol.material.userData.cloudUniforms, c = vol.cache;
+        const shape = `${vol.fieldVersion}|${vol.slot}|${v.puff.value}`, light = lightKey(), sky = `${shape}|${v.density.value}`;
+        const parts = { density: shape !== c.shape };
+        parts.light = parts.density || light !== c.light;
+        parts.sky = parts.density || sky !== c.sky;
+        if (!parts.light && !parts.sky) return;
+        Object.assign(c, { shape, light, sky });
+        bakeCache(this.renderer, {
+            slot: vol.slot, scale: v.scale.value, puff: v.puff.value, density: v.density.value,
+            center: vol.mesh.position, size: vol.mesh.scale,
+        }, parts);
+        v.cached.value = 1;
     }
 
     /** this player's clouds for the path tracer again (its player became the current one – the media are the page's) */
@@ -445,17 +611,19 @@ export class CloudSystem {
         const v = vol.material.userData.cloudUniforms;
         box.expandByScalar(MARGIN * v.puff.value * scale + scale * 0.02);
         const job = ++vol.job;
-        const t0 = performance.now();
+        const t0 = performance.now(), count = (triangles.length / 9) | 0;   // (the buffer goes to the worker)
         const field = await this._run({ triangles, box: { min: box.min.toArray(), max: box.max.toArray() }, scale }, [triangles.buffer]).catch(err => { console.warn('Cloud field failed:', err); return null; });
         if (!field || job !== vol.job) return;
         ensureNoise();
-        debugLog(`[Clouds] field ${vol.slot}: ${(triangles.length / 9) | 0} triangles in ${(performance.now() - t0).toFixed(0)} ms`);
+        debugLog(`[Clouds] field ${vol.slot}: ${count} triangles in ${(performance.now() - t0).toFixed(0)} ms`);
         atlasData.set(field, vol.slot * field.length);
         atlas.needsUpdate = true;
         v.scale.value = scale;
         setStandIn(vol.material, v);
         box.getCenter(vol.mesh.position);
         vol.mesh.scale.copy(box.getSize(new THREE.Vector3()));
+        v.voxel.value = Math.max(vol.mesh.scale.x, vol.mesh.scale.y, vol.mesh.scale.z) / CACHE_RES;
+        vol.fieldVersion++;   // light cache anew (_bake)
         vol.mesh.updateMatrixWorld();
         vol.mesh.visible = true;
         this.onChange?.();
@@ -499,6 +667,8 @@ export class CloudSystem {
      * clouds' own depth). override-hide.js
      */
     attach(renderer, keep = () => null) {
+        this.renderer = renderer;
+        compileBake(renderer);   // in parallel with the first field
         hideInOverridePasses(renderer, this.group, { keep, active: () => !!this._depthPass, keepPlain: true });
     }
 
@@ -526,11 +696,17 @@ export class CloudSystem {
 
     /**
      * Material preview (material-thumbs.js): a cloud volume around a sphere of `radius` at the origin, or null for
-     * other materials. The sphere's field is exact (no voxelising); dispose the returned mesh's material after use.
+     * other materials (a promise of the mesh for a cloud: the light cache's kernels first). The sphere's field is exact
+     * (no voxelising); dispose the returned mesh's material after use.
      */
     previewFor(material, radius) {
         const cloud = cloudOf(material);
         if (!cloud) return null;
+        return this._preview(cloud, radius);
+    }
+
+    async _preview(cloud, radius) {
+        if (this.renderer) await compileBake(this.renderer);
         ensureNoise();
         const scale = 2 * radius, half = radius + MARGIN * 0.25 * scale;
         if (this._previewRadius !== radius) {
@@ -546,9 +722,12 @@ export class CloudSystem {
         v.puff.value = Math.max(cloud.puff, PREVIEW_PUFF);
         v.density.value = cloud.density;
         v.albedo.value.set(cloud.color);
+        v.voxel.value = 2 * half / CACHE_RES;
+        v.cached.value = 1;
         this._updateLights();
         const mesh = new THREE.Mesh(this.volumes[0].mesh.geometry, mat);
         mesh.scale.setScalar(2 * half);
+        const target = { slot: PREVIEW_SLOT, scale, puff: v.puff.value, density: v.density.value, center: new THREE.Vector3(), size: new THREE.Vector3().setScalar(2 * half) };
         mesh.renderOrder = 10;
         mesh.frustumCulled = false;
         // around its render (material-thumbs.js): a key light from the upper left instead of the scene's lights
@@ -561,6 +740,8 @@ export class CloudSystem {
             for (let l = 1; l < LIGHTS; l++) lightColor.array[l].w = 0;
             lightDir.array[1].set(-0.7, 0.65, 0.3, 0).normalize();
             lightColor.array[1].set(PREVIEW_LIGHT, PREVIEW_LIGHT, PREVIEW_LIGHT, 1);
+            // its light cache with these lights (the preview slot is shared by every preview)
+            if (bakeKernels.ready) bakeCache(this.renderer, target, { density: true, light: true, sky: true });
         };
         mesh.userData.afterRender = () => {
             saved?.forEach((c, l) => lightColor.array[l].copy(c));

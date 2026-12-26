@@ -1,6 +1,6 @@
 // HQ accelerator: the path tracer's megakernel runs on RINDR-Render.exe of this computer (clients/windows – D3D12 with
 // hardware ray tracing, native/service.h) instead of in the browser. The page stays the brain (scene, materials, the
-// kernel's WGSL); the program is a small GPU of its own behind a WebSocket on 127.0.0.1 (docs/render-split.md
+// kernel's WGSL); the program is a small GPU of its own behind a WebSocket on 127.0.0.1 (notes/render-split.md
 // "HQ-Beschleuniger").
 // How: hooks on the WebGPU objects (installed by runtime.js at the start, before the renderer creates anything – only
 // when wanted: setting or ?native) know every buffer, texture, view, sampler, bind group and pipeline. The megakernel's resources are

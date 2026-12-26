@@ -24,7 +24,7 @@ export function setSafeMode(on) {
     safe = !!on;
 }
 
-// Several players on a page share the tab's budget (docs/player.md, stage 3): each reports what its loaded models hold;
+// Several players on a page share the tab's budget (notes/player.md, stage 3): each reports what its loaded models hold;
 // the player sizing work now (its import – runtime.js importTurn) gets the budget minus what the others hold (at least a
 // quarter). A single player holds nothing against itself.
 const held = new Map();   // player → bytes of its loaded models

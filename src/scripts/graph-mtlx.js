@@ -1,4 +1,4 @@
-// RINDR node graph ↔ MaterialX nodes (docs/material-format.md "Nodegraph").
+// RINDR node graph ↔ MaterialX nodes (notes/material-format.md "Node graph").
 //
 // Export: a node with a MaterialX counterpart of the same meaning becomes that node (mix, math, remap, checkerboard,
 // image + place2d …); RINDR's own procedural nodes (noise, tiles, wood …) have none – they are baked into a picture at

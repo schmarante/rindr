@@ -1,6 +1,6 @@
 // Transform state of scene objects (xf in userData: pivot, offset, rotation, scale, explode) – undo states, apply,
 // world boxes; used by the core (explode, scene files, instances) without the gizmo (transform.js comes with the
-// 'transform' feature – docs/player.md "schlank").
+// 'transform' feature – notes/player.md "lean").
 import * as THREE from 'three/webgpu';
 import { localBox } from './model-instances.js';
 
@@ -110,8 +110,8 @@ export function worldBox(objects) {
  * three.js' TransformControls drag on an invisible plane of 100 000 units (100 m in RINDR's mm). The gizmo keeps its
  * size on screen, so in the world it grows with the camera distance: with a model of several hundred metres (an OBJ
  * read as metres although written in another unit) the camera stood ~3 km away, the arrows lay hundreds of metres from
- * the centre and the pointer's ray missed the plane – no drag started, the axis line jumped (user: "springt die weiße
- * Linie der ausgewählten Achse kurz … kann das Objekt nicht verschieben"; scaled to 0.1 it worked). 1000 km instead.
+ * the centre and the pointer's ray missed the plane – no drag started, the axis line jumped (user: "the white line
+ * of the selected axis jumps briefly … cannot move the object"; scaled to 0.1 it worked). 1000 km instead.
  */
 export function widenDragPlane(controls) {
     const plane = controls._plane;

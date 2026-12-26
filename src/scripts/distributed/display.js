@@ -1,4 +1,4 @@
-// Picture of a distributed render on the master (docs/distributed.md): the assembled linear HDR image as a float
+// Picture of a distributed render on the master (notes/distributed.md): the assembled linear HDR image as a float
 // texture drawn over the whole view through the renderer's normal output (tone mapping, exposure, sRGB) – each
 // finished bucket is written straight into its rectangle of the GPU texture. Until a bucket arrives its place shows
 // the view of the start, dimmed (user: "if my computer does not render along I only see a black picture") – started

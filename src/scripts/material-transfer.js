@@ -1,11 +1,11 @@
-// Materials between RINDR tabs and windows (docs/ui.md, "Materialien zwischen Tabs"): a dragged scene material carries
+// Materials between RINDR tabs and windows (notes/ui.md, "Materials between tabs"): a dragged scene material carries
 // its full description – parameters and node graph, the pictures of image nodes are in it as data URLs – and the tab it
 // comes from; dropped in another tab it is created from that description. Textures of imported models (render.maps:
 // the model's own pictures, only their names travel with the drag – drag data must be set at once) are fetched from
 // the source tab over a BroadcastChannel – PNG blobs plus their texture settings – and linked in like textures dropped
 // later (materialManager.linkImportMaps). Same origin only (BroadcastChannel, custom drag data). Library materials
 // travel as their libraryId plus the preset (the other tab may not have loaded its category yet).
-// Several players in one tab (docs/player.md, stage 3): each player's material manager is a source of its own (the first
+// Several players in one tab (notes/player.md, stage 3): each player's material manager is a source of its own (the first
 // one is the tab, later ones `<tab>#<n>`) – between players of the tab the textures are taken over directly (one renderer).
 import * as THREE from 'three/webgpu';
 import { debugLog } from './log.js';

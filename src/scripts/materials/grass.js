@@ -1,4 +1,4 @@
-// Grass material (wish of the user: grass "dieses Mal mit Geometrie" – real blades, not shells like the wool). Every
+// Grass material (wish of the user: grass "with geometry this time" – real blades, not shells like the wool). Every
 // mesh with a grass material gets a mesh of blades (grass-field.js; built with its BVH in grass-worker.js) that follows
 // it (transform, visibility, instances of repeated parts). The raster draws it like any mesh, the path tracer traces
 // it like any mesh – one look for both. The surface below takes a dark shade of the grass colour (soil between the

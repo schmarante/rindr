@@ -3,7 +3,7 @@
 // picture size (export-size.js: the view's, Full HD, 4K UHD, 8K, the file's output aspect, an own width × height – up to
 // ctx.maxSize() px on the long edge; another aspect than the view's: a frame over the view shows what the picture holds
 // while the window is open), with a chosen number of samples. Here: waits for the finished (denoised) image like the AI button. Distributed: the buckets go to
-// the render clients (docs/distributed.md) – the window closes so the labelled buckets can be watched, status and ✕
+// the render clients (notes/distributed.md) – the window closes so the labelled buckets can be watched, status and ✕
 // bottom left, the file is saved when the image is done. Panel style like the other windows, no darkening.
 // The image itself comes from the viewer (ctx.exportImage → canvas; transparency: exportImage/composeMatte in viewer.js;
 // ctx.distributed.render). EXR/PSD: one layer per light pass – ctx.renderPasses renders them and returns the file; with it
@@ -27,7 +27,7 @@ const ICON_CLOSE = icon('close', 'size-3.5');
  *           manage(): void },
  *           manager?: { address(): string, attach(onStatus, signal): Promise<handle>, render(handle, settings): Promise<Blob>, detach(handle): void,
  *             animation(): { clips, clip, duration, time } | null, submitAnimation(settings, onStatus, signal, detach): Promise<Blob|null> } }} ctx
- *   manager: the render manager (docs/distributed.md "Render-Manager") – its address (empty: none set); attach pairs its
+ *   manager: the render manager (notes/distributed.md "Render manager") – its address (empty: none set); attach pairs its
  *   free render nodes with this viewer (a handle for this render), render renders distributed ({ size, samples,
  *   format, transparent, local }), detach releases the nodes; animation/submitAnimation: an animation as whole pictures on
  *   the manager's nodes ({ from, to, fps, size, … } – the zip back, null when sent to the background)

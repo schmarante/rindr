@@ -1,4 +1,4 @@
-// Page entry (index.astro): the RINDR app = one <rindr-player> with every feature over the whole page (docs/player.md).
+// Page entry (index.astro): the RINDR app = one <rindr-player> with every feature over the whole page (notes/player.md).
 // First the debug overlay's worker overview: it replaces `Worker` before anything starts one (only with ?debug, a
 // change of the whole page – the app's business, never an embedded player's).
 import './worker-monitor.js';

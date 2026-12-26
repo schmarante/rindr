@@ -1,7 +1,7 @@
-// The render manager's door for viewers in the network (docs/distributed.md "Render-Manager"): a WebSocket on
+// The render manager's door for viewers in the network (notes/distributed.md "Render manager"): a WebSocket on
 // MANAGER_PORT (every address of this computer, any page – the browser asks its user before a page reaches the local
-// network), each viewer's messages relayed to the manager page (its channel "relay" – src/scripts/distributed/
-// manager-relay.js) and back. The program only relays; queue, scenes and rendering are the page's.
+// network), each viewer's messages relayed to the manager page (channel "relay" – src/scripts/distributed/manager-page.js)
+// and back. The program only relays; queue, scenes and rendering are the page's.
 //   frame both ways: u32 viewer id (little endian) · u8 kind · payload
 //   kind 0 open (page ← here: JSON { address, origin }) · 1 text · 2 binary · 3 close (both ways)
 #pragma once

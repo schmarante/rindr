@@ -1,5 +1,5 @@
 // What other modules need from the STEP importer without loading it (step-importer.js comes with the first STEP file –
-// docs/player.md "schlank"): the tessellation levels and the import limit error.
+// notes/player.md "lean"): the tessellation levels and the import limit error.
 
 // Tessellation quality levels:
 //   rel = chord error relative to the solid diagonal, ang = max. angle between normals (rad)

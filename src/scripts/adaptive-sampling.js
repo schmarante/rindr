@@ -1,4 +1,4 @@
-// Adaptive sampling of the path tracer (docs/pathtracer.md "Adaptives Sampling", Vite plugin rindr-adaptive in
+// Adaptive sampling of the path tracer (notes/pathtracer.md "Adaptive sampling", Vite plugin rindr-adaptive in
 // astro.config.mjs). Every pixel gets samples until its noise is below the threshold instead of all pixels the same
 // number: a plain background or a matte wall is clean after a few, glass, caustics, soft shadows or depth of field
 // keep the rest of the budget.

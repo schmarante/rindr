@@ -1,12 +1,12 @@
 // RINDR-Render.exe (clients/windows – build.bat) – RINDR on a render computer, with the HQ accelerator of this computer
-// (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12; docs/render-split.md
+// (native/: service.h, gpu.h, kernel.h – the path tracer's kernel with hardware ray tracing on D3D12; notes/render-split.md
 // stage 7). Pages it opens use it (&native).
 //   RINDR-Render.exe                     asks: RINDR in a window (Enter – --base, default the public address) with the
 //                                         accelerator, or a pairing link pasted (its window only); more links pasted
 //                                         into the console later open their windows as well
-//   …?engine#pair=<code>                 the engine of a remote 3D window (docs/render-split.md stage 6) – from a UI
+//   …?engine#pair=<code>                 the engine of a remote 3D window (notes/render-split.md stage 6) – from a UI
 //                                         page (?remote)
-//   …?render-client#pair=<code>          a render client of distributed rendering (docs/distributed.md) – from the
+//   …?render-client#pair=<code>          a render client of distributed rendering (notes/distributed.md) – from the
 //                                         master's settings ("Distributed Rendering" > "Pair computer …"), renders buckets
 // Windows of this program (WebView2, native/webview.h – the accelerator over shared memory); without WebView2 or with
 // --browser, Chrome or Edge as app windows (own profile per kind: app, engine, client – the accelerator over a WebSocket on

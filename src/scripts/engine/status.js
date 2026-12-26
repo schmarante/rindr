@@ -1,4 +1,4 @@
-// What the status line shows (engine side, docs/render-split.md stage 3): the message in the middle (a text, the drop
+// What the status line shows (engine side, notes/render-split.md stage 3): the message in the middle (a text, the drop
 // hint, hidden) and the progress display at the bottom (label + fraction), with the timers of short messages. The UI
 // draws it (ui/status-line.js render) – every change is reported with the part that changed; a remote engine sends the
 // same. The engine asks this state, never the page.

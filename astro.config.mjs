@@ -171,7 +171,7 @@ function marblePatch() {
   };
 }
 
-// OpenPBR in the path tracer (docs/material-format.md): what three-gpu-pathtracer's glTF model does not cover – coat
+// OpenPBR in the path tracer (notes/material-format.md): what three-gpu-pathtracer's glTF model does not cover – coat
 // IOR (fixed 1.5 there), coat colour (tints everything below the coat), coat darkening, coat anisotropy, the metal edge
 // after OpenPBR's F82-tint with specular_color, fuzz (LTC, src/scripts/fuzz.patch.js) on top of the coat instead of the
 // Charlie sheen below it, the coat over a relief, maps of the OpenPBR inputs without a slot there. The material fields,
@@ -274,10 +274,10 @@ function openPbrPatch() {
   };
 }
 
-// Fresnel at the shading normal (material switch `fresnelNormal`, docs/materials.md): a dielectric's gloss weighed by
+// Fresnel at the shading normal (material switch `fresnelNormal`, notes/materials.md): a dielectric's gloss weighed by
 // the exact dielectric Fresnel at the angle between view and shading normal, F(n·v), instead of Schlick per microfacet
 // F(v·h), without the multiple scattering compensation; the layers below × (1 − F(n·v)) – the model of renderers that weigh reflection and diffuse
-// that way (MAX studio files, docs/mesh-import.md). Metals and glass keep the library's. The field in the surface
+// that way (MAX studio files, notes/mesh-import.md). Metals and glass keep the library's. The field in the surface
 // record is set in RINDR's getSurfaceRecord wrapper (pt-shading.js); the code only in kernels with RINDR's feature
 // 'fresnel' (a material with the switch shown). Fails loudly if the library changed.
 function fresnelNormalPatch() {
@@ -314,7 +314,7 @@ function fresnelNormalPatch() {
   };
 }
 
-// Opaque area lights (scene-lights.js `opaque`, docs/pathtracer.md "Undurchsichtige Flächenlichter"): the library's area
+// Opaque area lights (scene-lights.js `opaque`, notes/pathtracer.md "Opaque area lights"): the library's area
 // lights are crossed by rays – what lies behind (the environment, other surfaces) still counts. An opaque one ends a
 // ray at its front side like the light surface of a softbox: getLightHits stops at the nearest opaque light the ray
 // meets from the front (alpha 2 – the path ends there, after its light), and the light samples' shadow test asks the
@@ -382,7 +382,7 @@ ${tab}}`) + '\n');
 }
 
 // Scattering media (OpenPBR transmission_scatter, accurate subsurface – materials/medium.js): the library's own random
-// walk (KHR_materials_scatter fields, medium.wgsl.js) – no patch (docs/material-format.md "Streuende Medien").
+// walk (KHR_materials_scatter fields, medium.wgsl.js) – no patch (notes/material-format.md "Scattering media").
 
 // Refraction bounces (src/scripts/pt-motion.js): refractions up to PT_MOTION.glassBounces do not use up the bounce
 // budget of the megakernel – glass gets its own limit (setting "Bounces refraction"); with the 3 bounces of the motion
@@ -866,7 +866,7 @@ ${tab}}`) + m);
   };
 }
 
-// Adaptive sampling (src/scripts/adaptive-sampling.js, docs/pathtracer.md "Adaptives Sampling" – fails loudly if the
+// Adaptive sampling (src/scripts/adaptive-sampling.js, notes/pathtracer.md "Adaptive sampling" – fails loudly if the
 // library changed, check on every update):
 // - megakernel: before a sample is stored its running moments are updated (after rindr-nan-guard: the guarded sample;
 //   before rindr-light-passes: both kernel variants get it – off while passes render). Pixels declared done need no
@@ -1028,7 +1028,7 @@ ${tab}}${m}`);
 // coordinate off the surface, and a fixed 1/65536 below |coordinate| 1/32 – constants for scenes in metres. RINDR works
 // in mm: near a coordinate plane through the origin (the model's centre) the offset shrank to nanometres, while the hit
 // point's error follows the triangle's corners – long triangles across that plane hit their own surface (dark line along
-// x ≈ 0, docs/pathtracer.md "Strahlversatz"). Below 32 mm the offset stays at its value at 32 mm (2^-10 mm ≈ 1 µm,
+// x ≈ 0, notes/pathtracer.md "Ray offset"). Below 32 mm the offset stays at its value at 32 mm (2^-10 mm ≈ 1 µm,
 // continuous at the boundary); above it, unchanged. Covers every user of the function (library kernels, light samples,
 // RINDR's caustics, guides, glass shadow).
 function rayOffsetPatch() {
@@ -1061,7 +1061,7 @@ const CLOUD_PT_MODULE = fileURLToPath(new URL('./src/scripts/materials/cloud-pt.
 const SPLAT_PT_MODULE = fileURLToPath(new URL('./src/scripts/splat/splat-pt.js', import.meta.url));
 const VOLUME_PT_MODULE = fileURLToPath(new URL('./src/scripts/volume-pt.js', import.meta.url));
 const VOLUME_WALK_PATCH = fileURLToPath(new URL('./src/scripts/volume-walk.patch.wgsl', import.meta.url));
-// Traced Gaussian splats (src/scripts/splat/gaussian-pt.js – docs/splats.md "Gaussian Ray Tracing"; kernel feature
+// Traced Gaussian splats (src/scripts/splat/gaussian-pt.js – notes/splats.md "Gaussian Ray Tracing"; kernel feature
 // 'gaussians', fails loudly if the library changed – check on every update):
 // - after each ray test: the Gaussians on the stretch up to the hit (or into the distance), front to back – baked colours
 //   light the path (emission), the throughput keeps what passes; scans (primary off) not for camera rays
@@ -1639,7 +1639,7 @@ function progressPatch() {
 }
 
 // the path tracer's patches in their order (later ones build on earlier ones). Dropped with three-gpu-pathtracer 0.0.30
-// because the library does it now (docs/pathtracer.md "Bibliothek und RINDRs Anpassungen"): the camera ray from far
+// because the library does it now (notes/pathtracer.md "The library and RINDR's changes"): the camera ray from far
 // away, the atlas capacity, the emitters' next event estimation (its light tree of emissive triangles), the scattering
 // media (its random walk), the perf patch (env table on the GPU, frame budget only with its adaptiveFrameBudget; its
 // timing and size sync are switched off from pathtracer.js – canMeasureFrameTime, synchronizeRenderSize).
@@ -1648,8 +1648,25 @@ const PT_PATCHES = [
   ['openPbr', openPbrPatch], ['fresnelNormal', fresnelNormalPatch], ['opaqueLights', opaqueLightsPatch], ['glassBounces', glassBouncesPatch], ['motionJitter', motionJitterPatch],
   ['cloud', cloudPatch], ['gaussians', gaussianPatch], ['wool', woolPatch], ['soap', soapPatch], ['edges', edgesPatch],
   ['glassShadow', glassShadowPatch], ['caustics', causticsPatch], ['nanGuard', nanGuardPatch], ['rayOffset', rayOffsetPatch],
-  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch],
+  ['adaptive', adaptivePatch], ['textureLod', textureLodPatch], ['curves', curvesPatch], ['lightPasses', lightPassesPatch], ['scatterWalk', scatterWalkPatch],
 ];
+
+// The walk inside scattering media (megakernel): its ray test, light sample and shadow test only when a material scatters
+// (the library's own feature SUBSURFACE, a superset – GLTFShadingModel.detectFeatures; nothing else sets medium.subsurface).
+// After the patches whose anchors are in the block
+function scatterWalkPatch() {
+  return {
+    name: 'rindr-scatter-walk',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.replace(/\\/g, '/').split('?')[0].endsWith('three-gpu-pathtracer/src/webgpu/compute/PathTracerMegaKernel.js')) return null;
+      const block = /\n(\t+)if \( medium\.subsurface != 0u \) \{\n[\s\S]*?\n\1\}\n/g;
+      const found = code.match(block);
+      if (found?.length !== 1 || !found[0].includes('walkMediumStepFn') || !/\bifFeature\b[^;]*from/.test(code)) this.error('rindr-scatter-walk: the subsurface walk not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
+      return { code: code.replace(block, m => `\n\${ ifFeature( 'SUBSURFACE' )/* wgsl */\`${m}\` }\n`), map: null };
+    },
+  };
+}
 
 export default defineConfig({
   // Sub directory on the server: BASE_PATH=/rindr/ npm run build (default: domain root).
@@ -1670,7 +1687,7 @@ export default defineConfig({
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },
-    // bundle analysis: SOURCEMAP=1 npm run build → bytes per source module from the maps (CLAUDE.md "Bundle")
+    // bundle analysis: SOURCEMAP=1 npm run build → bytes per source module from the maps (notes/architecture.md "Bundle and lazy loading")
     build: {
       // NOMINIFY=1: readable names in stack traces and profiles (debugging only)
       ...(process.env.NOMINIFY ? { minify: false } : {}),

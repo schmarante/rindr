@@ -137,7 +137,7 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
     bimNote.textContent = t('setup.bim.authorHint');
     bimSection.append(bimNote);
 
-    // distributed rendering: render clients, own computer, start/cancel (docs/distributed.md) – built by its own module
+    // distributed rendering: render clients, own computer, start/cancel (notes/distributed.md) – built by its own module
     distributed?.(setup.addSection('distributed', t('setup.distributed.title')));
 
     setup.addSection('about', t('about.title')).append(about.build({ gpu: about.gpu, onLanguage: about.onLanguage }));

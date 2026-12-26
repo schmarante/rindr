@@ -1,4 +1,4 @@
-// Occlusion culling for the raster view of large models (render-batcher.js decides what is drawn, docs/rendering.md).
+// Occlusion culling for the raster view of large models (render-batcher.js decides what is drawn, notes/rendering.md).
 //
 // Of a large assembly most parts in view are hidden behind others (engine internals behind the body); drawing them
 // costs draw calls and triangles for nothing. Every few frames while the view changes:

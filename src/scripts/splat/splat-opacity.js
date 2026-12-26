@@ -3,12 +3,10 @@
 // map instead (opacity shadow map): every splat is drawn once from the main light (orthographic camera), its optical
 // depth −ln(1 − α) added into each of 8 depth slices that end behind it (two RGBA half-float targets, MRT, additive).
 // A receiver at light depth t interpolates the optical depth between the slice ends → transmittance exp(−od).
-// Deep opacity map (user: stripes across a relit skull under a light from above): a front pass first keeps per texel
-// the light depth of the nearest clearly covering splat; the slices are measured from there (relative depth), so they
-// follow the first surface – with fixed slices a surface lay anywhere inside a slice and the linear ramp gave it a
-// share of its own slice's optical depth depending on where: bands across the light. The slices span 1/8 each of the
-// receivers' depth range behind the front (the last one everything further), splats in front of it count fully.
-// Models: transmittanceNode() on the main light's shadow (viewer.js: dirLight1.shadow.shadowNode = shadow × it).
+// Deep opacity map: a front pass keeps per texel the light depth of the nearest clearly covering splat and the slices
+// are measured from there, so they follow the first surface (fixed slices give bands across the light). Each slice
+// spans 1/8 of the receivers' depth range behind the front (the last one everything further); splats in front count
+// fully. Models: transmittanceNode() on the main light's shadow (viewer.js syncSplatLight: shadowNode = shadow × it).
 // Drawn only when something changed (markDirty: light, models, splats moved/relit) and after the frame.
 import * as THREE from 'three/webgpu';
 import { Fn, texture, uniform, vec2, vec4, float, step, clamp, exp, positionWorld, select, max, abs, smoothstep, shadow, mrt } from 'three/tsl';

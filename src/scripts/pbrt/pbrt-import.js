@@ -1,6 +1,6 @@
 // pbrt-v4 scenes (.pbrt) → the import structure of mesh-importer.js ({ nodes, geometries, meshes, cameras, lights }) plus
 // the scene's environment. Reading and geometry in a worker (pbrt-worker.js); here: materials and textures, lights,
-// camera, Scene Graph. Details and decisions: docs/mesh-import.md "pbrt".
+// camera, Scene Graph. Details and decisions: notes/mesh-import.md "pbrt".
 //
 // Light in absolute units (pbrt: radiance in nits – rgb (1, 1, 1) and every normalised spectrum = 1 nit, the picture =
 // radiance × ISO / 100 × shutter time): the lights keep their values (`absolute` – the viewer does not scale them to its

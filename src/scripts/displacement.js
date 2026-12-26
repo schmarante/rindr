@@ -1,4 +1,4 @@
-// Displacement (user: "Displacement (Höhen-Maps)"): a material whose relief (height input of the node graph – also
+// Displacement (user: "displacement (height maps)"): a material whose relief (height input of the node graph – also
 // imported bump/height maps) has a displacement height (output node: displacement mm, midlevel) moves the surface of
 // its meshes – real geometry, so raster and path tracer show the same silhouette, shadows and contact.
 // Per mesh: its geometry (after the UV mapping, uv-mapping.js) is subdivided uniformly and moved along the normals in a

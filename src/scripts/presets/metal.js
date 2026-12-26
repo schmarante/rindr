@@ -188,7 +188,7 @@ const riveted = (() => {
     return g.done();
 })();
 
-// extra: { displacement } – cm, the relief moves the surface (docs/material-library.md "Displacement der Presets")
+// extra: { displacement } – cm, the relief moves the surface (notes/material-library.md "Displacement of the presets")
 const m = (libraryId, params, g, extra = {}) => ({ libraryId, category: 'metal', params: { metalness: 1, ...params }, graph: g, ...extra });
 
 export default [

@@ -1,7 +1,7 @@
-// What exists once per page, shared by every player (docs/player.md): the GPU adapter and the WebGPU renderer with its
+// What exists once per page, shared by every player (notes/player.md): the GPU adapter and the WebGPU renderer with its
 // device. No DOM and no texts here – a player shows the waiting/failure itself (onWaiting/onWaitEnd, rejected promise).
 // Stage 1: the player still sets everything else on the renderer (size, tone mapping, shadows, hooks – listed in
-// docs/player.md "Seitenweite Zustände").
+// notes/player.md "Page-wide state").
 import * as THREE from 'three/webgpu';
 import { captureSlots, restoreSlots, playerSwitched } from './player-slots.js';
 
@@ -84,7 +84,7 @@ export function getRuntime(hooks) {
     return (runtime ??= createRuntime(hooks));
 }
 
-// --- Players on the page (docs/player.md, stage 3) ---
+// --- Players on the page (notes/player.md, stage 3) ---
 // One animation loop for the shared renderer; each player draws into its own canvas (a CanvasTarget – the first player
 // takes the renderer's own, so a single player – the app – draws exactly as before). usePlayer(p) makes p the current
 // player: its canvas, its renderer state (p.enter: tone mapping, exposure …).
@@ -174,7 +174,7 @@ export function onDeviceLost(renderer, fn) {
     return () => lostHandlers.delete(fn);
 }
 
-// One import at a time for the page (docs/player.md, stage 3): the STEP workers and their session are the page's, and
+// One import at a time for the page (notes/player.md, stage 3): the STEP workers and their session are the page's, and
 // two large models loading at once would share one memory budget. A player waits for its turn; aborting a load ends the
 // workers only while that player's import is the running one (importRunning).
 let importChain = Promise.resolve();

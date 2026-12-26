@@ -21,7 +21,7 @@
 // - meshes of the raster view only are hidden in the path tracer: cloud meshes (their volume is traced), splats,
 //   helper meshes with userData.ptHidden (wool fibre shells, fading grass) – their object record's visible word set to 0
 //   after the library wrote it (hook on PathtracerBVHComputeData.writeMaterialData, no source patch)
-// - OpenPBR beyond the library's glTF model (rindr-openpbr, docs/material-format.md): RINDR's material struct is the
+// - OpenPBR beyond the library's glTF model (rindr-openpbr, notes/material-format.md): RINDR's material struct is the
 //   library's with our fields appended (coat colour / IOR / darkening / anisotropy, the OpenPBR maps without a slot
 //   there, the medium tint) – the library's buffer re-spaced in writeMaterialsBuffer; the surface record's extra fields
 //   (structs.wgsl.js patch) set in the getSurfaceRecord wrapper; the metal edge after OpenPBR's F82-tint as the model's
@@ -242,7 +242,15 @@ export class RindrShadingModel extends GLTFShadingModel {
 
                 }
                 ` }
+                ${ rindrFeature('cutout')/* wgsl */`
                 return ${ getHitOpacityFunc }( materialIndex, objectAlpha, indices, attributesOffset, barycoord, side );
+                ` }
+                // nothing see-through in the scene: only the side counts (the library's test reads two textures, and the
+                // compiler copies it into every ray test – a third of the glass kernel)
+                ${ rindrFeature('cutout', true)/* wgsl */`
+                let shownSide = ${ materials }[ materialIndex ].side;
+                return select( 1.0, 0.0, side != 0.0 && shownSide != 0.0 && side != shownSide );
+                ` }
 
             }
         `;

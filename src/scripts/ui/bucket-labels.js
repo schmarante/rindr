@@ -1,4 +1,4 @@
-// The buckets of a distributed render being worked on, over the 3D view (docs/distributed.md): a frame in the client's
+// The buckets of a distributed render being worked on, over the 3D view (notes/distributed.md): a frame in the client's
 // colour with corner brackets, its name, a progress bar – part of the interface. The engine (and the render clients)
 // deliver the buckets' picture; which bucket is rendered by whom and how far comes as data (viewer.js toUi.buckets) – a
 // remote UI (?remote) draws them itself over the engine's video.

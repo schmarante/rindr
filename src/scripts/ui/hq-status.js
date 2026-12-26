@@ -30,6 +30,7 @@ const PT_PHASES = {
 };
 const STATIC_PHASES = new Set(['done', 'waiting', 'queued', 'unsupported', 'error', 'suspended']);
 const FULL_BAR_PHASES = new Set(['preview', 'bvh', 'compiling', 'denoise-loading', 'suspended']);   // motion: its resolution
+const COMPILE_HINT_MS = 2000;   // compiling this long: not in the browser's cache yet – say that it happens once
 const RENDER_PHASES = new Set(['rendering', 'denoise-loading', 'denoising']);
 // Segments of the status bar for a render job with several passes (transparent PNG – local and distributed), user's
 // scheme: a pass still to come dark grey; the current one fills blue while rendering, then purple over it while denoising,
@@ -120,6 +121,8 @@ export function createHqStatus(dom, { onCancel }) {
                 const jobs = s.jobs?.length ? s.jobs : [{ key: 'kernel', bytes: 0 }];
                 const list = jobs.map(j => (j.bytes ? t(`pathtracing.compile.${j.key}Size`, { size: Math.round(j.bytes / 1024) }) : t(`pathtracing.compile.${j.key}`)));
                 detail = t('pathtracing.detail.compiling', { list: list.join(' · '), time: t('pathtracing.seconds', { value: Math.floor(s.compileMs / 1000) }) });
+                // (from the browser's shader cache it takes well below that)
+                if (s.compileMs >= COMPILE_HINT_MS) detail += ' – ' + t('pathtracing.detail.compilingOnce');
                 break;
             }
             case 'denoising': {

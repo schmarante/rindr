@@ -13,8 +13,8 @@
 // size changes (a lamp stays at its fixture); their strength is derived from the intensity instead.
 //
 // Opaque area lights (`opaque`, path tracer only – rindr-opaque-lights in astro.config.mjs): the light surface blocks
-// what lies behind it from its front side, like a softbox (lights from MAX files of the render plugin; docs/pathtracer.md
-// "Undurchsichtige Flächenlichter"); otherwise rays pass through the light. Saved with the scene.
+// what lies behind it from its front side, like a softbox (lights from MAX files of the render plugin; notes/pathtracer.md
+// "Opaque area lights"); otherwise rays pass through the light. Saved with the scene.
 //
 // Spot and area lights aim at their target (userData.rindr.target, world) – moving one keeps it on the target
 // (aimLight). Area lights in the raster need the LTC tables of three.js (~80 KB, loaded with the first one,

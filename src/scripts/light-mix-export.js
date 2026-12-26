@@ -1,4 +1,4 @@
-// Saving the light passes (docs/pathtracer.md "Licht-Passes"): EXR with one layer per pass (linear, half float; depth
+// Saving the light passes (notes/pathtracer.md "Light passes"): EXR with one layer per pass (linear, half float; depth
 // float) or PSD with 32-bit layers – the source passes visible and added (their sum = the picture), the kind passes, the
 // shadow and the helper passes (alpha, depth, normals, albedo, object/material id) as further (hidden) layers. Loaded
 // with the first layered save.

@@ -2958,7 +2958,8 @@
             "denoiseLoading": "Loading AI network…",
             "doneDenoised": "{samples} · denoised",
             "motionSamples": "Resolution {value} % · {samples}",
-            "compiling": "Compiling {list} · {time}"
+            "compiling": "Compiling {list} · {time}",
+            "compilingOnce": "only the first time, HQ starts at once after that"
         },
         "compile": {
             "kernel": "path tracing kernel",

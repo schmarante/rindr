@@ -6,9 +6,9 @@
 # ~/.local/share/rindr-render/log.txt – log-node.txt, log-manager.txt –, errors as a dialog).
 #   rindr-render.py                         RINDR in a window (--base, default the public address); pairing links pasted
 #                                           in RINDR (Settings > Distributed Rendering) open their windows
-#   rindr-render.py <pairing link>          …?engine#pair=<code> the engine of a remote 3D window (docs/render-split.md),
+#   rindr-render.py <pairing link>          …?engine#pair=<code> the engine of a remote 3D window (notes/render-split.md),
 #                                           …?render-client#pair=<code> a render client of distributed rendering
-#   rindr-render.py --node                  a render node: viewers in the network find and pair it (docs/distributed.md)
+#   rindr-render.py --node                  a render node: viewers in the network find and pair it (notes/distributed.md)
 #   rindr-render.py --manager               the render manager: brokers the render nodes to viewers in browsers (port 39841)
 #   options: --farm <password> --base <address> --gpus --print --debug-port <n>
 #            --unsafe-webgpu (the browser offers WebGPU only with --enable-unsafe-webgpu – older versions)
@@ -384,7 +384,7 @@ class Program:
                '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
                # (the page reaches this program on 127.0.0.1 – no question to the user in this window of its own)
                '--disable-features=LocalNetworkAccessChecks',
-               '--gpu-disk-cache-size-kb=3072',   # WebGPU's shader cache: see docs/render-split.md (WebView2 of the exe)
+               '--gpu-disk-cache-size-kb=3072',   # WebGPU's shader cache: see notes/render-split.md (WebView2 of the exe)
                '--no-first-run', '--no-default-browser-check', '--window-size=1600,900']
         # a Wayland session: the window over X11 (XWayland) – the browser's Wayland windows and Vulkan do not go together
         # (empty window, garbage when moved; the browser says so: "--ozone-platform=wayland is not compatible with Vulkan")

@@ -1,4 +1,4 @@
-// Light passes of a render on the GPU (docs/pathtracer.md "Licht-Passes", light-passes.js): assembled from the buckets,
+// Light passes of a render on the GPU (notes/pathtracer.md "Light passes", light-passes.js): assembled from the buckets,
 // denoised one by one, their sum (the source passes) shown as the path tracer's picture (pathtracer.js swaps it into
 // its image chain – the layers add up to what is seen), read back for the layered export (EXR, PSD). One rgba16float texture per pass with light (rgb = the pass, premultiplied) – created with
 // the first bucket that has light in it (empty light slots, emission, refraction without glass cost nothing; until

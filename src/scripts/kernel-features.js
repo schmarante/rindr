@@ -24,6 +24,7 @@ export const KERNEL_FEATURES = [
     'caustics', // glass or mirroring metal with the glass shadows set to caustics (caustics.js): photon grid lookup
     'curves',   // hair and fur (curves/: meshes with userData.ptCurves): cylinder pieces in the ray test, hits on them
     'fresnel',  // Fresnel at the shading normal (material switch fresnelNormal – rindr-fresnel-normal)
+    'cutout',   // see-through surfaces (opacity, alpha maps, alpha test): the opacity at every hit of the ray tests
     'lamps',    // opaque area lights (scene-lights.js `opaque` – rindr-opaque-lights; a scene's light, not a material)
 ];
 const CURVES = { curves: true };   // stands for "a hair mesh is shown" in the set of shown materials
@@ -34,6 +35,8 @@ const ALL = typeof location !== 'undefined' && new URLSearchParams(location.sear
 export const kernelFeatures = {
     current: new Set(KERNEL_FEATURES),   // until the first material data: everything
     caustics: false,                     // glass shadows set to caustics (pathtracer.js setGlassShadow)
+    opaque: false,                       // glass shadows set to opaque (as above): 'glassOpaque' in the set – with glass the
+                                         // library's shadow test instead of the walk (glass-shadow.js; not with volumes)
     lamps: false,                        // an opaque area light is shown (pathtracer.js opaqueLamps)
     passes: false,                       // the kernel with the light passes (light-passes.js, pathtracer.js _usePassKernel) –
                                          // RINDR_PASSES besides the scene's features, not part of the key
@@ -66,6 +69,9 @@ export const kernelFeatures = {
         else if (volume === 2) add('marble');
         if ((m.transmission ?? 0) > 0) add('glass');
         if (this.caustics && ((m.transmission ?? 0) > 0.5 || isMirror(m))) add('caustics');
+        if ((m.alphaTest ?? 0) > 0 || (m.transparent && ((m.opacity ?? 1) < 1 || m.map || m.alphaMap || m.vertexColors))) add('cutout');
+        if (this.opaque && this.current.has('glass') && !this.current.has('volume')) add('glassOpaque');
+        else this.current.delete('glassOpaque');
         if (m.anisotropyRotation && !m.anisotropy) add('edges');
         if (m.matte) add('ground');
         if ((m.fresnelNormal ?? 0) > 0) add('fresnel');

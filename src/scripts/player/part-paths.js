@@ -1,4 +1,4 @@
-// Parts by name (docs/player.md, stage 4): the host page addresses parts by the names in the model file instead of the
+// Parts by name (notes/player.md, stage 4): the host page addresses parts by the names in the model file instead of the
 // internal node numbers (they change when a configurator exports a variant). A path is the chain of node names from the
 // model's top, joined with '/':
 //   'Housing/Lid'          the node Lid below Housing

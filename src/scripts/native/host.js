@@ -1,4 +1,4 @@
-// The program that opened this page as one of its windows – the render computer starter (docs/render-split.md):
+// The program that opened this page as one of its windows – the render computer starter (notes/render-split.md):
 //   Windows: RINDR-Render.exe, a WebView2 window – chrome.webview (messages) and its named channels in shared memory
 //            (window-link.js)
 //   Linux:   rindr-render.py (clients/linux), an app window of a Chromium browser – ?bridge=<port>.<token>: a WebSocket

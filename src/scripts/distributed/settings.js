@@ -1,5 +1,5 @@
 // Settings page "Distributed Rendering" (setup menu) and the status page of a render client
-// (docs/distributed.md).
+// (notes/distributed.md).
 import { layerFor } from '../shadow-dom.js';
 import { t } from '../i18n.js';
 import { INPUT } from '../ui-controls.js';
@@ -177,7 +177,7 @@ export function buildDistributedSection(section, api) {
         section.toggle(t('setup.distributed.foundAuto'), () => api.farm.auto, v => { api.farm.auto = v; refresh(); });
         section.append(farmList);
     }
-    // the render manager (docs/distributed.md "Render-Manager"): its address – the render window sends its jobs there
+    // the render manager (notes/distributed.md "Render manager"): its address – the render window sends its jobs there
     if (!api.remote) {
         section.heading(t('setup.distributed.manager'));
         const address = el('input', TEXT);

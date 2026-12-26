@@ -1,4 +1,4 @@
-// Background colours that look exactly as picked (environment.backdrop – docs/environment.md "Hintergrund"): the tone curves
+// Background colours that look exactly as picked (environment.backdrop – notes/environment.md "Background"): the tone curves
 // as three.js r187 renders them (nodes/display/ToneMappingFunctions.js) in JS, and their inverse – a colour on screen → the
 // scene value that shows it after exposure and tone mapping. Checked against the rendered picture (tools/player-check
 // backdrop.js) – on a three.js update compare the curves.

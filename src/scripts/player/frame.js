@@ -1,4 +1,4 @@
-// The player inside an iframe (README.md "Embedding the RINDR player" → iframe): player/<version>/frame.html runs one <rindr-player> over the
+// The player inside an iframe (docs/player/hosting.md "iframe"): player/<version>/frame.html runs one <rindr-player> over the
 // whole frame, set up from the URL's hash (src, scene, hdr, mode, features, activate, poster, background – URLs absolute;
 // theme-accent/-panel/-background/-font: the page's whitelabel values, RINDR.configure), and
 // speaks with the embedding page by postMessage – the fallback for pages whose CSP or framework does not let the player

@@ -1,4 +1,4 @@
-// Gaussian splats → BVH + packed data for ray tracing them in the path tracer (gaussian-pt.js, docs/splats.md
+// Gaussian splats → BVH + packed data for ray tracing them in the path tracer (gaussian-pt.js, notes/splats.md
 // "Gaussian Ray Tracing"). Every splat is a 3D Gaussian; a ray meets it where its response along the ray peaks. The BVH
 // (three-mesh-bvh's generic BVH, SAH) goes over the box of each ellipsoid as far as its response stays visible
 // (α · exp(−½ r²) ≥ 1/255 → r = √(2 ln 255α), at most ~3.3σ – faint splats get small boxes).

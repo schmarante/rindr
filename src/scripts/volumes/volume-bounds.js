@@ -1,5 +1,5 @@
 // Box of voxel volumes (unit cubes placed by their matrices) – needed while loading, without the volume system
-// (grid-volumes.js comes with the first volume – docs/player.md "schlank").
+// (grid-volumes.js comes with the first volume – notes/player.md "lean").
 import * as THREE from 'three/webgpu';
 
 export function volumeBounds(volumes) {

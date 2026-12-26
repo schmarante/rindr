@@ -122,7 +122,7 @@ export const EDGE_WGSL = wgslTagFn/* wgsl */`
 
 const RECORDS = new WeakMap();   // geometry → { data, built, base, rotated, pending }
 let packed = [];                 // geometries in EDGE_DATA
-// every player's system (docs/player.md, stage 3): EDGE_DATA is the page's, it holds the geometries of all of them
+// every player's system (notes/player.md, stage 3): EDGE_DATA is the page's, it holds the geometries of all of them
 const systems = new Set();
 
 /** block start of a geometry in EDGE_DATA (EDGE_NONE: no data) – raster uniform, path tracer transform field. A cluster
@@ -186,7 +186,7 @@ function readXYZ(attr, shared) {
 }
 
 // workers: geometries are built side by side, one from SPLIT triangles by several workers (the flood – the expensive
-// part – split among them); as many as the memory budget allows (docs/memory.md), at most half the cores, 4
+// part – split among them); as many as the memory budget allows (notes/memory.md), at most half the cores, 4
 const SPLIT = 400_000;
 const WORKER_BYTES = 256 * 2 ** 20;
 const BYTES_PER_TRIANGLE = 120;   // a worker's arrays for a geometry it prepares (topology, lists, input copies)

@@ -1,5 +1,5 @@
 // What the viewer needs from the mesh importer without loading it (mesh-importer.js comes with the first mesh file –
-// docs/player.md "schlank"): the file extensions it opens and the error for missing companion files.
+// notes/player.md "lean"): the file extensions it opens and the error for missing companion files.
 
 export const MESH_EXTENSIONS = ['glb', 'gltf', 'fbx', 'max', 'c4d', 'blend', 'lwo', 'xsi', 'mb', '3ds', 'obj', '3mf', 'usd', 'usda', 'usdc', 'usdz', 'stl', 'pbrt', 'ifc', 'ifczip', 'vdb', 'nvdb'];
 

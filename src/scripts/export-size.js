@@ -1,4 +1,4 @@
-// Picture sizes of the render window (docs/export-ki.md "Größe"): presets with their own aspect instead of factors of the
+// Picture sizes of the render window (notes/export-ai.md "Size"): presets with their own aspect instead of factors of the
 // view. The picture shows what the camera frames at that aspect: the frame fitted into the view (the render window shows it
 // as an overlay), the camera cropped to it while the picture renders (viewer.js applyExportScale) – a narrower picture keeps
 // the view's height, a wider one its width (the camera's zoom), the focal length stays (depth of field as on screen).

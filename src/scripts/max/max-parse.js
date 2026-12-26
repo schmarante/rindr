@@ -636,7 +636,7 @@ export async function describeMax(buffer, gunzip) {
             // the refraction IOR 0x09), 0x05 refraction, 0x06 refraction glossiness, 0x17 / 0x18 fog colour / multiplier,
             // 0x19 translucency (0x25 its colour); its maps as own references from slot 7 (diffuse, reflection,
             // refraction, bump, reflection glossiness, …) with "on" 0x96 + n and amount (%) 0xc8 + n – ids decoded from
-            // a material library of the plugin (docs/material-library.md)
+            // a material library of the plugin (notes/material-library.md)
             m.kind = 'plugin';
             const P = new Map();
             for (const [, x] of [...refs(i)].sort((a, b) => a[0] - b[0])) {
@@ -919,7 +919,7 @@ export async function describeMax(buffer, gunzip) {
         return { fov: Math.PI / 4, fovAxis: 'h', distance: 0 };
     };
 
-    // --- lights (checked against MAX 2026's own values, docs/mesh-import.md "Lichter") ---
+    // --- lights (checked against MAX 2026's own values, notes/mesh-import.md "Lights") ---
     // all shine along local −Z; target lights aim with a Look At controller like target cameras. Colours as stored (0–1).
     // Skylight, sun / daylight systems, the plugin's dome and mesh lights and unknown classes → null (left out silently).
     const leafU16 = (c, id, d) => { const k = sc.child(c, id); return k && sc.size(k) >= 2 ? sc.dv.getUint16(k.start, true) : d; };

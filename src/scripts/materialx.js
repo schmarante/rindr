@@ -1,4 +1,4 @@
-// MaterialX with OpenPBR (docs/material-format.md): a material as a package (.zip – .mtlx with open_pbr_surface,
+// MaterialX with OpenPBR (notes/material-format.md): a material as a package (.zip – .mtlx with open_pbr_surface,
 // RINDR's own description, a glTF sphere, preview, textures) and reading .mtlx files / packages back
 // (open_pbr_surface, Standard Surface).
 //
@@ -497,7 +497,7 @@ function writeMtlx({ name, label, values, textured, tileSize, clamp, normalScale
     <input name="displacementshader" type="displacementshader" nodename="${shaderName}" />`;
     }
     return `<?xml version="1.0"?>
-<!-- ${esc(label)} – exported by RINDR ${esc(version)} (OpenPBR surface, docs/material-format.md) -->
+<!-- ${esc(label)} – exported by RINDR ${esc(version)} (OpenPBR surface, notes/material-format.md) -->
 <materialx version="1.39" colorspace="lin_rec709">
 ${nodes.join('\n')}${nodes.length ? '\n' : ''}  <open_pbr_surface name="${shader}" type="surfaceshader">
 ${inputs.join('\n')}

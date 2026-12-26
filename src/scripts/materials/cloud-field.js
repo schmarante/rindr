@@ -149,11 +149,12 @@ function edt1d(f, n, w2, out, v, z) {
 }
 
 /**
- * Tiling detail noise (NOISE_RES³, 2 channels, x fastest): R = billows (inverted Worley, soft round lumps),
- * G = finer gradient-noise fbm (wisps at the edge). Periodic in all axes, so it repeats without seams.
+ * Tiling detail noise (NOISE_RES³, 4 channels, x fastest): R = billows (inverted Worley, soft round lumps),
+ * G = finer gradient-noise fbm (wisps at the edge), B/A = two more independent fbm – G, B, A together are the vector
+ * that warps the next lookup (domain warping: clouds.js densityAt). Periodic in all axes, so it repeats without seams.
  */
 export function detailNoise(seed = 7) {
-    const n = NOISE_RES, out = new Uint8Array(n * n * n * 2);
+    const n = NOISE_RES, out = new Uint8Array(n * n * n * 4);
     let s = seed >>> 0;
     const rand = () => ((s = (Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0) / 4294967296);
     // Worley points: one per cell of a 6³ grid
@@ -194,13 +195,17 @@ export function detailNoise(seed = 7) {
     for (let z = 0; z < n; z++) {
         for (let y = 0; y < n; y++) {
             for (let x = 0; x < n; x++) {
-                const u = x / n, v = y / n, w = z / n, o = (x + n * (y + n * z)) * 2;
+                const u = x / n, v = y / n, w = z / n, o = (x + n * (y + n * z)) * 4;
                 // billows: inverted Worley, two octaves
                 const b = (1 - Math.min(worley(u * C, v * C, w * C), 1)) * 0.7 + (1 - Math.min(worley(u * C * 2 + 0.37, v * C * 2 + 0.11, w * C * 2 + 0.73), 1)) * 0.3;
-                // wisps: gradient fbm, periods 4 / 8 (all divide the tile)
-                const g = gradient(u * 4, v * 4, w * 4, 4) * 0.6 + gradient(u * 8, v * 8, w * 8, 8) * 0.4;
+                // wisps: gradient fbm, periods 4 / 8 (all divide the tile); B/A the same, shifted by whole lattice cells
+                // plus a fraction (other gradients – independent of G)
+                const fbm = (ox, oy, oz) => gradient(u * 4 + ox, v * 4 + oy, w * 4 + oz, 4) * 0.6 + gradient(u * 8 + 2 * ox, v * 8 + 2 * oy, w * 8 + 2 * oz, 8) * 0.4;
+                const unit = g => Math.round(Math.min(Math.max(g * 0.9 + 0.5, 0), 1) * 255);
                 out[o] = Math.round(Math.min(Math.max(b, 0), 1) * 255);
-                out[o + 1] = Math.round(Math.min(Math.max(g * 0.9 + 0.5, 0), 1) * 255);
+                out[o + 1] = unit(fbm(0, 0, 0));
+                out[o + 2] = unit(fbm(1.37, 2.71, 0.53));
+                out[o + 3] = unit(fbm(3.19, 0.83, 2.29));
             }
         }
     }

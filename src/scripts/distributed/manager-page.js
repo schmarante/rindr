@@ -1,4 +1,4 @@
-// The render manager's page (RINDR-Render.exe --manager opens RINDR with ?manager – docs/distributed.md
+// The render manager's page (RINDR-Render.exe --manager opens RINDR with ?manager – notes/distributed.md
 // "Render-Manager"): it brokers the render nodes its program finds (farm.watch – clients/windows/native/farm.h) to the
 // viewers that connect (manager-protocol.js; their messages come through the program's channel "relay" –
 // clients/windows/native/manager.h) and runs the animation jobs they send (manager-frames.js). One line for both: a

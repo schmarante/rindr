@@ -1,4 +1,4 @@
-// Gaussian splats traced exactly in the path tracer (docs/splats.md "Gaussian Ray Tracing"; data: gaussian-data.js,
+// Gaussian splats traced exactly in the path tracer (notes/splats.md "Gaussian Ray Tracing"; data: gaussian-data.js,
 // built by gaussian-bvh-worker.js). A ray meets each Gaussian where its response along the ray peaks:
 //   local = M (p − μ) (M: rows = rotation axes / scales), t* = −⟨M(o−μ), Md⟩ / |Md|², response α · exp(−½ |M(o + t*d − μ)|²).
 // Camera and path rays: the K nearest peaks of a stretch per traversal of the BVH (K-buffer, the far bound shrinks to
