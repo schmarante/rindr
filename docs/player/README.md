@@ -52,7 +52,7 @@ rindr-player {
 RINDR.configure({ theme: { accent: '#e30613' } });   // null removes a value; a rule of the page on the element wins
 ```
 
-`--rindr-background` is the page colour behind the player's canvas (seen while it starts); the 3D background is the `background` attribute. Its colours look exactly as picked with the exposure and tone curve of that moment; afterwards they are part of the scene – another exposure or tone curve changes them like the model. The RINDR logo always stays visible. `RINDR.configure({ base })` – where the player's files lie (default: the script's
+`--rindr-background` is the page colour behind the player's canvas (seen while it starts); the 3D background is the `background` attribute. Its colours look exactly as picked with the exposure and tone curve of that moment; afterwards they are part of the scene – another exposure or tone curve changes them like the model. The RINDR logo always stays visible and links to the RINDR repository (new tab). `RINDR.configure({ base })` – where the player's files lie (default: the script's
 folder); `RINDR.version` – the exact version.
 
 ## Several players on a page

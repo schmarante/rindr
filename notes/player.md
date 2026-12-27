@@ -54,7 +54,7 @@ Many players (PIM grid with 30 products): draw only visible ones (`IntersectionO
 ## Whitelabel
 
 - Colours: the Tailwind variables (`--color-*`) sit on `:host` and can be overridden by the page on the element (rules of the page beat `:host`); plus own names `--rindr-accent`, `--rindr-panel`, `--rindr-background`, `--rindr-font` and `RINDR.configure({ theme })` (`docs/player/README.md` "Colours").
-- The RINDR logo stays visible; the preloader of the app belongs to the page, embedded players show the loading text.
+- The RINDR logo stays visible and links to the RINDR repository (`REPO_URL` in `player/template.js`, new tab so the scene stays open); the preloader of the app belongs to the page, embedded players show the loading text.
 
 ## Stages
 

@@ -15,6 +15,9 @@ const html = key => formatHtml(t(key));
 const LOGO_VIEWBOX = logoSource.match(/viewBox="([^"]+)"/)?.[1] || '0 0 1417.323 1417.323';
 const logo = classes => logoSource.slice(logoSource.indexOf('<svg')).replace(/<svg[^>]*>/, `<svg viewBox="${LOGO_VIEWBOX}" class="${classes}" aria-hidden="true">`);
 
+// where the logo leads (new tab – the scene stays open)
+const REPO_URL = 'https://github.com/schmarante/rindr';
+
 const DROP_ZONE = 'flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-sky-400/80 bg-black/55 p-6 text-center backdrop-blur-sm transition-colors';
 const DROP_TITLE = 'text-lg font-medium';
 const DROP_HINT = 'max-w-md text-sm text-balance text-white/60';
@@ -93,15 +96,15 @@ export function playerTemplate() {
     </div>
     <div id="pt-status-detail" class="mt-1.5 text-white/50"></div>
 </div>
-<div class="pointer-events-none absolute bottom-3 left-5 flex items-center gap-1.5 text-[11px] tracking-wide text-white select-none">
+<a href="${REPO_URL}" target="_blank" rel="noopener" draggable="false" class="group absolute bottom-3 left-5 flex items-center gap-1.5 text-[11px] tracking-wide text-white no-underline select-none">
     <svg width="0" height="0" class="absolute" aria-hidden="true">
         <filter id="logo-white" color-interpolation-filters="sRGB">
             <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  -0.2126 -0.7152 -0.0722 1 0" />
         </filter>
     </svg>
     ${logo('size-6 shrink-0 [filter:url(#logo-white)_drop-shadow(0_1px_2px_rgb(0_0_0/0.45))]')}
-    <span class="opacity-50" data-i18n-html="page.brand">${html('page.brand')}</span>
-</div>
+    <span class="opacity-50 transition-opacity group-hover:opacity-100" data-i18n-html="page.brand">${html('page.brand')}</span>
+</a>
 <div data-rindr-layer class="contents"></div>
 </div>`;
 }
