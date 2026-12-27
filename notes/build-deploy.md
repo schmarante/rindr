@@ -6,7 +6,7 @@ The commands and environment variables for outsiders are in `docs/development.md
 
 Astro 7 + Tailwind 4, npm (`npm run build` → `dist/`, DDEV docroot `dist`). A purely static page without server code (AI runs in the browser). three ^0.187 (WebGPU), three-mesh-bvh 0.10.1, three-gpu-pathtracer 0.0.31 (WebGPU; changes in `notes/pathtracer.md`), oidn-webgpu 0.7.1, @pmndrs/upscaler ^0.2 (pinned), earcut (lil-gui is still in package.json but no longer used).
 
-`overrides` in package.json: `css-what` ^8.1.0 (security holes in 7.x, comes in through astro → svgo, only at build time; svgo 4.1.0 still asks for ^7 – remove as soon as svgo can do it itself; checked: build byte-identical).
+`overrides` in package.json: `css-what` ^8.1.0 and `css-select` ^7 (security holes in css-what 7.x and in domutils < 4.1, which css-select 6 pulls in; both come in through astro → svgo, only at build time; svgo 4.1.0 still asks for css-what ^7 and css-select ^6 – remove as soon as svgo can do it itself; checked: build and svgo output on our SVGs identical). Rejected: overriding `domutils` alone – css-select 6 is made for domutils 3.
 
 ## Build and paths
 
