@@ -1,7 +1,7 @@
 // Light passes of the path tracer (Vite plugin rindr-light-passes in astro.config.mjs, notes/pathtracer.md "Light passes").
 //
 // Every bit of light the megakernel adds to a sample is known where it is added: which light it comes from (one of the
-// analytic lights, the environment, the background, emission) and – once the path has scattered for the first time –
+// analytic lights, the environment, the background, emission, the caustics' photons) and – once the path has scattered for the first time –
 // which part of the first surface's material it went through (diffuse, reflection, refraction; before that: emission or
 // background seen directly). Each contribution goes into the pass of its source and into the pass of its kind; both
 // sets add up to the image (light mix: weighted sum of the source passes, live after the render). Plus the shadow pass:
@@ -45,9 +45,10 @@ export const PASS = {
     SHADOW: 12,            // light lost to shadows at the first surface (not part of the sums)
     TRANSPARENCY: 13,      // how much of the background comes through (per channel): 1 seen directly, the share through
                            // glass, the ground's share left by its shadow – alpha = 1 − it (not part of the sums)
-    COUNT: 14,
+    CAUSTICS: 14,          // the photons' light on the surfaces (caustics.js) – of all lights together
+    COUNT: 15,
 };
-export const SOURCE_PASSES = [0, 1, 2, 3, PASS.ENVIRONMENT, PASS.BACKGROUND, PASS.EMISSION];
+export const SOURCE_PASSES = [0, 1, 2, 3, PASS.ENVIRONMENT, PASS.BACKGROUND, PASS.EMISSION, PASS.CAUSTICS];
 export const KIND_PASSES = [PASS.DIFFUSE, PASS.REFLECTION, PASS.REFRACTION, PASS.DIRECT_EMISSION, PASS.DIRECT_BACKGROUND];
 // transparent PNG (buckets with passes 'matte'): only the picture without its background (the source passes but the
 // background – kept in the first source slot, so the shown sum is exactly it) and the transparency
@@ -304,7 +305,7 @@ export function setPassesEnabled(on) {
 
 /**
  * Means of the passes of a w × h bucket after `samples` samples (rows top down): Float32Array w·h·COUNT·3 –
- * pixel-major (all passes of a pixel together). matte: only MATTE_PASSES (w·h·2·3 – a seventh over the network)
+ * pixel-major (all passes of a pixel together). matte: only MATTE_PASSES (w·h·2·3 – 2 of 15 over the network)
  */
 export async function readPasses(renderer, w, h, samples, matte = false) {
     const n = w * h, cap = LIGHT_PASSES.capacity.value, slots = PASS.COUNT * 3;

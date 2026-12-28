@@ -12,3 +12,5 @@ Across areas; items that belong to one area are in its file ("Open").
 - STEP not supported: pure CSG files (`notes/step-import.md`; hardening with a checking tool: "Hardening").
 - Library updates: where feedback to the library developers is kept and how it proceeds – to be settled at the next update.
 - Real GPU / real browser: final acceptance by the user.
+- HQ accelerator (hardware ray tracing) for Linux: planned in stages, `notes/render-split.md` "HQ accelerator for Linux"; first step is the proof that the translated kernel runs under Vulkan.
+- RINDR-Render.exe: caustics and light beams in the air checked only with a stand-in for the program, not yet with the exe itself.

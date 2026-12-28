@@ -121,6 +121,8 @@ class Accelerator {
     get busy() { return this._inFlight > 1 || this._pulling; }
     /** the program has the texture and it is up to date there */
     holds(obj) { const m = this._mirrors.get(this._key(obj)); return !!m && !m.dirty && this.state === 'ready'; }
+    /** the program has a newer version of it (its samples; an intermediate picture brought back leaves it so) */
+    newer(obj) { return this.state === 'ready' && !!this._mirrors.get(this._key(obj))?.exe; }
     /** megakernel dispatches went to the program since the last endRound() */
     get forwardedThisRound() { return this._roundForwarded > 0; }
 
@@ -944,7 +946,7 @@ class Accelerator {
                 this.stats.pullMs += ms;
                 if (!final) this._pullEvery = Math.max(PULL_MS, ms / PULL_SHARE);
                 // the last sample: everything newer there comes back (the denoiser and the rest of the chain read it here)
-                if (final) for (const m of [...this._mirrors.values()]) if (m.exe && !this._meta.get(m.obj)?.destroyed) await this.pull(m.obj);
+                if (final) await this._pullAll();
                 this._lastPull = performance.now();
             }
             return { ms: h.dispatches ? h.gpuMs / h.dispatches : 0, dispatches: n, pulled };
@@ -952,6 +954,19 @@ class Accelerator {
             this._inFlight--;
             if (pulling) this._pulling = false;
         }
+    }
+
+    async _pullAll() {
+        for (const m of [...this._mirrors.values()]) if (m.exe && !this._meta.get(m.obj)?.destroyed) await this.pull(m.obj);
+    }
+
+    /**
+     * Everything newer there → into the browser, once the picture's samples are complete: the path tracer learns that from
+     * the sample counts, frames after the last round – no further endRound() would bring it. Busy until it is here.
+     */
+    async bringBack() {
+        this._pulling = true;
+        try { await this._pullAll(); } finally { this._pulling = false; }
     }
 
     /**

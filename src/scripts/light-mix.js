@@ -14,7 +14,7 @@ export function passLabel(index, lights = []) {
     const key = { [PASS.ENVIRONMENT]: 'environment', [PASS.BACKGROUND]: 'background', [PASS.EMISSION]: 'emission',
         [PASS.DIFFUSE]: 'diffuse', [PASS.REFLECTION]: 'reflection', [PASS.REFRACTION]: 'refraction',
         [PASS.DIRECT_EMISSION]: 'directEmission', [PASS.DIRECT_BACKGROUND]: 'directBackground', [PASS.SHADOW]: 'shadow',
-        [PASS.TRANSPARENCY]: 'alpha' }[index];
+        [PASS.TRANSPARENCY]: 'alpha', [PASS.CAUSTICS]: 'caustics' }[index];
     return t(`lightMix.pass.${key}`);
 }
 

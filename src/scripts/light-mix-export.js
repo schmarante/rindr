@@ -1,5 +1,6 @@
 // Saving the light passes (notes/pathtracer.md "Light passes"): EXR with one layer per pass (linear, half float; depth
-// float) or PSD with 32-bit layers – the source passes visible and added (their sum = the picture), the kind passes, the
+// float) or PSD with 32-bit layers – the source passes and the light beams in the air visible and added (their sum = the
+// picture), the kind passes, the
 // shadow and the helper passes (alpha, depth, normals, albedo, object/material id) as further (hidden) layers. Loaded
 // with the first layered save.
 import { t } from './i18n.js';
@@ -11,8 +12,9 @@ import { encodePsd } from './psd-encode.js';
 /**
  * The layers of a mix: { key, name, read(y0, rows) → RGBA float, kind: 'light' | 'helper', visible, blend, channels }
  * helpers: guide kernel of pathtracer.helperPasses (textures position, normal, albedo, ids – layout in pt-guides.js)
+ * beams: read(y0, rows) of the light beams or null
  */
-function layersOf(mix, helpers, renderer) {
+function layersOf(mix, helpers, beams, renderer) {
     const { width, height } = mix;
     const light = (index, visible) => ({
         key: `p${index}`, name: passLabel(index, mix.lights), kind: 'light', visible, blend: 'add',
@@ -20,6 +22,7 @@ function layersOf(mix, helpers, renderer) {
     });
     const layers = [];
     for (const i of SOURCE_PASSES) if (mix.has(i)) layers.push(light(i, true));
+    if (beams) layers.push({ key: 'beams', name: t('lightMix.pass.beams'), kind: 'light', visible: true, blend: 'add', read: beams });
     for (const i of KIND_PASSES) if (mix.has(i)) layers.push(light(i, false));
     if (mix.has(PASS.SHADOW)) layers.push(light(PASS.SHADOW, false));
     // alpha = 1 − the share of the background that comes through (transparency pass: glass, ground shadow, edges, depth of
@@ -70,11 +73,20 @@ function layersOf(mix, helpers, renderer) {
 }
 
 /**
- * Save the mix as `format` ('exr' | 'psd') – returns the Blob. onProgress(0…1, step) – PSD: the layer being written
+ * Save the mix as `format` ('exr' | 'psd') – returns the Blob. onProgress(0…1, step) – PSD: the layer being written.
+ * lightBeams: the view's LightBeams (light-beams.js) or null – not part of the mix, added to the picture here as on screen
  */
-export async function encodeLightMix(mix, helpers, renderer, format, onProgress) {
-    const { width, height, layers } = layersOf(mix, helpers, renderer);
-    const mixed = (y0 = 0, rows = height) => mix.read('sum', { y0, rows });
+export async function encodeLightMix(mix, helpers, lightBeams, renderer, format, onProgress) {
+    const beams = lightBeams && await lightBeams.reader(renderer, mix.width, mix.height);
+    const { width, height, layers } = layersOf(mix, helpers, beams, renderer);
+    const mixed = async (y0 = 0, rows = height) => {
+        const sum = await mix.read('sum', { y0, rows });
+        if (beams) {
+            const add = beams(y0, rows);
+            for (let i = 0; i < sum.length; i += 4) for (let c = 0; c < 3; c++) sum[i + c] += add[i + c];
+        }
+        return sum;
+    };
     if (format === 'exr') {
         const names = new Set();
         const unique = name => { let n = exrName(name), k = 2; while (names.has(n)) n = `${exrName(name)}_${k++}`; names.add(n); return n; };

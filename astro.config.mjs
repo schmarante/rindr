@@ -650,7 +650,7 @@ ${tab}}`));
 // - megakernel: lpOn / lpB (this pixel in the bucket buffer), lpSplit (the path has scattered: its kind weights are stored)
 const LIGHT_PASSES_MODULE = fileURLToPath(new URL('./src/scripts/light-passes.js', import.meta.url));
 // pass indices as in light-passes.js (PASS)
-const LP = { ENV: 4, BG: 5, EMISSION: 6, DIFFUSE: 7, DIRECT_EMISSION: 10, DIRECT_BG: 11, SHADOW: 12, TRANSPARENCY: 13, SLOTS: 4 };
+const LP = { ENV: 4, BG: 5, EMISSION: 6, DIFFUSE: 7, DIRECT_EMISSION: 10, DIRECT_BG: 11, SHADOW: 12, TRANSPARENCY: 13, CAUSTICS: 14, SLOTS: 4 };
 // the share of the background a contribution of it carries (transparency pass – alpha = 1 − the sum)
 const lpT = (tab, value) => gate('passes', `
 ${tab}if ( lpOn ) {
@@ -812,6 +812,8 @@ ${tab}}`) + lpT(tab, 'scShadow * scSurf.z * ( 1.0 - scSurf.x ) * throughputColor
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * ${ __GX.glow }, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * emission, bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
       wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * mbGlow * ( 1.0 - mbFresnel ), bounce ), 0.0 );', `${LP.EMISSION}u`, emission);
+      // the photons' light on a surface (rindr-caustics): the lobes of its evaluation just before
+      wrap('resultColor += vec4f( ${ clampPathContributionFunc }( throughputColor * caEval.color * caE, bounce + 1u ), 0.0 );', `${LP.CAUSTICS}u`, { directW: LP_LAST_LOBES });
       // light samples of the walks, the relit Gaussians and the surfaces: the pass of the light sampleLight picked (read
       // right away – nothing between calls it again); kinds: the medium's light sample as refraction (the path entered it
       // through a surface), volumes and Gaussians diffuse, a surface by the lobes toward the light

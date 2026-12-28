@@ -3504,6 +3504,8 @@
         "pass": {
             "environment": "Umgebung (HDRI)",
             "background": "Hintergrund",
+            "caustics": "Kaustik",
+            "beams": "Strahlen in der Luft",
             "emission": "Eigenleuchten",
             "diffuse": "Diffus",
             "reflection": "Spiegelung",

@@ -125,6 +125,40 @@ export const FISHEYE_RAY = wgslTagFn/* wgsl */`
     }
 `;
 
+/** Side of a cube face whose pixels are about as dense as the fisheye picture's in its centre (height: its pixels) */
+export function fisheyeFaceSize(height) {
+    // centre: dθ/dpixel = k·tan(limit/2) / (half height in pixels); a face has 90° over its width
+    const perPixel = U.k.value * TAN_LIMIT / (height / 2);
+    return Math.min(2048, Math.max(256, Math.ceil(Math.PI / 2 / perPixel / 64) * 64));
+}
+
+/** draw(faceCamera) into each face of the cube camera's target, seen from the camera's position (the render target is left
+ *  set). shadowLights: their shadow maps are rendered only for the first face (they do not depend on the camera) */
+export function drawCubeFaces(renderer, camera, cubeCamera, draw, shadowLights = []) {
+    if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {
+        cubeCamera.coordinateSystem = renderer.coordinateSystem;
+        cubeCamera.updateCoordinateSystem();
+    }
+    camera.updateMatrixWorld();
+    cubeCamera.position.setFromMatrixPosition(camera.matrixWorld);
+    cubeCamera.updateMatrixWorld(true);
+    for (const face of cubeCamera.children) {
+        if (face.near !== camera.near || face.far !== camera.far) {
+            face.near = camera.near;
+            face.far = camera.far;
+            face.updateProjectionMatrix();
+        }
+        face.layers.mask = camera.layers.mask;
+    }
+    const shadows = shadowLights.filter(l => l.castShadow && l.shadow?.autoUpdate);
+    cubeCamera.children.forEach((face, i) => {
+        if (i === 1) shadows.forEach(l => { l.shadow.autoUpdate = false; });
+        renderer.setRenderTarget(cubeCamera.renderTarget, i);
+        draw(face);
+    });
+    shadows.forEach(l => { l.shadow.autoUpdate = true; });
+}
+
 // Raster fisheye like drei <Fisheye>: six 90° views into a cube render target, then a full-screen quad looks up
 // each pixel's fisheye direction. render(…, draw) calls draw(faceCamera) per cube face (scene, section caps,
 // contact shadow, highlight mask, gizmo – everything that is drawn with the camera).
@@ -175,9 +209,7 @@ export class RasterFisheye {
 
     _resize(renderer) {
         renderer.getDrawingBufferSize(this._size);
-        // centre: dθ/dpixel = k·tan(limit/2) / (half height in pixels); a face has 90° over its width
-        const perPixel = U.k.value * TAN_LIMIT / (this._size.y / 2);
-        const size = Math.min(2048, Math.max(256, Math.ceil(Math.PI / 2 / perPixel / 64) * 64));
+        const size = fisheyeFaceSize(this._size.y);
         // new target: setSize() does not resize the GPU texture of a CubeRenderTarget (stays at the old size)
         if (this.target.width !== size) {
             this.target.dispose();
@@ -194,39 +226,19 @@ export class RasterFisheye {
      */
     render(renderer, camera, draw, { overlay = false, shadowLights = [] } = {}) {
         this._resize(renderer);
-        const { cubeCamera, target } = this;
-        if (cubeCamera.coordinateSystem !== renderer.coordinateSystem) {
-            cubeCamera.coordinateSystem = renderer.coordinateSystem;
-            cubeCamera.updateCoordinateSystem();
-        }
-        camera.updateMatrixWorld();
-        cubeCamera.position.setFromMatrixPosition(camera.matrixWorld);
-        cubeCamera.updateMatrixWorld(true);
-        for (const face of cubeCamera.children) {
-            if (face.near !== camera.near || face.far !== camera.far) {
-                face.near = camera.near;
-                face.far = camera.far;
-                face.updateProjectionMatrix();
-            }
-            face.layers.mask = camera.layers.mask;
-        }
         const prev = {
             target: renderer.getRenderTarget(), face: renderer.getActiveCubeFace(), mip: renderer.getActiveMipmapLevel(),
             clearColor: renderer.getClearColor(new THREE.Color()), clearAlpha: renderer.getClearAlpha(), autoClear: renderer.autoClear,
         };
-        const shadows = shadowLights.filter(l => l.castShadow && l.shadow?.autoUpdate);
         // overlay: transparent faces (the clear of render() with autoClear did not keep alpha 0)
         if (overlay) {
             renderer.setClearColor(0x000000, 0);
             renderer.autoClear = false;
         }
-        cubeCamera.children.forEach((face, i) => {
-            if (i === 1) shadows.forEach(l => { l.shadow.autoUpdate = false; });
-            renderer.setRenderTarget(target, i);
+        drawCubeFaces(renderer, camera, this.cubeCamera, face => {
             if (overlay) renderer.clear();
             draw(face);
-        });
-        shadows.forEach(l => { l.shadow.autoUpdate = true; });
+        }, shadowLights);
         if (overlay) renderer.setClearColor(prev.clearColor, prev.clearAlpha);
         renderer.setRenderTarget(prev.target, prev.face, prev.mip);
         this.rotation.value.extractRotation(camera.matrixWorld);

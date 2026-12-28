@@ -337,7 +337,7 @@ export class PathTracingView {
     hold() {
         this._holds = (this._holds || 0) + 1;
         let released = false;
-        return () => { if (!released) { released = true; this._holds--; } };
+        return () => { if (!released) { released = true; this._holds--; this._handOver(); } };   // (its picture finished: no further frame would hand it over)
     }
 
     /** the engine may not go to another view now (held, or a bucket / light pass compile running) */
@@ -503,6 +503,8 @@ export class PathTracingView {
             // light passes: each pass is denoised instead of the image (the mix is made of them)
             if (view.lightMix) { view._denoiseLightMix(); return denoiser.texture; }
             if (denoiser.complete || denoiser.running || denoiser._failed) return denoiser.texture;
+            // the finished picture is still coming from the program (_finishAccelerated)
+            if (view._accelerator()?.busy) return denoiser.texture;
             // a picture for a file: started by the next frame, which it holds (holdsFrame) – the image chain's targets at
             // the picture's size are freed before the guides and the network take their memory
             if (view.exportPicture) { view._denoiseQueued = target; return denoiser.texture; }
@@ -1121,6 +1123,7 @@ export class PathTracingView {
             setBucketRegion(region);
             backend.setSize(w, h);
             backend.maxSamples = samples;
+            await this.prepareCaustics({ signal });   // (a client's page has no render loop that would trace the photons)
             // the kernel variant with the passes (or back to the normal one) – a new node: compiled asynchronously
             // the first time (the loop below waits)
             this._usePassKernel(!!passes);
@@ -1427,6 +1430,7 @@ export class PathTracingView {
         // the samples of this picture went to the accelerator, its first picture not back yet: the browser's output is still
         // empty – the raster view covers it (else black for a moment after every restart)
         const accelCover = !!accel && this._accelRestart === this._restarts && this._accelPulled !== this._restarts && !this._motion;
+        if (accel) this._finishAccelerated(accel, pt);
         // (not while orbiting: the browser traces those frames itself – waiting showed its empty picture for a frame)
         if (accel?.busy && !this._motion) {
             pt.pause = true;
@@ -1903,6 +1907,18 @@ export class PathTracingView {
         }, () => { this._accelPulled = restart; /* lost: lostListeners restart */ });
     }
 
+    // All samples there (known from the counts, frames after the last round): the finished picture from the program before
+    // the denoiser starts – else it took the last intermediate one (up to PULL_MS old, or only the first tile)
+    _finishAccelerated(accel, pt) {
+        if (accel.busy || this._motion || !(pt.maxSamples > 0) || !(pt._lastSampleCounts?.min >= pt.maxSamples)) return;
+        const output = this.renderer.backend.get(pt._pathTracer.outputTarget)?.texture, restart = this._restarts;
+        if (!output || !accel.newer(output) || this._accelFinal === restart) return;
+        accel.bringBack().catch(() => {}).then(() => {   // (lost: lostListeners restart)
+            this._accelPulled = restart;
+            if (accel.newer(output)) this._accelFinal = restart;   // could not be read: on with what is here
+        });
+    }
+
     /** the accelerator holds the up-to-date output (buckets: read there) */
     _acceleratedOutput(texture) {
         const accel = getAccelerator(), gpu = this.renderer.backend.get(texture)?.texture;
@@ -2009,6 +2025,7 @@ export class PathTracingView {
     // (with the photons in step over all samples it ended at 43 % of them); the GPU time in all is the same either way.
     // Behind: frames with photons only (two batches, true = no sample this frame).
     _traceCaustics(pt) {
+        if (this._injected === this._restarts) return false;   // (a picture from buckets: switching the lookup would restart it)
         const on = this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics');
         const k = on ? this._causticsKernel() : null;
         const ready = !!k?.ready && k.prepare({ pathTracer: pt, env: this._envSum, version: this._causticsVersion,
@@ -2020,7 +2037,8 @@ export class PathTracingView {
         const target = this._causticsTarget();
         if (!ready || k.photons >= target || this._isDone() || this._motion) return false;   // (orbiting: frame rate first)
         k.trace(this.renderer, Math.min(k.batch, target - k.photons));
-        const behind = this._causticsLead() < 0;
+        // (with the HQ accelerator all photons first: it gets their table – tens of MB – once instead of with every frame)
+        const behind = this._causticsLead() < 0 || (!!this._accelerator()?.usable && k.photons < target);
         if (behind && k.photons < target) k.trace(this.renderer, Math.min(k.batch, target - k.photons));
         return behind;
     }
@@ -2028,16 +2046,56 @@ export class PathTracingView {
     // Glowing meshes (emitters.js): the table of their triangles for the caustics' photons (as lights the library samples
     // them itself) – rebuilt when the scene data, transforms, materials or lights changed (the same version as the
     // caustics); a change restarts the picture.
-    _updateEmitters(pt) {
+    _updateEmitters(pt, restart = true) {
+        if (restart && this._injected === this._restarts) return;
         const need = this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics');
         if (!need) {
-            if (EMITTERS.count.value !== 0) { EMITTERS.count.value = 0; this._emittersVersion = -1; pt.reset(); }
+            if (EMITTERS.count.value !== 0) { EMITTERS.count.value = 0; this._emittersVersion = -1; if (restart) pt.reset(); }
             return;
         }
         if (this._emittersVersion === this._causticsVersion) return;
         this._emittersVersion = this._causticsVersion;
         (this._emitters ??= new EmitterTable()).update(pt.scene);
-        pt.reset();
+        if (restart) pt.reset();
+    }
+
+    /**
+     * The caustics for a picture outside the render loop, which otherwise prepares and traces them frame by frame
+     * (_traceCaustics): photon kernel compiled, casters and lights taken over, CAUSTICS.on. Before a bucket all photons
+     * (the first bucket of a scene waits for them, the others find them); photons = false: before a picture from buckets is
+     * injected – only the source of the light beams. The caller restarts the picture (renderRegion, injectImage).
+     */
+    async prepareCaustics({ photons = true, signal } = {}) {
+        const pt = this.pathTracer, device = this.renderer.backend.device;
+        const check = () => { if (signal?.aborted) throw new DOMException('Bucket aborted', 'AbortError'); };
+        this.onUse?.();
+        this._updateEmitters(pt, false);
+        let k = null;
+        if (this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics')) {
+            // (compiled within seconds; should that fail, the picture goes on without – transparent glass shadows)
+            for (let i = 0; i < 4000 && !(k = this._causticsKernel()); i++) { check(); await new Promise(resolve => setTimeout(resolve, 15)); this.onUse?.(); }
+        }
+        const take = () => {
+            this.onUse?.();   // other players drew meanwhile
+            const ready = !!k?.ready && k.prepare({ pathTracer: pt, env: this._envSum, version: this._causticsVersion, emitters: this._emitters?.info ? this._emitters : null });
+            CAUSTICS.on.value = ready ? 1 : 0;
+            return ready;
+        };
+        if (!take() || !photons) return;
+        const target = this._causticsTarget(), budget = PATHTRACING.frameTargetMs * (this.gpuCautious ? 0.5 : 1);
+        while (k.photons < target) {
+            // one batch on the GPU at a time, sized by the time it took
+            while (k.photons < target) {
+                check();
+                const t0 = performance.now();
+                k.trace(this.renderer, Math.min(k.batch, target - k.photons));
+                await device.queue.onSubmittedWorkDone();
+                k.adapt(performance.now() - t0, budget);
+                if (!take()) return;   // (table too full: larger cells, the photons start over)
+            }
+            await k.checkedFill(this.renderer);
+            if (!take()) return;
+        }
     }
 
     // photons of the caustics per picture (glassShadow.photons in millions), 0 = off
@@ -2109,8 +2167,8 @@ export class PathTracingView {
         return null;
     }
 
-    /** the beams' kernel compiling (an export waits for it) */
-    get beamsPending() { return this.glassShadow.beams > 0 && !!this.owner && !!this._caustics?.beamCompiling; }
+    /** light beams belong to the picture (a file waits until they are drawn – viewer.js beamsBusy) */
+    get beamsWanted() { return this.glassShadow.beams > 0 && this.owner && this.ready && CAUSTICS.on.value === 1 && !!this._caustics?.ready; }
 
     // a camera change pending (restartCamera) taken over – true if there was one
     _applyCamera() {

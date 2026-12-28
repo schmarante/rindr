@@ -1042,15 +1042,21 @@ export class CausticsKernel {
     // Before that: cells of twice the side and the photons once more.
     _checkFill(renderer) {
         if (this._reading) return;
-        this._reading = true;
         const run = this._run;
-        renderer.getArrayBufferAsync(this.buffer, null, this.slots * 16, 4).then(data => {
+        this._reading = renderer.getArrayBufferAsync(this.buffer, null, this.slots * 16, 4).then(data => {
             const fill = new Uint32Array(data)[0] / this.slots;
             if (run !== this._run || this._regrow || fill <= FILL_MAX) return;
             this.grow *= 2;
             this._regrow = true;
             debugLog(`[Caustics] ${(fill * 100).toFixed(0)} % of the cells in use after ${(this.photons / 1e6).toFixed(0)} million photons – cells × ${this.grow}`);
-        }).catch(() => {}).finally(() => { this._reading = false; });
+        }).catch(() => {}).finally(() => { this._reading = null; });
+    }
+
+    /** the table's fill known for all photons traced so far – prepare() says whether they start over in larger cells */
+    async checkedFill(renderer) {
+        await this._reading;
+        this._checkFill(renderer);
+        await this._reading;
     }
 
     /** the ways of `beamPhotons` new photons through the air (light-beams.js) */

@@ -420,8 +420,7 @@ Light/dark as Windows ("app mode", `AppsUseLightTheme`; `native/theme.cpp`): tit
 via `WM_SETTINGCHANGE` "ImmersiveColorSet", the menu in the notification area reads the setting when opened.
 The last closed window ends the program. `--service`: only the accelerator (normal browser tab with the
 setting), without window – icon in the notification area with "Quit" (`native/tray.cpp`). With `?native` the page tries to connect for up to 8 s (the exe starts in parallel). Linux has no
-accelerator (the starter there only the roles, above "Linux starter"; possible route: kernel via Tint → SPIR-V, Vulkan with
-ray query). Expansion stages: (1) local ✓, (2) remote engine uses it (exe with engine link: `&native` ✓, untested on
+accelerator yet (the starter there only the roles, above "Linux starter"; plan: "HQ accelerator for Linux" below). Expansion stages: (1) local ✓, (2) remote engine uses it (exe with engine link: `&native` ✓, untested on
 two computers); open (3) render slave with prepared scene data over the network, (4) Linux (Vulkan).
 - Split: the page stays the brain (scene, materials, kernel WGSL, image chain, denoiser); the exe is a
   small remote GPU behind a WebSocket on 127.0.0.1 (ports 39821–39824, `service::PORTS`; 47821 could not be bound on the
@@ -468,7 +467,10 @@ two computers); open (3) render slave with prepared scene data over the network,
   exe's data (adaptive counters).
 - Image: after every round (frame) `endRound`, at most 2 rounds in flight; the intermediate image comes back as Float16 into the
   output texture (every 250 ms, less often if it takes long – at most ~20 % of the time), after the last sample
-  exactly, including everything that is newer there (then denoiser as usual). While rounds/fetching back are running, `render()`
+  exactly, including everything that is newer there (then denoiser as usual). The path tracer learns that the samples are
+  complete only from the counts, frames after the last round: `_finishAccelerated` → `bringBack()` then fetches the
+  finished picture, the denoiser waits (`busy`) – else it took the last intermediate picture. Caustics: all photons before
+  the first sample (`_traceCaustics`) – their table (tens of MB) goes over once instead of with every frame. While rounds/fetching back are running, `render()`
   only shows the image (`pt.pause`) – not while orbiting (there the browser computes itself; waiting showed its still empty
   motion image for one tick: black flash). After a restart the raster view covers the image until the exe's first image is
   back (`accelCover`; the first fetch back immediately after the first round – `soon`); an intermediate image that only arrives after
@@ -537,6 +539,42 @@ two computers); open (3) render slave with prepared scene data over the network,
     | Gaussians (volume) | 21.7 | 27.6 | 1.3× | 0.03 % |
     | Wool (16 samples until done) | 124 s | 88 s | 1.4× | 0.04 % |
     | Hair (`hair-badger`) | 3.5 | 5.1 | 1.5× | 1.2 % |
+
+**HQ accelerator for Linux (planned, nothing built).** Goal: `clients/linux` offers the same service as the exe; the page
+stays as it is (same protocol, `accelerator.js` over the WebSocket).
+- **Why it is worth it:** the browser's WebGPU has no hardware ray tracing on any system – the graphics card's ray tracing
+  cores lie idle there. Vulkan offers them as `VK_KHR_ray_query` (NVIDIA from RTX 20, AMD from RX 6000, Intel Arc); without
+  the extension the service answers `rayTracing: false` and the browser renders itself, as today.
+- **Kernel route:** WGSL → Tint → HLSL → the RT patch of `kernel.cpp` → DXC with `-spirv` (DXC translates `RayQuery` to
+  `SPV_KHR_ray_query`) → Vulkan. The patch, the scene layout (`RtLayout`) and the cache format are thus shared with
+  Windows, one place to maintain. Second choice, if DXC's SPIR-V fails on the megakernel: Tint's GLSL writer + the patch in
+  GLSL (`GL_EXT_ray_query`) + glslang. Rejected: Tint → SPIR-V directly – WGSL has no ray query, the patch would have to work
+  on SPIR-V binaries.
+- **Differences to D3D12 to watch:** registers → descriptor bindings (`-fvk-*-shift`, sets per WebGPU group); buffer and
+  image barriers instead of states; acceleration structures need buffer device addresses; the flags the patch relies on
+  exist (`NO_DUPLICATE_ANY_HIT_INVOCATION`, `TRIANGLE_FACING_CULL_DISABLE`, opaque per instance).
+- **Program:** a small native binary `rindr-accel` (C++17, Vulkan loader, no window) that `rindr-render.py` starts and ends;
+  the starter stays Python and works without it. Opened pages get `&native`.
+- **Stages**, each with a result of its own:
+  1. *Proof (decides about everything else):* build Tint for Linux, translate a recorded megakernel through the route, create
+     the Vulkan pipeline with ray query. Stop or switch to the second choice if the driver rejects it or the compile takes
+     far longer than under Windows (Tint 0.6 s + DXC 7 s).
+  2. *Shared code:* `kernel.cpp`, `service.cpp`, `json.h` free of `windows.h` (process start, temp and cache folder, SHA-256,
+     file stamps behind a small platform header); `ws.cpp` on POSIX sockets. The exe must render pixel-identically afterwards.
+  3. *`gpu_vk.cpp`* behind the interface of `gpu.h`: resources, copies, read-backs, dispatches, timestamps – first with the
+     kernel's own BVH code (`RINDR_RT=0`), picture against the browser's.
+  4. *Ray tracing:* BLAS/TLAS from the scene's BVH buffers (the parsing of `buildRt` shared), then speed against the browser.
+  5. *Packaging:* build script, binary with Tint and DXC for x86-64, licences, README; same graphics card as the browser
+     (computers with two).
+- **Open questions:** gain on Linux (measured only after stage 4); transfer – a browser window offers no shared memory
+  here, the WebSocket brings 60–75 MB/s (scene of 200 MB ≈ 3 s, once per scene); the scene lies in graphics memory twice, as with
+  the exe; AMD and Intel need testers.
+- Known so far: development computer (RTX 3070 Ti, Vulkan 1.4) reports `rayQuery`, acceleration structures and all
+  limits needed; Tint and DXC are not installed there.
+- **How to check without the exe:** a stand-in for the service inside the page (WebSocket replaced, the protocol on a second
+  WebGPU device of an iframe, whose prototypes carry no hooks) runs the whole page side – hand-over, forwarded dispatches,
+  read-backs. Checked with it: caustics and beams, also after a light change, and a render client with it – against the browser's own
+  picture RMSE 0.2 %. It says nothing about Tint, DXC and the ray tracing patch of the exe.
 
     (Sample scene, edges, glass, hair with the finished state; the others before `-Gis` – that costs
     5–8 % on simple scenes: sample scene without `-Gis` 65–66, edges 96 samples/s.)

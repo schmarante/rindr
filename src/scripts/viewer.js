@@ -4748,7 +4748,15 @@ export async function createPlayer(options = {}) {
     // Transparent PNG: the two matte passes (black, grey background) leave the path tracer without the view's background – the
     // view's finished HQ image is kept beforehand and put back afterwards (user: "two passes for the PNG and then once more for
     // the viewport makes no sense"); started from another mode there is no HQ image to show: back to that mode instead.
-    async function exportImage(transparent, onProgress, isOpen, size = 1, samples = 0) {
+    function exportImage(...args) { return withEngine(() => exportImageNow(...args)); }
+    // Several HQ players on a page: a render's player gets the page's engine (waiting for another player's render) and keeps
+    // it until its picture is there – else the waiting players took it from each other and no render ever finished
+    async function withEngine(job) {
+        while (!pathTracing.claim({ force: true })) await new Promise(resolve => setTimeout(resolve, 100));
+        const release = pathTracing.hold();
+        try { return await job(); } finally { release(); }
+    }
+    async function exportImageNow(transparent, onProgress, isOpen, size = 1, samples = 0) {
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
         // the picture of an earlier render still in the view (holdRenderView): this one starts from the same mode – and its
@@ -4977,6 +4985,8 @@ export async function createPlayer(options = {}) {
         // glow pixels with alpha 0 (and round the others)
         return encodePng(C, w, h);
     }
+    // light beams of the picture (light-beams.js) not finished: their kernel compiling, frames missing in the average
+    const beamsBusy = () => pathTracing.beamsWanted && (!lens.beams.source || lens.beams.busy);
     // current view: Default/Basic immediately, HQ only once the image is finished (denoised); isOpen: the
     // asking window is still open (otherwise cancelled)
     const waitForImage = (onProgress, isOpen) => new Promise((resolve, reject) => {
@@ -4985,7 +4995,7 @@ export async function createPlayer(options = {}) {
             const tick = () => {
                 if (!isOpen()) return reject(new Error(t('viewer.ki.dialogClosed')));
                 const st = pathTracing.getStatus();
-                if (st.phase === 'done' && !lens.beams.busy && !pathTracing.beamsPending) return resolve();   // (the light beams averaged too)
+                if (st.phase === 'done' && !beamsBusy()) return resolve();
                 if (st.phase === 'error') return reject(new Error(st.error || t('viewer.ki.ptError')));
                 if (st.phase === 'suspended') return reject(new Error(t('viewer.ki.sectionActive')));
                 const phase = { bvh: 'bvh', compiling: 'bvh', rendering: 'rendering', 'denoise-loading': 'denoiseLoading', denoising: 'denoising', preview: 'moving', motion: 'moving' }[st.phase] || 'waiting';
@@ -8310,7 +8320,8 @@ export async function createPlayer(options = {}) {
         // HDR image; only depth of field stays HQ (a raster approximation deviated too much from path tracing)
         // light beams behind glass (light-beams.js): HQ with caustics only
         const beamsOn = viewMode === 'hq' && pathTracing.enabled && pathTracing.glassShadow.mode === 'caustics' && pathTracing.glassShadow.beams > 0;
-        lens.setBeams(beamsOn ? pathTracing.glassShadow.beams : 0, beamsOn ? pathTracing.beamSource : null);
+        // (the engine at another player of the page: the picture with its beams stays)
+        lens.setBeams(beamsOn ? pathTracing.glassShadow.beams : 0, !beamsOn ? null : pathTracing.owner ? pathTracing.beamSource : undefined);
         const post = lens.active;
         // three.js' frame buffer target (its output pass) multisampled like the canvas – single-sampled for a path traced
         // picture for a file (see frameBufferTarget)
@@ -8987,7 +8998,8 @@ export async function createPlayer(options = {}) {
     // every worker sets the plain background for its buckets); the clients keep the scene for the second pass (keepScene),
     // the first pass' picture shows behind its missing buckets. Each pass is injected and denoised here, captured, then
     // composeMatte as locally; afterwards the view's HQ image comes back (or the mode it started from).
-    async function renderDistributedImage(size, samples, transparent = false) {
+    function renderDistributedImage(...args) { return withEngine(() => renderDistributedImageNow(...args)); }
+    async function renderDistributedImageNow(size, samples, transparent = false) {
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
         const mode = viewMode;
@@ -9019,9 +9031,11 @@ export async function createPlayer(options = {}) {
                 check();
                 preview = image;
                 if (distPass) distPass.rendered = true;
+                await pathTracing.prepareCaustics({ photons: false });
                 await pathTracing.injectImage(image.data, image.width, image.height, samples);
                 pathTracing.holdKernel = false;   // should it restart after all, it renders the picture itself rather than wait
                 endDistributedView();
+                if (pathTracing.beamsWanted) { await nextFrame(); await nextFrame(); }   // the beams at the picture's size
                 await waitForImage(() => {}, () => !render.cancelled);   // denoised – the status shows it (pass segments: purple)
                 pathTracing.holdKernel = true;
                 if (!transparent) { outcome = 'done'; return await exportFrame(); }
@@ -9065,7 +9079,8 @@ export async function createPlayer(options = {}) {
     // rendered picture with its background is injected again – the view keeps the render like after an opaque export.
     let lightMix = null;      // LightMix (reused; its textures live as long as its picture is shown)
     let passMix = null;       // the mix receiving a running job's passes
-    async function renderLightPasses(size, samples, distributed, format) {
+    function renderLightPasses(...args) { return withEngine(() => renderLightPassesNow(...args)); }
+    async function renderLightPassesNow(size, samples, distributed, format) {
         const matte = format === 'png';
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
@@ -9107,6 +9122,7 @@ export async function createPlayer(options = {}) {
                 ...(distributed ? {} : { bucketSize: Math.min(Math.max(local, 128), 512) }) });
             passMix = null;
             if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
+            await pathTracing.prepareCaustics({ photons: false });
             await pathTracing.injectImage(image.data, image.width, image.height, samples);
             pathTracing.holdKernel = false;   // as renderDistributedImage
             pathTracing.setLightMix(lightMix);
@@ -9121,6 +9137,12 @@ export async function createPlayer(options = {}) {
                 const st = pathTracing.getStatus();
                 if (st.phase === 'error') throw new Error(st.error || t('viewer.ki.ptError'));
                 await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            // … and the light beams averaged: they lie over the mix, the file gets them as a layer of their own
+            await nextFrame(); await nextFrame();
+            while (beamsBusy() && pathTracing.getStatus().phase !== 'error') {
+                if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
+                await nextFrame();
             }
             if (!matte) return await encodeLayered(lightMix, format, (text, p) => { render.saving = { text, p }; });
             render.saving = { text: t('render.saving.compose'), p: 0 };
@@ -9180,7 +9202,7 @@ export async function createPlayer(options = {}) {
         const FORMAT = format.toUpperCase();
         onStatus?.(t('render.saving.helpers'), 0);
         const [{ encodeLightMix }, helpers] = await Promise.all([import('./light-mix-export.js'), pathTracing.helperPasses(mix.width, mix.height)]);
-        return encodeLightMix(mix, helpers, renderer, format, (p, step) => onStatus?.(
+        return encodeLightMix(mix, helpers, pathTracing.beamsWanted ? lens.beams : null, renderer, format, (p, step) => onStatus?.(
             step?.name ? t('render.saving.layer', { format: FORMAT, name: step.name, n: step.n, total: step.total })
                 : step?.merged ? t('render.saving.merged', { format: FORMAT }) : t('render.saving.writing', { format: FORMAT }), p));
     }

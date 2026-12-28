@@ -3504,6 +3504,8 @@
         "pass": {
             "environment": "Environment (HDRI)",
             "background": "Background",
+            "caustics": "Caustics",
+            "beams": "Beams in the air",
             "emission": "Emission",
             "diffuse": "Diffuse",
             "reflection": "Reflection",

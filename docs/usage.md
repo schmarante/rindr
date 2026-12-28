@@ -57,8 +57,8 @@ The teapot in the bottom bar opens the render window: size (up to 8192 px on the
 less), samples, format and transparent background. A frame in the view shows what the picture contains.
 
 - **PNG / JPG** – the finished image.
-- **EXR / PSD** – one layer per light source, light type and shadow, plus helper passes (alpha, depth, normals, albedo, object
-  and material ID). The light source layers add up to the image.
+- **EXR / PSD** – one layer per light source, light type and shadow, caustics and light beams in the air as layers of their own, plus helper passes (alpha, depth, normals, albedo, object
+  and material ID). The light source layers, caustics and beams add up to the image.
 - **Render distributed** – other computers render along, see [Network rendering](network-rendering.md).
 
 ## AI rendering

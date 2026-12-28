@@ -24,7 +24,7 @@ Drop a CAD model, a mesh, a BIM file or a Gaussian splat into the window and get
 - **Lighting** – HDRI environments (drop your own .hdr/.exr into the window) with a flattened ground dome, shadow catcher and contact shadows, ground reflections and rain puddles; an **HDRI editor** for your own procedural environments with sun & sky and movable light pins.
 - **Camera like a real lens** – depth of field with bokeh blades, fisheye up to 240°, bloom, glare, lens flare and **volumetric god rays**; style filters from pixel art and scanlines to sketch and ASCII.
 - **Distributed rendering** – other computers in your local network render along (paired via link and code, peer-to-peer), buckets labelled per computer ([Network rendering](docs/network-rendering.md)).
-- **Output** – image export (incl. transparent PNG), **light passes** per light source and light type plus helper passes (alpha, depth, normals, albedo, IDs) as layered **EXR** or **PSD**, save/load whole scenes, the scene as **GLB** (models with materials and textures in one glTF file), and **AI rendering**: send the frame plus your material names to an image model for a photoreal take.
+- **Output** – image export (incl. transparent PNG), **light passes** per light source and light type, caustics and light beams plus helper passes (alpha, depth, normals, albedo, IDs) as layered **EXR** or **PSD**, save/load whole scenes, the scene as **GLB** (models with materials and textures in one glTF file), and **AI rendering**: send the frame plus your material names to an image model for a photoreal take.
 - **Embeddable** – as `<rindr-player>` in your own pages: attributes, methods and events, several players per page ([Embedding](docs/player/README.md)).
 - English and German UI.
 
