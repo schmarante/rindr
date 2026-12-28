@@ -10,7 +10,7 @@
 //    rises above the pixel's tangent plane within the radius (own implementation of the usual normal-oriented
 //    obscurance estimate); the disc is rotated in a 4×4 pattern
 // 3. depth-aware 4×4 blur (removes the pattern) → occlusion + depth
-// 4. materials: `renderer.contextNode` with `getAO` (three.js' hook into NodeMaterial.setupAmbientOcclusion) –
+// 4. materials: `renderer.contextNode` with `ao` (three.js multiplies it in NodeMaterial.setupAmbientOcclusion) –
 //    set once at the start, so there is one shader per material as before; a uniform switches it on only for the
 //    main render of a frame (cube faces of the fisheye, shadow maps, capture passes see 1 = no change). Receivers:
 //    lit standard/physical materials that are opaque – not transparent, transmissive, toon, flat or soap (all part
@@ -201,12 +201,9 @@ export class RasterAO {
         if (!this.supported || shared.installed) return;   // once for the page (the first player's)
         shared.installed = true;
         const value = this.value;
-        this.renderer.contextNode = context({
-            getAO: (input, { material }) => {
-                if (!receives(material)) return input;
-                return input !== null ? input.mul(value) : value;
-            },
-        });
+        // per material: the node is built with each one – where nothing is received it is the constant 1
+        const ao = Fn(builder => (receives(builder.material) ? value : float(1)))();
+        this.renderer.contextNode = context({ ao });
     }
 
     /** Wanted at all? (setting, backend) */

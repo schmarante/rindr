@@ -1,12 +1,8 @@
-// renderer.compileAsync() that compiles for the renderer state at the time of the call.
+// The one place to call renderer.compileAsync() from – compiles for the renderer state at the time of the call.
 //
-// three.js r186 collected the objects synchronously, then built their nodes one by one between frames – reading the
-// renderer's state at that later moment (render target → MRT/output branch, getMRT(), tone mapping): called inside a
-// pass setup (denoiser albedo/normal MRT, lens target, material thumbnails) and restored right after, the later builds
-// saw another state – wrong shaders for the context ("Color target has no corresponding fragment stage output"). This
-// module recorded the state per render context and built such objects under it.
-// three.js r187 does the same itself (Renderer.compileAsync: a state snapshot per queued item, reapplied whenever
-// precompilation continues; pipelines compile in parallel) – what is left is the one place to call it from.
+// three.js (r188) collects the objects synchronously, keeps the state (target, MRT, context) per queued item and builds
+// each item in one go under it; pipelines compile in parallel. A pass may set its target, call this and restore the target
+// right away, several passes in a row (notes/rendering.md).
 
 /** renderer.compileAsync(scene, camera) for the current renderer state (target, MRT). `scene` may also be a single
  *  object of `targetScene` – only its subtree is compiled, lights and cache keys come from `targetScene`. */

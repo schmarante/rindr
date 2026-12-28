@@ -11,11 +11,12 @@
 // the settings (samples, resolution, …) are only stored.
 // Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile); the environment's
 // importance-sampling table the library builds on the GPU.
-import { HalfFloatType, Matrix4, RenderTarget, Vector2, Vector3 } from 'three/webgpu';
+import { GPUTimer, HalfFloatType, Matrix4, RenderTarget, Vector2, Vector3 } from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
 import { KuwaharaFilter } from './kuwahara.js';
 import { MotionDenoiser } from './motion-denoise.js';
 import { MotionUpscaler } from './motion-upscale.js';
+import { FsrUpscale } from './fsr-upscale.js';
 import { ImageFade } from './image-fade.js';
 import { fisheyeParams } from './fisheye.js';
 import { PT_MOTION } from './pt-motion.js';
@@ -70,7 +71,7 @@ const engine = {
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
 const SHARED = ['_loading', '_loadDenoiser', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
-    '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_megakernel', '_denoisePrep', '_motionPrep',
+    '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_timings', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
     'denoiseLoading'];
 
@@ -412,7 +413,7 @@ export class PathTracingView {
     // the engine's parts, once per page – set up with this view's settings (the view that loaded first: the owner then;
     // another owner meanwhile gets its own applied right after). Every hook into the parts acts for the view owning the
     // engine at that moment (engine.owner), not for the one creating them.
-    _create({ WebGPUPathTracer, OIDNDenoiser, FSRUpscaler }, { loadDenoiser }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
+    _create({ WebGPUPathTracer, OIDNDenoiser }, { loadDenoiser }, { Upscaler }, { GuideKernel }, { RindrShadingModel }) {
         const t0 = performance.now();
         const s = this._settings;
         const owner = () => engine.owner ?? this;
@@ -434,9 +435,8 @@ export class PathTracingView {
         pt.renderDelay = 0;
         pt.fadeDuration = 0;
         // frame budget and preview size are RINDR's own (_adapt from the GPU time of the dispatches, _readTimestamps);
-        // the library would otherwise adapt both itself. Its timing is off too: it resolves the compute timestamps
-        // itself when the renderer tracks them – the two readers would take each other's queries (every backend it
-        // creates – useMegakernel makes a new one)
+        // the library would otherwise adapt both itself. Its timing is off too: a timer over the whole update puts
+        // queries on every pass in it (every backend it creates – useMegakernel makes a new one)
         pt.adaptiveFrameBudget = false;
         const untimed = () => { pt._pathTracer.canMeasureFrameTime = () => false; };
         untimed();
@@ -451,7 +451,7 @@ export class PathTracingView {
             // its albedo / normal in the megakernel then (0.0.28)
             useAuxiliaryBuffers: false,
         });
-        const fsr = engine.upscaler = new FSRUpscaler({ Upscaler });
+        const fsr = engine.upscaler = new FsrUpscale({ Upscaler });
         fsr.sharpness = s.sharpness;
         engine.kuwahara = new KuwaharaFilter(renderer, PATHTRACING.kuwahara);
         engine.motionDenoiser = new MotionDenoiser(renderer, PATHTRACING.denoiseMotion);
@@ -1469,15 +1469,26 @@ export class PathTracingView {
         return true;
     }
 
-    // GPU time of the path tracer's dispatches from timestamp queries – compute passes only (render passes untouched):
-    // three.js tracks per pass with trackTimestamp; the queue (onSubmittedWorkDone) measured latency incl. presenting,
-    // not GPU work. Without the 'timestamp-query' feature the budget stays at PATHTRACING.startFrameBudget.
+    // GPU time of the path tracer's dispatches – of the kernels that steer the budget only (the megakernel, the photon
+    // kernel), each compute pass of them on its own: three.js' GPUTimer around the start of the pass (it writes its queries
+    // there and is read back with the frame). The queue (onSubmittedWorkDone) measured latency incl. presenting, not GPU
+    // work. Without the 'timestamp-query' feature the budget stays at PATHTRACING.startFrameBudget.
     _installTimestamps() {
         const backend = this.renderer.backend;
         if (!backend?.hasFeature?.('timestamp-query')) return;
-        const init = backend.initTimestampQuery.bind(backend);
-        backend.initTimestampQuery = (type, uid, descriptor) => { if (type === 'compute') init(type, uid, descriptor); };
-        backend.trackTimestamp = true;
+        const timer = new GPUTimer(this.renderer);
+        const begin = backend.beginCompute.bind(backend);
+        backend.beginCompute = group => {
+            const kind = !this._tracing ? null
+                : group === this.pathTracer?._pathTracer?.kernel?.kernel ? 'kernel'
+                : group === this._caustics?._kernel ? 'photons' : null;
+            if (!kind) return begin(group);
+            timer.begin();
+            let result;
+            try { begin(group); } finally { result = timer.end(); }
+            this._timings.push({ kind, result });
+        };
+        this._timings = [];
         this._timestamps = true;
     }
 
@@ -1494,19 +1505,17 @@ export class PathTracingView {
         // a skipped dispatch since the last read: its pass (empty) is among the queries – drop this read
         const skips = this._skips || 0, clean = skips === this._lastSkips;
         this._lastSkips = skips;
-        if (!traced || !clean) { this.renderer.resolveTimestampsAsync('compute').catch(() => {}); return; }   // drop those queries
+        const timings = this._timings;
+        this._timings = [];
+        if (!traced || !clean || !timings.length) return;   // drop those times
         this._tsPending = true;
         const motion = !!this._motion;
-        this.renderer.resolveTimestampsAsync('compute').then(() => {
+        Promise.all(timings.map(({ kind, result }) => result.then(r => ({ kind, ms: r?.delta ?? 0 })))).then(times => {
             this._tsPending = false;
-            const pool = this.renderer.backend.timestampQueryPool?.compute;
-            const id = String(this.pathTracer?._pathTracer?.kernel?.kernel?.id ?? '');
-            const photonId = String(this._caustics?._kernel?.id ?? '-');
             let ms = 0, photonMs = 0;
-            for (const [uid, d] of pool?.timestamps ?? []) {
-                const kernel = uid.split(':')[2];
-                if (kernel === id) ms = Math.max(ms, d);
-                else if (kernel === photonId) photonMs = Math.max(photonMs, d);
+            for (const { kind, ms: d } of times) {
+                if (kind === 'kernel') ms = Math.max(ms, d);
+                else photonMs = Math.max(photonMs, d);
             }
             if (photonMs > 0) this._caustics.adapt(photonMs, PATHTRACING.frameTargetMs * (this.gpuCautious ? 0.5 : 1) * PATHTRACING.caustics.frameShare);
             if (ms > 0) this._adapt(ms, motion);
@@ -1734,7 +1743,8 @@ export class PathTracingView {
     }
 
     _fadeSettled() {
-        return this._blend.rest < 1 / 256;
+        // (shown without the upscaler so far – fsr-upscale.js: the next frames bring it)
+        return this._blend.rest < 1 / 256 && !(this.upscaleEnabled && this.upscaler?.waiting);
     }
 
     // samples per pixel so far – from the megakernel's tile progress (CPU, no readback)
@@ -2303,7 +2313,7 @@ export class PathTracingView {
             const pending = this.pendingData?.();
             if (pending) return { ...status, phase: 'rendering', progress: 1, pending };
             if (this._fadeSettled()) return { ...status, phase: 'done', progress: 1 };
-            // final image still fading in (_fade)
+            // final image still fading in (_fade) or shown without the upscaler so far (fsr-upscale.js)
             return { ...status, phase: this.denoiseEnabled ? 'denoising' : 'rendering', progress: 1 };
         }
         // all samples there, the denoiser's shaders are still compiling

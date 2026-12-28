@@ -79,6 +79,16 @@ class SubsurfaceLightingModel extends OpenPbrLightingModel {
         this.radius = material._sssRadius;
     }
 
+    start(builder) {
+        this.ambient = vec3(0).toVar('sssAmbient');   // declared before the lights' scopes
+        super.start(builder);
+    }
+
+    // irradiance of the ambient lights alone (context.irradiance holds the environment's too) – from ambient-light.js
+    ambientIrradiance(irradiance) {
+        this.ambient.addAssign(irradiance);
+    }
+
     // light that gets through `thickness`, per channel like the path tracer's absorption (Beer: the scatter colour after
     // one radius → colour^(thickness / radius) – thin parts bright and lightly tinted, thick ones deep and dark); 1
     // without a field (the constant approximation)
@@ -104,10 +114,10 @@ class SubsurfaceLightingModel extends OpenPbrLightingModel {
 
     indirectDiffuse(builder) {
         super.indirectDiffuse(builder);
-        const { irradiance, reflectedLight } = builder.context;
-        // environment light bleeding through: the thinner the object behind the surface, the more
+        const { reflectedLight } = builder.context;
+        // ambient light bleeding through: the thinner the object behind the surface, the more
         const behind = thicknessAlong(normalView.negate(), this.radius.mul(8));
-        reflectedLight.indirectDiffuse.addAssign(irradiance.mul(this.sssColor).mul(SSS_AMBIENT / Math.PI).mul(this._through(behind)));
+        reflectedLight.indirectDiffuse.addAssign(this.ambient.mul(this.sssColor).mul(SSS_AMBIENT / Math.PI).mul(this._through(behind)));
     }
 }
 

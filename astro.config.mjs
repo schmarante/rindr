@@ -904,100 +904,6 @@ function adaptivePatch() {
   };
 }
 
-// three.js r187 (Renderer.compileAsync, precompile state): three issues with how RINDR calls it – a pass sets its render
-// target, calls compileAsync and restores the target right away; several passes do so one after another.
-//  1. compileAsync begins its first work item synchronously and stops in the middle of the node build (awaiting it)
-//     with that item's state active; the next compileAsync of the caller overwrote it and set it to null – the first
-//     one then failed ("Cannot destructure property 'useFrameBufferTarget' of 'this._precompilationState'").
-//  2. Finishing a work item restored the render target and MRT of the time of the call, not what was active when it
-//     began – later, in another task, it set the pass's target again that the caller had long restored.
-//  3. Work items of two calls interleaved, each overwriting the one state.
-// Patched: _beginPreCompile remembers what is active (target, MRT, an outer state), _finishPreCompile restores exactly
-// that; work items start at the earliest in the next microtask (the caller has restored its target by then – objects
-// and their state are still collected synchronously at the call) and calls work off their items one after another
-// (pipelines still compile in parallel). Remove when three.js handles this itself.
-function threeCompileStatePatch() {
-  return {
-    name: 'rindr-three-compile-state',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three/build/three.webgpu.js')) return null;
-      const replaceOnce = (from, to) => {
-        if (code.split(from).length !== 2) this.error(`rindr-three-compile-state: anchor not found exactly once in three.webgpu.js (three.js changed?): ${from.slice(0, 70)}`);
-        code = code.replace(from, () => to);
-      };
-      // 1 + 2: begin remembers what is active, finish restores it (and an outer state begun before)
-      replaceOnce('\t\tconst { useFrameBufferTarget, renderTarget, mrt, renderContext, item } = precompilationState;',
-        '\t\tconst { useFrameBufferTarget, renderTarget, mrt, renderContext, item } = precompilationState;\n'
-        + '\t\tprecompilationState.__rindrRestore = { target: this._renderTarget, face: this._activeCubeFace, mip: this._activeMipmapLevel, mrt: this._mrt, outer: this._precompilationState };');
-      replaceOnce('const { useFrameBufferTarget, outputRenderTarget, activeCubeFace, activeMipmapLevel, outputMRT, previousRenderContext, item, materialSide } = this._precompilationState;',
-        'const __rindrState = this._precompilationState;\n\t\tif ( __rindrState === null ) return;\n'
-        + '\t\tconst { previousRenderContext, item, materialSide, __rindrRestore } = __rindrState;');
-      replaceOnce('if ( useFrameBufferTarget === true ) this.setRenderTarget( outputRenderTarget, activeCubeFace, activeMipmapLevel );\n\t\tthis.setMRT( outputMRT );',
-        'this.setRenderTarget( __rindrRestore.target, __rindrRestore.face, __rindrRestore.mip );\n\t\tthis.setMRT( __rindrRestore.mrt );');
-      replaceOnce('\t\tthis._callDepth --;\n\n\t\tthis._precompilationState = null;',
-        '\t\tthis._callDepth --;\n\n\t\tthis._precompilationState = __rindrRestore.outer;');
-      // 1 + 3: work items never start synchronously, calls one after another
-      replaceOnce('\t\tfor ( const item of compilationPromises ) {',
-        '\t\tconst __rindrPrevious = this.__rindrCompileChain;\n\t\tlet __rindrDone;\n'
-        + '\t\tconst __rindrChain = this.__rindrCompileChain = new Promise( resolve => { __rindrDone = resolve; } );\n'
-        + '\t\tawait __rindrPrevious;\n'
-        + '\t\ttry {\n\t\tfor ( const item of compilationPromises ) {');
-      replaceOnce('\t\t\tif ( scheduler.needsYield() ) await scheduler.yield();\n\n\t\t}\n\n\t\tawait Promise.all( compilingPipelines );',
-        '\t\t\tif ( scheduler.needsYield() ) await scheduler.yield();\n\n\t\t}\n'
-        + '\t\t} finally {\n\t\t\t__rindrDone();\n\t\t\tif ( this.__rindrCompileChain === __rindrChain ) this.__rindrCompileChain = null;\n\t\t}\n\n'
-        + '\t\tawait Promise.all( compilingPipelines );');
-      return { code, map: null };
-    },
-  };
-}
-
-// three.js r187 (compute node disposed while compileComputeAsync builds it): compileComputeAsync registers the node's
-// 'dispose' listener first and then builds the node asynchronously (yields between the build stages); the bindings and
-// the pipeline come only after the build. A dispose in that window – the path tracer replaces its kernel's compute node
-// on every rebuild (scene, materials, camera), also while that kernel is still compiling – ran
-// Bindings.deleteForCompute, which builds a node without bindings synchronously just to find bindings to destroy:
-// the whole megakernel again on the main thread, with the kernel's context as it is now (three-gpu-pathtracer mutates
-// it before the rebuild – in setScene the new scene data still lack getCameraRay: "this.proxyNode.setup is not a
-// function", thrown out of the library's setScene – the new scene stayed half set, RINDR's HQ waited for good).
-// Afterwards the async build went on and created bindings and a pipeline for the dead node (never released).
-// Patched: deleteForCompute only destroys bindings that were created; compileComputeAsync stops building a node disposed
-// meanwhile (at the next yield between the build stages – its later stages would resolve the library's context proxies,
-// shared objects that the newest setup points at, to the new scene's nodes: TSL warnings "Declaration name 'bvh_objects'
-// … renamed") and creates no bindings or pipeline for it. Remove when three.js handles this itself
-// (tools/upstream/findings.md).
-function threeComputeDisposePatch() {
-  return {
-    name: 'rindr-three-compute-dispose',
-    enforce: 'pre',
-    transform(code, id) {
-      const file = id.replace(/\\/g, '/').split('?')[0];
-      if (!file.endsWith('three/build/three.webgpu.js')) return null;
-      const replaceOnce = (from, to) => {
-        if (code.split(from).length !== 2) this.error(`rindr-three-compute-dispose: anchor not found exactly once in three.webgpu.js (three.js changed?): ${from.slice(0, 70)}`);
-        code = code.replace(from, () => to);
-      };
-      replaceOnce('\t\tconst bindings = computeNodeData.bindings || this.nodes.getForCompute( computeNode ).bindings;\n\n\t\tthis._destroyBindings( bindings );',
-        '\t\t// RINDR (astro.config.mjs): no bindings yet (still building) – nothing to destroy, never build here\n'
-        + '\t\tif ( computeNodeData.bindings !== undefined ) this._destroyBindings( computeNodeData.bindings );');
-      replaceOnce('\t\t\tawait nodes.getForComputeAsync( computeNode, yieldCompile );\n',
-        '\t\t\t// RINDR (astro.config.mjs): disposed during the build – no bindings, no pipeline for it\n'
-        + '\t\t\tlet __rindrGone = false;\n'
-        + '\t\t\tconst __rindrOnDispose = () => { __rindrGone = true; };\n'
-        + '\t\t\tcomputeNode.addEventListener( \'dispose\', __rindrOnDispose );\n'
-        + '\t\t\ttry {\n\t\t\t\tawait nodes.getForComputeAsync( computeNode, async () => {\n'
-        + '\t\t\t\t\tawait yieldCompile();\n'
-        + '\t\t\t\t\tif ( __rindrGone ) throw new Error( \'compute node disposed while building\' );\n'
-        + '\t\t\t\t} );\n'
-        + '\t\t\t} catch ( error ) {\n\t\t\t\tif ( ! __rindrGone ) throw error;\n'
-        + '\t\t\t} finally {\n\t\t\t\tcomputeNode.removeEventListener( \'dispose\', __rindrOnDispose );\n\t\t\t}\n'
-        + '\t\t\tif ( __rindrGone ) {\n\t\t\t\tonLoaded();\n\t\t\t\tcontinue;\n\t\t\t}\n');
-      return { code, map: null };
-    },
-  };
-}
-
 // Invalid samples (megakernel – fails loudly if the library changed, check on every update): the library rarely produces
 // inf/NaN (rough glass), such a sample would stay in the pixel's mean until the next
 // restart. The sample is dropped instead – the pixel keeps its mean (first sample: black). Checked on the bits: a
@@ -1683,7 +1589,7 @@ export default defineConfig({
     headers: isolationHeaders,
   },
   vite: {
-    plugins: [tailwindcss(), threeCompileStatePatch(), threeComputeDisposePatch(), ...PT_PATCHES.map(([, patch]) => patch())],
+    plugins: [tailwindcss(), ...PT_PATCHES.map(([, patch]) => patch())],
     server: { headers: isolationHeaders },
     preview: { headers: isolationHeaders },
     worker: { format: 'es' },

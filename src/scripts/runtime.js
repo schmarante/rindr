@@ -4,6 +4,7 @@
 // notes/player.md "Page-wide state").
 import * as THREE from 'three/webgpu';
 import { captureSlots, restoreSlots, playerSwitched } from './player-slots.js';
+import './materials/ambient-light.js';   // ambient lights diffuse only (every lit material)
 
 // WebGPU renderer (falls back to WebGL2 without WebGPU – then without path tracing).
 // Without an explicit request the device only gets the WebGPU default limits (128 MB per storage

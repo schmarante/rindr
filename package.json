@@ -12,19 +12,19 @@
     "build:player": "vite build -c vite.player.config.mjs"
   },
   "dependencies": {
-    "@pmndrs/upscaler": "^0.2.0",
-    "@tailwindcss/vite": "^4.3.3",
-    "astro": "^7.4.14",
+    "@pmndrs/upscaler": "^0.6.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "astro": "^7.5.3",
     "cdt2d": "^1.0.0",
-    "earcut": "^3.2.4",
+    "earcut": "^3.3.0",
     "lil-gui": "^0.21.0",
     "oidn-webgpu": "^0.7.1",
     "polygon-clipping": "^0.15.7",
-    "tailwindcss": "^4.3.3",
-    "three": "^0.187.0",
+    "tailwindcss": "^4.3.5",
+    "three": "^0.188.0",
     "three-gpu-pathtracer": "^0.0.31",
     "three-mesh-bvh": "^0.10.1",
-    "web-ifc": "0.0.78"
+    "web-ifc": "0.0.81"
   },
   "overrides": {
     "css-select": "^7.0.0",
