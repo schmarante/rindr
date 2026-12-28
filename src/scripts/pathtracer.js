@@ -174,6 +174,7 @@ export class PathTracingView {
         this.onLightMixEnd = null;      // called when it ends (viewer: closes its window)
         this.onAttach = null;           // the view got the engine back from another player (viewer: sets its scene again)
         this.onDetach = null;           // the engine went to another view (viewer: keeps the picture shown – freezes)
+        this.finished = null;           // status of the finished picture still shown after the engine went to another view
         this.visible = true;            // the player can be seen (setVisible): an unseen one does not hold the engine
         this.onUse = null;              // before work outside the render loop (buckets, passes …): its player made the
                                         // current one (viewer – several players: the renderer and the kernel media are its)
@@ -183,6 +184,9 @@ export class PathTracingView {
 
     /** this view owns the page's engine (HQ is this player's) */
     get owner() { return engine.owner === this; }
+
+    /** this view waits for the engine (another player has it) */
+    get queued() { return engine.queue.includes(this); }
 
     // the kernels' settings (module-wide uniforms) may be written by this view: it owns the engine or nobody does
     _mayWrite() {
@@ -288,6 +292,8 @@ export class PathTracingView {
 
     // the engine goes to another view: this one's picture ends (reduced orbit settings and its light mix back first)
     _detach() {
+        const status = this.ready && this._isDone() && this._fadeSettled() ? this.getStatus() : null;
+        this.finished = status?.phase === 'done' ? status : null;
         this._exitMotion();
         if (this.lightMix) this.setLightMix(null);
         this.ready = false;
@@ -301,6 +307,7 @@ export class PathTracingView {
     // uniforms and the parts; what belonged to the previous scene starts over (setScene follows – onAttach)
     _attach() {
         const pt = engine.pathTracer, s = this._settings;
+        this.finished = null;
         this._maxSamplesLater = null;
         pt.maxSamples = s.maxSamples;
         pt.renderScale = s.renderScale;

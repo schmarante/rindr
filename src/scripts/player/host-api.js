@@ -177,14 +177,14 @@ export function createHostApi(ctx) {
         /** every part (node) of the loaded models: { path, name, model, visible, materials } */
         async getParts(pattern = '**') {
             await ctx.idle();
-            ctx.touch();
+            ctx.touch({ redraw: false });
             const all = allParts();
             return (pattern === '**' ? all : all.filter(pathMatcher(pattern))).map(describePart);
         },
         /** the scene's materials: { id, name, library, source } */
         async getMaterials() {
             await ctx.idle();
-            ctx.touch();
+            ctx.touch({ redraw: false });
             return ctx.materialManager.list.map(e => ({ id: e.def.id, name: e.def.name, library: e.def.libraryId ?? null, source: e.def.source ?? null }));
         },
         /** the material library (all categories): { library, name, category } */
@@ -243,7 +243,7 @@ export function createHostApi(ctx) {
         /** the saved views (cameras of the scene and of the file) */
         async getViews() {
             await ctx.idle();
-            ctx.touch();
+            ctx.touch({ redraw: false });
             return ctx.views().map(v => v.name);
         },
         /** a saved view by name, or { position, target, fov } (camera flies there) */
@@ -297,7 +297,7 @@ export function createHostApi(ctx) {
         /** the scene as data (RINDR scene format – the same JSON as "Save scene") */
         async getScene() {
             await ctx.idle();
-            ctx.touch();
+            ctx.touch({ redraw: false });
             return ctx.captureState();
         },
 

@@ -202,17 +202,20 @@ export async function createPlayer(options = {}) {
         rest.quiet = 0;
         rest.frozen = false;
         rest.why = why;   // (debug: the last reason – getRest)
+        rest.woken = true;
     }
     // one more frame of a frozen player, which stays frozen (the remote engine's video: its last picture as a key frame)
     function drawOnce() { rest.once = true; }
     // a frozen player: something changing now (the render loop asks every tick)
     function wakeIfBusy() {
         const why = busyReason();
-        if (why) wake(why);
+        // (not `woken`: two HQ players with a picture that always moves would take the engine from each other for good)
+        if (why) { const { woken } = rest; wake(why); rest.woken = woken; }
         return !!why;
     }
     // freezing: the last picture stays – the engine of a remote 3D window sends it once more at full quality (toUi.settled)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) wake('visible'); });
+    // (not an HQ player without the engine: its picture stays – drawn anew it would be the raster view)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !keepsPicture()) wake('visible'); });
     const sizeHandlers = [];
     let sizePending = false;
     function onViewSizeChange(fn) {
@@ -739,6 +742,16 @@ export async function createPlayer(options = {}) {
     const pathTracing = new PathTracingView(renderer, { denoiseWeightsUrl: DENOISE_WEIGHTS_URL });
     // the page's path tracing engine came back from another player (pathtracer.js claim): this player's scene into it again
     pathTracing.onAttach = () => { wake('attach'); prepareSplatVolume(); updatePathTracingScene(); };
+    // an HQ player without the engine: its last picture stays on the canvas (or the raster view until it gets the engine)
+    function keepsPicture() { return viewMode === 'hq' && pathTracing.enabled && !pathTracing.owner; }
+    // it draws again after all (a change, input, a method of the host page): raster view for now, HQ waits its turn again
+    function requeueHQ() {
+        if (!keepsPicture()) return;
+        pathTracing.finished = null;
+        if (!rest.woken || loading) return;   // (loading: takes the scene over at its end)
+        rest.woken = false;
+        if (playerCount() > 1 && !pathTracing.queued) updatePathTracingScene();
+    }
     // the engine went to another player: this one keeps its HQ picture on the canvas (frozen) until it is worked with
     pathTracing.onDetach = () => { if (playerCount() > 1) rest.frozen = true; };
     pathTracing.element = playerEl;   // several HQ players wait for the engine in the order of the page
@@ -8001,7 +8014,8 @@ export async function createPlayer(options = {}) {
         errorSince: mark => (errorLog.count > mark ? errorLog.last : null),
         idle,
         // a method acts like input in the player: it becomes the current one (shared uniforms) and draws again if frozen
-        touch: () => { usePlayer(player); wake('api'); },
+        // (redraw false: a method that only reads – the picture stays)
+        touch: ({ redraw = true } = {}) => { usePlayer(player); if (redraw) wake('api'); },
         openSceneUrl: url => track(openSceneUrl(url)),
         openScene: (state, files) => track(openSceneFile(state, files, { reload: true })),
         unpackScene,
@@ -8099,7 +8113,8 @@ export async function createPlayer(options = {}) {
         // a render job writing its file (helper passes, layers): not done before the download (user)
         const saving = distRender?.saving;
         const ptStatus = prepare.shown ? { phase: 'bvh', progress: 0, samples: 0, maxSamples: 0 }
-            : saving ? { phase: 'saving', progress: saving.p, samples: 0, maxSamples: 0 } : pathTracing.getStatus();
+            : saving ? { phase: 'saving', progress: saving.p, samples: 0, maxSamples: 0 }
+            : (keepsPicture() && pathTracing.finished) || pathTracing.getStatus();   // (finished, the engine already another player's)
         const p = ptStatus.passes;
         toUi.hq.pathTracing({
             status: ptStatus,
@@ -8194,6 +8209,7 @@ export async function createPlayer(options = {}) {
     }
     function renderFrame() {
         applyPendingSize();
+        requeueHQ();
         const frameStart = performance.now();
         batcher.newFrame();
         batcher.maxWait = loadRender.active ? IMPORT_BATCH_MS : 0;
@@ -8593,7 +8609,7 @@ export async function createPlayer(options = {}) {
         }
         // hovering wakes too (highlights) – not a player whose HQ picture stays while another player has the engine
         for (const type of ['pointermove', 'dragover']) {
-            playerEl.addEventListener(type, () => { if (!(viewMode === 'hq' && pathTracing.enabled && !pathTracing.owner)) wake('hover'); }, { capture: true, passive: true });
+            playerEl.addEventListener(type, () => { if (!keepsPicture()) wake('hover'); }, { capture: true, passive: true });
         }
         // out of sight: no frames; HQ goes to a player that can be seen (pathtracer.js)
         if (!pageScope && typeof IntersectionObserver !== 'undefined') {
