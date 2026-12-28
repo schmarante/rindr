@@ -162,7 +162,8 @@ const updateLights = LightsInfoUniformStruct.prototype.updateFrom;
 LightsInfoUniformStruct.prototype.updateFrom = function (lights, iesTextures) {
     let changed = updateLights.call(this, lights, iesTextures);
     const data = this.tex.image.data, flags = lights.map(l => (l.isRectAreaLight && l.userData?.rindr?.opaque ? 1 : 0));
-    flags.forEach((f, i) => { data[i * 24 + LIGHT_OPAQUE_WORD] = f; });
+    // (area lights only: with spots and point lights the word is their falloff – 0 there: as bright at any distance)
+    flags.forEach((f, i) => { if (lights[i].isRectAreaLight) data[i * 24 + LIGHT_OPAQUE_WORD] = f; });
     const key = flags.join('');
     if (key !== this._rindrOpaque) { this._rindrOpaque = key; this.tex.needsUpdate = true; changed = true; }
     return changed;
