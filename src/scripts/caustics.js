@@ -58,14 +58,28 @@ export const CAUSTICS_MIRROR = wgslTagFn/* wgsl */`
     }
 `;
 
+// Cells: columns along the axis the surface faces most – square across it (side `cell.w`), CAUSTICS_LAYER sides long.
+// (Cubes were cut unevenly by a surface at an angle to the axes – stripes across smooth light.) Within a column such a
+// surface climbs at most 2 sides, so it lies in the point's layer and the nearer neighbour: the lookup adds the two.
 // hash of a cell: slot (h) and key (k, never 0 = empty) from independent mixes of its coordinates and side bin –
-// cells mix only if both agree. Shared by the photon kernel (insert) and the megakernel (lookup).
+// cells mix only if both agree. Shared by the photon kernel (insert) and the megakernel (lookup). neighbour: the layer
+// next to the point's.
+export const CAUSTICS_LAYER = 4;
 export const CAUSTICS_HASH = wgslTagFn/* wgsl */`
-    fn causticHash( p: vec3f, n: vec3f ) -> vec2u {
+    fn causticHash( p: vec3f, n: vec3f, neighbour: bool ) -> vec2u {
 
         let cell = ${ CAUSTICS.cell };
-        let c = vec3i( floor( ( p - cell.xyz ) / cell.w ) );
         let a = abs( n );
+        let alongX = a.x >= a.y && a.x >= a.z;
+        let alongY = ! alongX && a.y >= a.z;
+        let long = vec3<bool>( alongX, alongY, ! alongX && ! alongY );
+        let g = ( p - cell.xyz ) / cell.w * select( vec3f( 1.0 ), vec3f( 1.0 / ${ CAUSTICS_LAYER }.0 ), long );
+        var c = vec3i( floor( g ) );
+        if ( neighbour ) {
+
+            c += select( vec3i( 0 ), select( vec3i( 1 ), vec3i( - 1 ), fract( g ) < vec3f( 0.5 ) ), long );
+
+        }
         var bin = select( select( 4u, 2u, a.y >= a.z ), 0u, a.x >= a.y && a.x >= a.z );
         let side = select( select( n.z, n.y, a.y >= a.z ), n.x, a.x >= a.y && a.x >= a.z );
         bin += select( 0u, 1u, side < 0.0 );
@@ -93,30 +107,40 @@ export const CAUSTICS_IRRADIANCE = wgslTagFn/* wgsl */`
             return vec3f( 0.0 );
 
         }
-        let t = normalize( select( cross( n, vec3f( 0.0, 1.0, 0.0 ) ), cross( n, vec3f( 1.0, 0.0, 0.0 ) ), abs( n.y ) > 0.9 ) );
-        let b = cross( n, t );
-        let q = p + ( t * ( jitter.x - 0.5 ) + b * ( jitter.y - 0.5 ) ) * ${ CAUSTICS.cell }.w;
-        let hk = ${ CAUSTICS_HASH }( q, n );
+        // ± ½ cell across the column, along the surface: together with the cells a tent filter over the samples
+        let a = abs( n );
+        let j = ( jitter - 0.5 ) * ${ CAUSTICS.cell }.w;
+        var o = vec3f( j, 0.0 );
+        if ( a.x >= a.y && a.x >= a.z ) { o = vec3f( - ( n.y * j.x + n.z * j.y ) / n.x, j.x, j.y ); }
+        else if ( a.y >= a.z ) { o = vec3f( j.x, - ( n.x * j.x + n.z * j.y ) / n.y, j.y ); }
+        else { o.z = - ( n.x * j.x + n.y * j.y ) / n.z; }
+        let q = p + o;
         let mask = ${ CAUSTICS.mask };
-        for ( var i = 0u; i < ${ CAUSTICS_PROBES }u; i ++ ) {
+        var sum = vec3f( 0.0 );
+        for ( var layer = 0u; layer < 2u; layer ++ ) {
 
-            let e = ( ( hk.x + i ) & mask ) * 4u;
-            let key = ${ CAUSTICS.grid }[ e ];
-            if ( key == hk.y ) {
+            let hk = ${ CAUSTICS_HASH }( q, n, layer == 1u );
+            for ( var i = 0u; i < ${ CAUSTICS_PROBES }u; i ++ ) {
 
-                let a = abs( n );
-                return vec3f( f32( ${ CAUSTICS.grid }[ e + 1u ] ), f32( ${ CAUSTICS.grid }[ e + 2u ] ), f32( ${ CAUSTICS.grid }[ e + 3u ] ) )
-                    * ${ CAUSTICS.table }.x * ( a.x + a.y + a.z );
+                let e = ( ( hk.x + i ) & mask ) * 4u;
+                let key = ${ CAUSTICS.grid }[ e ];
+                if ( key == hk.y ) {
 
-            }
-            if ( key == 0u ) {
+                    sum += vec3f( f32( ${ CAUSTICS.grid }[ e + 1u ] ), f32( ${ CAUSTICS.grid }[ e + 2u ] ), f32( ${ CAUSTICS.grid }[ e + 3u ] ) );
+                    break;
 
-                break;
+                }
+                if ( key == 0u ) {
+
+                    break;
+
+                }
 
             }
 
         }
-        return vec3f( 0.0 );
+        // the surface in a column: its cross-section / cos to the axis
+        return sum * ${ CAUSTICS.table }.x * max( a.x, max( a.y, a.z ) );
 
     }
 `;

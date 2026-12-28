@@ -58,6 +58,8 @@ import * as THREE from 'three/webgpu';
 import { Fn, texture, uniform, uniformArray, uv, vec2, vec3, vec4, float, dot, max, min, pow, length, mix, exp, smoothstep, cos, normalize } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { VolumeShafts } from './volume-shafts.js';
+import { LightBeams } from './light-beams.js';
+import { PATHTRACING } from './config.js';
 import { StyleFilter } from './style-filters.js';
 import { Develop, NEUTRAL_DEVELOP, DEVELOP_KEYS, developActive } from './develop.js';
 
@@ -141,6 +143,7 @@ export class LensEffects {
             glareStrength: uniform(this.glare.strength),
             glareThreshold: uniform(this.glare.threshold),
             shaftsStrength: uniform(this.shafts.strength),
+            beamsStrength: uniform(0),
             shaftsCenter: uniform(new THREE.Vector2(0.5, 0.5)),   // light centre in uv of the image (lens flare)
             shaftsFade: uniform(0),                                // 0 = light behind the camera / none (lens flare)
             flareStrength: uniform(this.flare.strength),
@@ -165,7 +168,7 @@ export class LensEffects {
     }
 
     get active() {
-        return this.bloom.enabled || this.chromatic.enabled || this.glare.enabled || this.shafts.enabled || this.flare.enabled || this.lookActive
+        return this.bloom.enabled || this.chromatic.enabled || this.glare.enabled || this.shafts.enabled || this.beams.on || this.flare.enabled || this.lookActive
             || this.styleActive || this.developActive;
     }
 
@@ -202,6 +205,7 @@ export class LensEffects {
         u.glareStrength.value = this.glare.strength;
         u.glareThreshold.value = this.glare.threshold;
         u.shaftsStrength.value = this.shafts.strength;
+        u.beamsStrength.value = this.beams.gain;
         u.flareStrength.value = this.flare.strength;
         u.flareSpacing.value = this.flare.spacing;
         u.flareHalo.value = this.flare.halo;
@@ -213,7 +217,7 @@ export class LensEffects {
         u.lookSaturation.value = look.saturation;
         this.style.apply();
         this.develop.apply(Object.fromEntries(DEVELOP_KEYS.map(k => [k, this.look[k]])));
-        const key = `${this.bloom.enabled}|${this.chromatic.enabled}|${this.glare.enabled}|${this.shafts.enabled}|${this.flare.enabled}|${this.lookActive}|${this.styleActive}|${this.developActive}`;
+        const key = `${this.bloom.enabled}|${this.chromatic.enabled}|${this.glare.enabled}|${this.shafts.enabled}|${this.beams.on}|${this.flare.enabled}|${this.lookActive}|${this.styleActive}|${this.developActive}`;
         if (key === this._key) return;
         this._key = key;
         this._bloomNode?.dispose();
@@ -230,6 +234,7 @@ export class LensEffects {
         }
         if (this.glare.enabled) out = vec4(out.rgb.add(texture(this._glare.accum.texture).rgb.mul(u.glareStrength)), 1);
         if (this.shafts.enabled) out = vec4(out.rgb.add(texture(this.volume.texture).rgb.mul(u.shaftsStrength)), 1);
+        if (this.beams.on) out = vec4(out.rgb.add(this.beams.output.sample(uv()).rgb.mul(u.beamsStrength)), 1);
         if (this.flare.enabled) out = vec4(out.rgb.add(texture(this._flare.target.texture).rgb.mul(u.flareStrength)), 1);
         if (this.lookActive) {
             // white balance, contrast around mid grey (power curve in linear = straight line in log), saturation
@@ -286,6 +291,7 @@ export class LensEffects {
     end() {
         if (this.glare.enabled) this._renderGlare();
         if (this.shafts.enabled) this._renderShafts();
+        if (this.beams.on) this._renderBeams();
         if (this.flare.enabled) this._renderFlare();
         const r = this.renderer;
         const autoClear = r.autoClear;
@@ -580,6 +586,7 @@ export class LensEffects {
 
     _setupShafts() {
         this.volume = new VolumeShafts();
+        this.beams = new LightBeams({ frames: PATHTRACING.beamFrames });   // light behind glass (HQ, caustics – viewer.js)
         this.sceneContext = null;   // () => { scene, camera, bounds, modelSize, hide, ground } – viewer.js
     }
 
@@ -589,6 +596,21 @@ export class LensEffects {
         // screen resolution (march at half of it), relative to the screen version on exports (pixelScale)
         const d = this.pixelScale, w = Math.max(1, Math.floor(this.target.width / d)), h = Math.max(1, Math.floor(this.target.height / d));
         this.volume.render(this.renderer, ctx, w, h, this.shafts);
+    }
+
+    /** light beams in the air: strength 0 = off, source = the photon kernel or null (viewer, every frame) */
+    setBeams(strength, source) {
+        this.beams.source = source;
+        if (this.beams.strength === strength) return;
+        this.beams.strength = strength;
+        this.apply();
+    }
+
+    _renderBeams() {
+        const ctx = this.sceneContext?.();
+        if (!ctx) return;
+        const d = this.pixelScale;   // as the shafts: the screen's size, also in larger exports
+        this.beams.render(this.renderer, ctx, Math.max(1, Math.floor(this.target.width / d)), Math.max(1, Math.floor(this.target.height / d)));
     }
 
 

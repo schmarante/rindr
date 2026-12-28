@@ -18,7 +18,7 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
         pt.range(t('setup.resolution'), ...opt('renderScale'), 0.25, 1, 0.05);
         // HiDPI screens: by default traced at the CSS pixel size and upscaled (pathtracer.js sizeFactor)
         pt.toggle(t('setup.hidpi'), ...opt('hidpi'));
-        pt.range(t('setup.maxSamples'), ...opt('maxSamples'), 1, 256, 1);
+        pt.range(t('setup.maxSamples'), ...opt('maxSamples'), 1, 4096, 1, { log: true });
         // adaptive sampling (adaptive-sampling.js): pixels stop below the noise threshold – max. samples is the limit then;
         // the noise map shows where the samples went (megakernel only)
         let thresholdControl = null, noiseMapControl = null;
@@ -44,10 +44,11 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
         // shadows of glass (glass-shadow.js): transparent with an optional colour fringe, opaque, or caustics (caustics.js)
         // with their photons per picture (millions)
         const fringeControls = [];
-        let photonControl = null;
+        let photonControl = null, beamControl = null;
         const glassShadowMode = mode => {
             fringeControls.forEach(c => c.enable(mode === 'transparent'));
             photonControl.enable(mode === 'caustics');
+            beamControl.enable(mode === 'caustics');
         };
         pt.select(t('setup.glassShadow'), [
             { label: t('setup.glassShadowTransparent'), value: 'transparent' },
@@ -58,6 +59,7 @@ export function buildSetupSections(setup, { hq, options, benchmark, tessellation
             pt.range(t('setup.glassFringe'), ...opt('glassShadow.fringe'), 0, 1, 0.01),
             pt.range(t('setup.glassFringeRange'), ...opt('glassShadow.range'), 0.05, 2, 0.05));
         photonControl = pt.range(t('setup.causticPhotons'), ...opt('glassShadow.photons'), 10, 1000, 10);
+        beamControl = pt.range(t('setup.lightBeams'), ...opt('glassShadow.beams'), 0, 1, 0.01);
         glassShadowMode(options.get('glassShadow.mode'));
         // the mode set from elsewhere (a loaded scene, a pbrt import): photons / fringe enabled to match on refresh
         setup.controls.push({ refresh: () => glassShadowMode(options.get('glassShadow.mode')), enable() {} });

@@ -28,6 +28,7 @@ import { proxy, proxyFn, wgslTagFn, rayStruct } from 'three-mesh-bvh/webgpu';
 import { offsetRayOriginFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/utils.wgsl.js';
 import { dispersionColorWeightFunc, sampleDispersionWavelengthFunc } from 'three-gpu-pathtracer/src/webgpu/nodes/material.wgsl.js';
 import { hitRecordStruct } from 'three-gpu-pathtracer/src/webgpu/nodes/structs.wgsl.js';
+import { debugLog } from './log.js';
 import { CAUSTICS, CAUSTICS_HASH, CAUSTICS_PROBES, CAUSTICS_MIRROR } from './caustics.js';
 import { isMirror } from './kernel-features.js';
 import { EMITTERS, EMITTER_TABLE, MAX_EMITTERS } from './emitters.js';
@@ -46,6 +47,8 @@ const WORKGROUP = 64;
 const MAX_SOURCES = 16;    // lamps + the HDRI + the glowing meshes (more: the dimmest ones get no photons)
 const SOURCE_VEC4 = 5;     // vec4 per source (see prepare)
 const MAX_CASTERS = 64;    // bounding spheres the photons aim at (more objects: merged)
+const FILL_MAX = 0.6;      // fuller than this: larger cells (_checkFill) – photons without a slot would be lost
+const BEAM_SLOTS = 4;      // ways through the air kept per photon (light-beams.js)
 const MAX_LAMPS = 16;      // opaque area lights that stop photons (more: the first ones)
 // IES profiles of the sources as tables: 180 angles from the axis (0…180°, like the profile textures' columns) × 72
 // directions around it (5° steps, −180…180° like their rows; one row repeated for symmetric profiles)
@@ -110,11 +113,18 @@ function clusterSpheres(spheres, max) {
 }
 
 export class CausticsKernel {
-    constructor({ hashBits = 21, occupancy = 0.3, batch = 262144, minBatch = 65536, maxBatch = 4e6 } = {}) {
+    constructor({ hashBits = 22, occupancy = 0.15, batch = 262144, minBatch = 65536, maxBatch = 4e6, beamPhotons = 65536 } = {}) {
         this.slots = 2 ** hashBits;
         this.occupancy = occupancy;
         this._batchRange = [minBatch, maxBatch];
-        this.buffer = new StorageBufferAttribute(new Uint32Array(this.slots * 4), 1);
+        this.buffer = new StorageBufferAttribute(new Uint32Array(this.slots * 4 + 64), 1);   // + the count of cells in use
+        this.grow = 1;         // cell side × this: the photons light more than the area behind the casters (_checkFill)
+        this._run = 0;         // counts the restarts of the photons (a readback of an earlier run is ignored)
+        // light beams (light-beams.js): the segments of one batch
+        this.beamPhotons = beamPhotons;
+        this.beamSegments = beamPhotons * BEAM_SLOTS;
+        this.beamBuffer = new StorageBufferAttribute(new Float32Array(this.beamSegments * 12), 4);
+        this.beamVersion = 0;  // casters, lights or materials changed: other beams
         this.photons = 0;      // photons emitted since the last clear
         this.batch = batch;    // photons per dispatch (adapt: by its GPU time)
         this.signature = '';
@@ -256,12 +266,76 @@ export class CausticsKernel {
         const applyDispersion = proxyFn('shadingModel.value.fns.applyDispersion', p);
         const sampleEnvDir = proxyFn('envInfo.value.sampleDir', p);
 
-        const shader = wgslTagFn/* wgsl */`
+        // a photon landed after a caster → into the cell of this point and side
+        const depositGrid = wgslTagFn/* wgsl */`
+            fn causticDeposit( position: vec3f, normal: vec3f, throughput: vec3f, rng: ptr<function, u32> ) -> void {
+
+                let hk = ${ CAUSTICS_HASH }( position, normal, false );
+                let fx = throughput * ${ FIXED }.0 + vec3f( ${ random }( rng ), ${ random }( rng ), ${ random }( rng ) );
+                let q = vec3u( min( fx, vec3f( 65536.0 ) ) );
+                let mask = ${ CAUSTICS.mask };
+                for ( var i = 0u; i < ${ CAUSTICS_PROBES }u; i ++ ) {
+
+                    let e = ( ( hk.x + i ) & mask ) * 4u;
+                    var key = atomicLoad( &${ grid }[ e ] );
+                    // empty: claim it (a spurious failure of the weak exchange is tried again – an empty
+                    // slot left in the chain would end the lookups before this key)
+                    for ( var t = 0u; key == 0u && t < 8u; t ++ ) {
+
+                        let x = atomicCompareExchangeWeak( &${ grid }[ e ], 0u, hk.y );
+                        key = select( x.old_value, hk.y, x.exchanged );
+                        if ( x.exchanged ) { atomicAdd( &${ grid }[ ${ this.slots * 4 }u ], 1u ); }   // cells in use (_checkFill)
+
+                    }
+                    if ( key == hk.y ) {
+
+                        if ( q.r > 0u ) { atomicAdd( &${ grid }[ e + 1u ], q.r ); }
+                        if ( q.g > 0u ) { atomicAdd( &${ grid }[ e + 2u ], q.g ); }
+                        if ( q.b > 0u ) { atomicAdd( &${ grid }[ e + 3u ], q.b ); }
+                        break;
+
+                    }
+
+                }
+
+            }
+        `;
+        // the beam kernel (light-beams.js): the photon's ways through the air instead – BEAM_SLOTS segments per photon,
+        // 3 vec4 each: start + red, end + green, blue
+        const beams = storage(this.beamBuffer, 'vec4', this.beamSegments * 3);
+        const noDeposit = wgslTagFn/* wgsl */`
+            fn causticDeposit( position: vec3f, normal: vec3f, throughput: vec3f, rng: ptr<function, u32> ) -> void {}
+        `;
+        const noSegment = wgslTagFn/* wgsl */`
+            fn causticSegment( photon: u32, slot: u32, a: vec3f, b: vec3f, color: vec3f ) -> void {}
+        `;
+        const segment = wgslTagFn/* wgsl */`
+            fn causticSegment( photon: u32, slot: u32, a: vec3f, b: vec3f, color: vec3f ) -> void {
+
+                if ( slot >= ${ BEAM_SLOTS }u ) {
+
+                    return;
+
+                }
+                let e = ( photon * ${ BEAM_SLOTS }u + slot ) * 3u;
+                ${ beams }[ e ] = vec4f( a, color.r );
+                ${ beams }[ e + 1u ] = vec4f( b, color.g );
+                ${ beams }[ e + 2u ] = vec4f( color.b, 0.0, 0.0, 0.0 );
+
+            }
+        `;
+
+        const shader = (deposit, segment) => wgslTagFn/* wgsl */`
             fn compute( globalId: vec3u, count: u32, seed: u32, sourceCount: u32 ) -> void {
 
                 if ( globalId.x >= count || sourceCount == 0u ) {
 
                     return;
+
+                }
+                for ( var i = 0u; i < ${ BEAM_SLOTS }u; i ++ ) {
+
+                    ${ segment }( globalId.x, i, vec3f( 0.0 ), vec3f( 0.0 ), vec3f( 0.0 ) );   // (beam kernel: unused ones empty)
 
                 }
                 ${ [TEX_LOD.decl] }
@@ -428,6 +502,8 @@ export class CausticsKernel {
                         return;
 
                     }
+                    // a spot narrower than the casters: photons over its own cone (else nearly all of them end outside it)
+                    let narrow = kind == ${ SOURCE_KIND.spot }u && 1.0 - s3.w < total;
                     let rc = ${ random }( &rng ) * total;
                     var acc = 0.0;
                     var c = vec4f( 0.0, 0.0, 1.0, 1.0 );
@@ -440,6 +516,12 @@ export class CausticsKernel {
                             break;
 
                         }
+
+                    }
+                    if ( narrow ) {
+
+                        c = vec4f( s2.xyz, s3.w );
+                        total = 1.0 - s3.w;
 
                     }
                     let axis = c.xyz;
@@ -462,7 +544,7 @@ export class CausticsKernel {
                         }
 
                     }
-                    throughput *= 6.283185307 * total / max( k, 1.0 );
+                    throughput *= 6.283185307 * total / select( max( k, 1.0 ), 1.0, narrow );
                     if ( area ) {
 
                         throughput *= max( 0.0, dot( d, side ) );
@@ -498,6 +580,7 @@ export class CausticsKernel {
                 let wavelength = ${ sampleDispersionWavelengthFunc }( ${ random }( &rng ) );
                 var dispersed = false;
                 var casterFaces = 0u;
+                var beamSlot = 0u;
                 // opaque area lights: the photon's own lamp (rectangle / disc: its index + 1 in s4.w), the way in from
                 // afar for parallel photons
                 let ownLamp = select( 0u, u32( s4.w ), kind == ${ SOURCE_KIND.rect }u || kind == ${ SOURCE_KIND.disc }u );
@@ -505,7 +588,8 @@ export class CausticsKernel {
 
                 for ( var bounce = 0u; bounce < 16u; bounce ++ ) {
 
-                    var hit: ${ raycastOutput };
+                    // set to zero explicitly: without it the last round's hit stays in the loop, and only nearer ones count
+                    var hit = ${ raycastOutput }();
                     let didHit = ${ raycastFirstHit }( ray, &hit );
                     if ( ${ p.lampCount } > 0u && ${ lampBlocks }( ray.origin, ray.direction, lampFrom, select( 3.0e38, hit.dist, didHit ), select( 0u, ownLamp, bounce == 0u ) ) ) {
 
@@ -513,6 +597,14 @@ export class CausticsKernel {
 
                     }
                     lampFrom = 0.0;
+                    // the way just flown, for the beam kernel: behind a caster – a spot's light also on its way to it –
+                    // and through air (a back face ends a way inside the glass)
+                    if ( ( casterFaces > 0u || kind == ${ SOURCE_KIND.spot }u || kind == ${ SOURCE_KIND.ies }u ) && ! ( didHit && hit.side < 0.0 ) ) {
+
+                        ${ segment }( globalId.x, beamSlot, ray.origin, ray.origin + ray.direction * select( ${ p.bounds }.w * 4.0, hit.dist, didHit ), throughput );
+                        beamSlot ++;
+
+                    }
                     if ( ! didHit ) {
 
                         break;
@@ -587,32 +679,7 @@ export class CausticsKernel {
                         // landed after a caster → into the cell of this point and side (hit.normal faces the photon)
                         if ( casterFaces > 0u ) {
 
-                            let hk = ${ CAUSTICS_HASH }( position, hit.normal );
-                            let fx = throughput * ${ FIXED }.0 + vec3f( ${ random }( &rng ), ${ random }( &rng ), ${ random }( &rng ) );
-                            let q = vec3u( min( fx, vec3f( 65536.0 ) ) );
-                            let mask = ${ CAUSTICS.mask };
-                            for ( var i = 0u; i < ${ CAUSTICS_PROBES }u; i ++ ) {
-
-                                let e = ( ( hk.x + i ) & mask ) * 4u;
-                                var key = atomicLoad( &${ grid }[ e ] );
-                                // empty: claim it (a spurious failure of the weak exchange is tried again – an empty
-                                // slot left in the chain would end the lookups before this key)
-                                for ( var t = 0u; key == 0u && t < 8u; t ++ ) {
-
-                                    let x = atomicCompareExchangeWeak( &${ grid }[ e ], 0u, hk.y );
-                                    key = select( x.old_value, hk.y, x.exchanged );
-
-                                }
-                                if ( key == hk.y ) {
-
-                                    if ( q.r > 0u ) { atomicAdd( &${ grid }[ e + 1u ], q.r ); }
-                                    if ( q.g > 0u ) { atomicAdd( &${ grid }[ e + 2u ], q.g ); }
-                                    if ( q.b > 0u ) { atomicAdd( &${ grid }[ e + 3u ], q.b ); }
-                                    break;
-
-                                }
-
-                            }
+                            ${ deposit }( position, hit.normal, throughput, &rng );
 
                         }
                         break;
@@ -707,10 +774,11 @@ export class CausticsKernel {
 
             }
         `;
-        this._fn = shader(p);
+        this._fn = shader(depositGrid, noSegment)(p);
+        this._beamFn = shader(noDeposit, segment)(p);
 
         const clear = storage(this.buffer, 'uint', this.slots * 4);
-        const cleared = this.slots * 4;
+        const cleared = this.slots * 4 + 64;
         this._clearFn = wgslTagFn/* wgsl */`
             fn compute( globalId: vec3u ) -> void {
 
@@ -742,9 +810,13 @@ export class CausticsKernel {
         this.params.bvhData.value = bvhData;
         this.params.shadingModel.value = this._shadingModel;
         this.params.envInfo.value = this._envInfo;
-        const node = this._fn.context({ ...(pathTracer._pathTracer?.kernel?.context ?? { bvhData, shadingModel: this._shadingModel }) });
-        node.parameters = this._fn.parameters;
-        this._kernel = node.computeKernel([WORKGROUP, 1, 1]);
+        const kernelOf = fn => {
+            const node = fn.context({ ...(pathTracer._pathTracer?.kernel?.context ?? { bvhData, shadingModel: this._shadingModel }) });
+            node.parameters = fn.parameters;
+            return node.computeKernel([WORKGROUP, 1, 1]);
+        };
+        this._kernel = kernelOf(this._fn);
+        this.beamKernel = kernelOf(this._beamFn);   // compiled when beams are wanted (pathtracer.js beamSource)
         this._clearKernel ??= this._clearFn.computeKernel([WORKGROUP, 1, 1]);
     }
 
@@ -861,7 +933,10 @@ export class CausticsKernel {
                 source.v.set(0, 1, 0).applyQuaternion(q);
                 source.axis.copy(target).sub(position).normalize();
                 if (o.iesMap?.image?.data) { source.kind = SOURCE_KIND.ies; source.ies = o.iesMap; }
-                else { source.kind = SOURCE_KIND.spot; source.cone = Math.cos(o.angle); source.penumbra = Math.cos(o.angle * (1 - o.penumbra)); }
+                else {
+                    source.kind = SOURCE_KIND.spot; source.cone = Math.cos(o.angle); source.penumbra = Math.cos(o.angle * (1 - o.penumbra));
+                    source.flux = luminance(color) * Math.min(coneSum(position), 2 * Math.PI * (1 - source.cone));   // (narrow, see the kernel)
+                }
             }
             sources.push(source);
         }
@@ -911,18 +986,24 @@ export class CausticsKernel {
         p.lampCount.value = opaque.length;
         p.bounds.value.set(this._bounds.center.x, this._bounds.center.y, this._bounds.center.z, this._bounds.radius);
         // cell side: the lit area behind the casters (~3 × their cross-sections) at the table's occupancy
-        const side = Math.sqrt(3 * areaSum / (this.slots * this.occupancy));
+        const side = Math.sqrt(3 * areaSum / (this.slots * this.occupancy)) * this.grow;
         const sig = [version, spheres.map(s => [s.center.toArray(), s.radius]), sources.map(l => [l.kind, l.dir.toArray(), l.weight.toArray(), l.flux,
             l.radius ?? 0, l.axis?.toArray() ?? 0, l.u?.toArray() ?? 0, l.v?.toArray() ?? 0, l.cone ?? 0, l.penumbra ?? 0,
             l.ies ? `${l.ies.uuid}:${l.ies.version}` : 0, l.envId ?? 0, l.glowId ?? 0]), lampSig].flat(4).join(',');
         if (sig !== this.signature) {
             this.signature = sig;
+            this.beamVersion++;
             this.photons = 0;
             this._needsClear = true;
             this._sources.needsUpdate = true;
             this._lamps.needsUpdate = true;
             sources.forEach((l, i) => { if (l.ies) profileTable(l.ies, this._profiles.array, i * PROFILE_THETA * PROFILE_PHI); });
             if (sources.some(l => l.ies)) this._profiles.needsUpdate = true;
+        }
+        if (this._regrow) {   // the same light in larger cells: the photons again, the picture's samples stay
+            this._regrow = false;
+            this.photons = 0;
+            this._needsClear = true;
         }
         this._sum = sum;
         this._cellArea = side * side;
@@ -943,7 +1024,8 @@ export class CausticsKernel {
     trace(renderer, count) {
         if (this._needsClear) {
             this._needsClear = false;
-            renderer.compute(this._clearKernel, [Math.ceil(this.slots * 4 / 64 / WORKGROUP), 1, 1]);
+            this._run++;
+            renderer.compute(this._clearKernel, [Math.ceil((this.slots * 4 + 64) / 64 / WORKGROUP), 1, 1]);
         }
         const p = this.params;
         p.count.value = count;
@@ -952,7 +1034,37 @@ export class CausticsKernel {
         this.photons += count;
         // irradiance per grid unit: flux per photon (Σ luminance of the sources' flux / photons) / FIXED / cell face
         CAUSTICS.table.value.x = this._sum / (this.photons * FIXED * this._cellArea);
+        this._checkFill(renderer);
     }
+
+    // Cells in use, read back now and then: light scattered over far more than the area behind the casters (large walls,
+    // a bright HDRI) fills the table, photons without a slot are lost – the light turns blotchy, more with every photon.
+    // Before that: cells of twice the side and the photons once more.
+    _checkFill(renderer) {
+        if (this._reading) return;
+        this._reading = true;
+        const run = this._run;
+        renderer.getArrayBufferAsync(this.buffer, null, this.slots * 16, 4).then(data => {
+            const fill = new Uint32Array(data)[0] / this.slots;
+            if (run !== this._run || this._regrow || fill <= FILL_MAX) return;
+            this.grow *= 2;
+            this._regrow = true;
+            debugLog(`[Caustics] ${(fill * 100).toFixed(0)} % of the cells in use after ${(this.photons / 1e6).toFixed(0)} million photons – cells × ${this.grow}`);
+        }).catch(() => {}).finally(() => { this._reading = false; });
+    }
+
+    /** the ways of `beamPhotons` new photons through the air (light-beams.js) */
+    traceBeams(renderer) {
+        const p = this.params;
+        p.count.value = this.beamPhotons;
+        p.seed.value = (p.seed.value + 1) >>> 0;
+        renderer.compute(this.beamKernel, [Math.ceil(this.beamPhotons / WORKGROUP), 1, 1]);
+    }
+
+    /** flux of a photon of weight 1 in a beam batch */
+    get beamFlux() { return this._sum / this.beamPhotons; }
+
+    get beamBounds() { return this._bounds; }
 
     /** the two compute nodes – for compiling them asynchronously before the first trace */
     get kernels() {
@@ -960,7 +1072,7 @@ export class CausticsKernel {
     }
 
     dispose() {
-        for (const b of [this.buffer, this._sources, this._profiles, this._casters, this._casterCdf, this._lamps]) b.dispose?.();
+        for (const b of [this.buffer, this.beamBuffer, this._sources, this._profiles, this._casters, this._casterCdf, this._lamps]) b.dispose?.();
         CAUSTICS.on.value = 0;
     }
 }

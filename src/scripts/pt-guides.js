@@ -384,7 +384,8 @@ export class GuideKernel {
 
                     for ( var i = 0u; i < 16u; i ++ ) {
 
-                        var hit: ${ raycastOutput };
+                        // set to zero explicitly: without it the last round's hit stays in the loop, and only nearer ones count
+                        var hit = ${ raycastOutput }();
                         if ( ! ${ raycastFirstHit }( ray, &hit ) ) {
 
                             break;

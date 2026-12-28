@@ -3065,6 +3065,7 @@
         "glassFringe": "Colour fringe",
         "glassFringeRange": "Fringe range",
         "causticPhotons": "Caustic photons (millions)",
+        "lightBeams": "Beams in the air",
         "denoise": "Denoise (OIDN)",
         "upscale": "Upscaling (FSR)",
         "fsrSharpness": "FSR sharpness",

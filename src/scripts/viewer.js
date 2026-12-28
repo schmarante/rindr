@@ -754,6 +754,7 @@ export async function createPlayer(options = {}) {
     }
     // the engine went to another player: this one keeps its HQ picture on the canvas (frozen) until it is worked with
     pathTracing.onDetach = () => { if (playerCount() > 1) rest.frozen = true; };
+    pathTracing.onBeams = () => { wake('beams'); loadRender.force = true; };
     pathTracing.element = playerEl;   // several HQ players wait for the engine in the order of the page
     pathTracing.onUse = () => usePlayer(player);   // its work outside the render loop (buckets, passes) on this player
     // HQ belongs to the player the user works with (several players on a page): pressing, scrolling or a key in this
@@ -4750,13 +4751,20 @@ export async function createPlayer(options = {}) {
     async function exportImage(transparent, onProgress, isOpen, size = 1, samples = 0) {
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
-        const mode = viewMode;
+        // the picture of an earlier render still in the view (holdRenderView): this one starts from the same mode – and its
+        // restarts must not end the hold, they would switch HQ off in the middle of it
+        const mode = renderedFrom ?? viewMode;
+        renderedFrom = null;
         const job = renderJob = { cancelled: false, text: '' };
         const keep = transparent && sameAsView(target) && viewMode === 'hq' && pathTracing.getStatus().phase === 'done'
             ? await pathTracing.snapshotImage() : null;
         if (viewMode !== 'hq') setViewMode('hq');
         const before = pathTracing.maxSamples;
-        if (samples && samples !== before) pathTracing.maxSamples = samples;
+        // set in any case: the picture in the view may be an earlier render's with its own count (setMaxSamplesLater – `before`
+        // is then only what comes next); one with fewer samples than wanted starts over
+        const shown = pathTracing.activeSamples, wanted = samples || before;
+        pathTracing.maxSamples = wanted;
+        if (shown > 0 && wanted > shown) pathTracing.reset();
         let done = false;
         try {
             const result = await exportScaled(transparent, (text, p, pass) => {
@@ -4782,6 +4790,7 @@ export async function createPlayer(options = {}) {
                 if (keep) {
                     await nextFrame(); await nextFrame();   // the background is back in the path tracer (it restarted)
                     await pathTracing.injectImage(keep.data, keep.w, keep.h, keep.samples);
+                    holdRenderView(mode);
                 } else if (mode !== 'hq') setViewMode(mode);
             } else if (done) holdRenderView(mode);
         }
@@ -4976,7 +4985,7 @@ export async function createPlayer(options = {}) {
             const tick = () => {
                 if (!isOpen()) return reject(new Error(t('viewer.ki.dialogClosed')));
                 const st = pathTracing.getStatus();
-                if (st.phase === 'done') return resolve();
+                if (st.phase === 'done' && !lens.beams.busy && !pathTracing.beamsPending) return resolve();   // (the light beams averaged too)
                 if (st.phase === 'error') return reject(new Error(st.error || t('viewer.ki.ptError')));
                 if (st.phase === 'suspended') return reject(new Error(t('viewer.ki.sectionActive')));
                 const phase = { bvh: 'bvh', compiling: 'bvh', rendering: 'rendering', 'denoise-loading': 'denoiseLoading', denoising: 'denoising', preview: 'moving', motion: 'moving' }[st.phase] || 'waiting';
@@ -6510,6 +6519,7 @@ export async function createPlayer(options = {}) {
         'glassShadow.fringe': [() => pathTracing.glassShadow.fringe, v => pathTracing.setGlassShadow({ fringe: v })],
         'glassShadow.range': [() => pathTracing.glassShadow.range, v => pathTracing.setGlassShadow({ range: v })],
         'glassShadow.photons': [() => pathTracing.glassShadow.photons, v => pathTracing.setGlassShadow({ photons: v })],
+        'glassShadow.beams': [() => pathTracing.glassShadow.beams, v => pathTracing.setGlassShadow({ beams: v })],
         denoise: [() => pathTracing.denoiseEnabled, v => pathTracing.setDenoise(v)],
         upscale: [() => pathTracing.upscaleEnabled, v => pathTracing.setUpscale(v)],
         sharpness: [() => pathTracing.sharpness, v => { pathTracing.sharpness = v; }],
@@ -8298,6 +8308,9 @@ export async function createPlayer(options = {}) {
         // camera effects: raster/path tracing linear into the HDR target, end() outputs to the canvas with effects
         // lens effects (bloom, glare, chromatic aberration, shafts, flare) in all view modes – image effects on the
         // HDR image; only depth of field stays HQ (a raster approximation deviated too much from path tracing)
+        // light beams behind glass (light-beams.js): HQ with caustics only
+        const beamsOn = viewMode === 'hq' && pathTracing.enabled && pathTracing.glassShadow.mode === 'caustics' && pathTracing.glassShadow.beams > 0;
+        lens.setBeams(beamsOn ? pathTracing.glassShadow.beams : 0, beamsOn ? pathTracing.beamSource : null);
         const post = lens.active;
         // three.js' frame buffer target (its output pass) multisampled like the canvas – single-sampled for a path traced
         // picture for a file (see frameBufferTarget)
@@ -8569,7 +8582,7 @@ export async function createPlayer(options = {}) {
             : lens.style.animated ? 'style' : splatMesh?.reveal?.active ? 'reveal'
             : !preloaderGone ? 'preloader' : optimizeWait ? 'optimize' : frameRaster && (!batcher.synced || batcher.pending) ? 'batcher'
             : graphApplier.pending.size || graphApplier.waiting.size || graphApplier.baking.size || graphApplier.previewing ? 'bake' : screenFade.active ? 'transition'
-            : pathTracing._dragging ? 'drag' : frameRaster && rasterAO.on && rasterAO.dirty ? 'ao' : splatEnv.busy ? 'splats' : clouds.busy ? 'clouds' : null;
+            : pathTracing._dragging ? 'drag' : hq && viewMode === 'hq' && lens.beams.busy ? 'beams' : frameRaster && rasterAO.on && rasterAO.dirty ? 'ao' : splatEnv.busy ? 'splats' : clouds.busy ? 'clouds' : null;
     }
     // until the raster picture is settled (fades, flights, baking done – a few frames in a row), at most maxMs
     async function rasterSettled(maxMs = 5000) {

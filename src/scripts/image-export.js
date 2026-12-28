@@ -35,7 +35,7 @@ const ICON_CLOSE = icon('close', 'size-3.5');
  *   getSize: the view's canvas pixels; fileAspect: the output aspect of the file's camera (null: none); viewElement: the
  *   3D view's element (the frame overlay goes in there, under the panels – none without)
  */
-export const SAMPLE_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048];
+export const SAMPLE_CHOICES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
 
 export function createImageExport(ctx) {
     const state = { format: 'png', transparent: true, samples: 0, distributed: false, onManager: true, managerLocal: true, busy: false,

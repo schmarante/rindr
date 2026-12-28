@@ -173,6 +173,7 @@ export class PathTracingView {
                                         // the restart count of its picture – the next restart goes back to the normal one
         this.onLightMixEnd = null;      // called when it ends (viewer: closes its window)
         this.onAttach = null;           // the view got the engine back from another player (viewer: sets its scene again)
+        this.onBeams = null;            // light beams changed or their kernel is ready (viewer: draw again)
         this.onDetach = null;           // the engine went to another view (viewer: keeps the picture shown – freezes)
         this.finished = null;           // status of the finished picture still shown after the engine went to another view
         this.visible = true;            // the player can be seen (setVisible): an unseen one does not hold the engine
@@ -800,6 +801,9 @@ export class PathTracingView {
     get maxSamples() { return this._maxSamplesLater ?? this.pathTracer?.maxSamples ?? this._settings.maxSamples; }
     set maxSamples(v) { this._maxSamplesLater = null; this._settings.maxSamples = v; if (this.pathTracer) this.pathTracer.maxSamples = v; }
 
+    /** the count the picture in the view is rendered with (maxSamples: the settings') */
+    get activeSamples() { return this.pathTracer?.maxSamples ?? 0; }
+
     /**
      * The settings' sample count again, but only from the next restart: the image shown keeps the samples it was rendered
      * with (render window with its own count – it would otherwise go on accumulating up to the settings)
@@ -836,9 +840,12 @@ export class PathTracingView {
     }
 
     /** Shadows of glass: { mode: 'transparent' | 'opaque' | 'caustics', fringe 0–1, range (share of the scene size),
-     *  photons (caustics, millions per picture) } */
+     *  photons (caustics, millions per picture), beams (caustics: light beams in the air 0–1, light-beams.js) } */
     setGlassShadow(options) {
         const mode = this.glassShadow.mode;
+        // the beams lie over the picture: no restart
+        if (options.beams != null) this.onBeams?.();
+        if (Object.keys(options).every(k => k === 'beams')) { Object.assign(this.glassShadow, options); return; }
         // another photon count: the grid starts over (the picture shows what is set, also with fewer)
         if (options.photons != null && options.photons !== this.glassShadow.photons && this.owner && this._caustics) this._caustics.signature = '';
         Object.assign(this.glassShadow, options);
@@ -2081,6 +2088,29 @@ export class PathTracingView {
         });
         return null;
     }
+
+    /** light beams (light-beams.js): the photon kernel with its beam pass – null while they are off or it is not ready
+     *  (compiled asynchronously on first use) */
+    get beamSource() {
+        const k = this.glassShadow.beams > 0 && this.owner && this.ready && CAUSTICS.on.value === 1 ? this._caustics : null;
+        if (!k?.ready || k.beamCompiling) return null;
+        if (k.beamsFor === k.beamKernel) return k;
+        k.beamCompiling = true;
+        const own = this._ownCompile = [], kernel = k.beamKernel;
+        try {
+            k.params.count.value = 0;
+            this.renderer.compute(kernel, [1, 1, 1]);
+        } finally {
+            this._ownCompile = null;
+        }
+        const ready = Promise.all(own);
+        this._trackCompile('caustics', ready);
+        ready.then(() => { k.beamsFor = kernel; }).finally(() => { k.beamCompiling = false; this.onBeams?.(); });
+        return null;
+    }
+
+    /** the beams' kernel compiling (an export waits for it) */
+    get beamsPending() { return this.glassShadow.beams > 0 && !!this.owner && !!this._caustics?.beamCompiling; }
 
     // a camera change pending (restartCamera) taken over – true if there was one
     _applyCamera() {

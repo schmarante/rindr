@@ -5,7 +5,8 @@
 //   const menu = new SetupMenu(element, title, { onClose });   // onClose: ✕ in the header
 //   const s = menu.addSection('pt', 'Path tracing');
 //   s.toggle(label, get, set)                → control
-//   s.range(label, get, set, min, max, step) → control (slider + number field, applies live)
+//   s.range(label, get, set, min, max, step, { log }) → control (slider + number field, applies live; log: the slider
+//                                              in quarter steps of a doubling, for wide ranges – min > 0)
 //   s.select(label, options, get, set)       → control (options: [{ label, value }])
 //   s.text(label, get, set, { placeholder, mask }) → control (applies on Enter/leaving the field;
 //                                              mask(value): shown instead of the value, field empties on focus)
@@ -144,16 +145,16 @@ class Section {
     }
 
     /** Slider + number field; applies while dragging */
-    range(label, get, set, min, max, step) {
+    range(label, get, set, min, max, step, { log = false } = {}) {
         const decimals = Math.max(0, -Math.floor(Math.log10(step)));
         const slider = el('input', 'min-w-0 flex-1 accent-sky-400');
-        Object.assign(slider, { type: 'range', min, max, step });
+        Object.assign(slider, log ? { type: 'range', min: Math.log2(min), max: Math.log2(max), step: 0.25 } : { type: 'range', min, max, step });
         const number = el('input', INPUT);
         Object.assign(number, { type: 'number', min, max, step });
         const row = this._row(label, slider, number);
         const refresh = () => {
             const v = Number(get());
-            slider.value = v;
+            slider.value = log ? Math.log2(Math.max(v, min)) : v;
             if (focusedIn(number) !== number) number.value = v.toFixed(decimals);
         };
         const apply = v => {
@@ -161,7 +162,7 @@ class Section {
             set(Math.min(max, Math.max(min, v)));
             refresh();
         };
-        slider.addEventListener('input', () => apply(Number(slider.value)));
+        slider.addEventListener('input', () => apply(log ? Math.round(2 ** Number(slider.value) / step) * step : Number(slider.value)));
         number.addEventListener('change', () => apply(Number(number.value)));
         number.addEventListener('keydown', e => { if (e.key === 'Enter') number.blur(); });
         return this._control(row, refresh, [slider, number]);
