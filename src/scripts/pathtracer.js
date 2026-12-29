@@ -908,7 +908,7 @@ export class PathTracingView {
             }
             this.pathTracer.maxBounces = this.bounces;
             this._applyClamp({ lamps: true });
-            this.pathTracer.frameBudget = this.gpuCautious ? PATHTRACING.minFrameBudget : PATHTRACING.startFrameBudget;
+            this.pathTracer.frameBudget = this._startBudget();
             this._firstSample = performance.now();
             debugLog(`[Pathtracer] scene set up in ${(this._firstSample - t0).toFixed(0)} ms (main thread)`);
         } finally {
@@ -1082,6 +1082,8 @@ export class PathTracingView {
                 this._motionReady = false;
             }
             this._featureKey = key;
+            // the dispatch size so far was measured with the cheaper materials before
+            if (this._heavy()) { this.pathTracer.frameBudget = Math.min(this.pathTracer.frameBudget, this._startBudget()); this._heavyUnmeasured = true; }
             debugLog(`[Pathtracer] kernel features: ${key}`);
         }
     }
@@ -1504,7 +1506,7 @@ export class PathTracingView {
             timer.begin();
             let result;
             try { begin(group); } finally { result = timer.end(); }
-            this._timings.push({ kind, result });
+            this._timings.push({ kind, result, restart: this._restarts });
         };
         this._timings = [];
         this._timestamps = true;
@@ -1523,11 +1525,14 @@ export class PathTracingView {
         // a skipped dispatch since the last read: its pass (empty) is among the queries – drop this read
         const skips = this._skips || 0, clean = skips === this._lastSkips;
         this._lastSkips = skips;
-        const timings = this._timings;
+        // (a restart forgets them: the picture before may have been far cheaper – its times arriving late put up to 64
+        // dispatches of wool into one frame, the GPU was busy for seconds and the browser gave its GPU process up)
+        // – not while orbiting: every frame restarts there, with the same materials
+        const motion = !!this._motion, restart = this._restarts;
+        const timings = motion ? this._timings : this._timings.filter(t => t.restart === restart);
         this._timings = [];
         if (!traced || !clean || !timings.length) return;   // drop those times
         this._tsPending = true;
-        const motion = !!this._motion;
         Promise.all(timings.map(({ kind, result }) => result.then(r => ({ kind, ms: r?.delta ?? 0 })))).then(times => {
             this._tsPending = false;
             let ms = 0, photonMs = 0;
@@ -1536,7 +1541,7 @@ export class PathTracingView {
                 else photonMs = Math.max(photonMs, d);
             }
             if (photonMs > 0) this._caustics.adapt(photonMs, PATHTRACING.frameTargetMs * (this.gpuCautious ? 0.5 : 1) * PATHTRACING.caustics.frameShare);
-            if (ms > 0) this._adapt(ms, motion);
+            if (ms > 0 && (motion || this._restarts === restart)) this._adapt(ms, motion);
         }, () => { this._tsPending = false; });
     }
 
@@ -1557,7 +1562,8 @@ export class PathTracingView {
             pt.renderScale = Math.min(this.motion.renderScale, this._motion.saved.renderScale) * this._motionScale;
             return;
         }
-        this._frameMs = ms;
+        this._frameMs = this._lastFrameMs = ms;
+        this._heavyUnmeasured = false;
         const set = f => { pt.frameBudget = Math.round(Math.min(Math.max(pt.frameBudget * f, PATHTRACING.minFrameBudget), PATHTRACING.frameBudget)); };
         // tiles cost very differently (empty background ~1 ms, the model many times that): shrink at once on a slow
         // one, grow only once a whole sample has run – by its most expensive tile
@@ -1902,7 +1908,7 @@ export class PathTracingView {
         if (!pull.length) this._accelPulled = restart;   // (nothing there to bring back – nothing to cover)
         accel.endRound({ pull, final: this._isDone(), soon: this._accelPulled !== restart,
             wanted: () => !this._motion && this._restarts === restart }).then(r => {
-            if (r?.ms > 0) this._adapt(r.ms, false);
+            if (r?.ms > 0 && this._restarts === restart) this._adapt(r.ms, false);
             if (r?.pulled) this._accelPulled = restart;
         }, () => { this._accelPulled = restart; /* lost: lostListeners restart */ });
     }
@@ -1911,12 +1917,18 @@ export class PathTracingView {
     // the denoiser starts – else it took the last intermediate one (up to PULL_MS old, or only the first tile)
     _finishAccelerated(accel, pt) {
         if (accel.busy || this._motion || !(pt.maxSamples > 0) || !(pt._lastSampleCounts?.min >= pt.maxSamples)) return;
-        const output = this.renderer.backend.get(pt._pathTracer.outputTarget)?.texture, restart = this._restarts;
-        if (!output || !accel.newer(output) || this._accelFinal === restart) return;
+        const output = this._pictureAway(accel), restart = this._restarts;
+        if (!output) return;
         accel.bringBack().catch(() => {}).then(() => {   // (lost: lostListeners restart)
             this._accelPulled = restart;
             if (accel.newer(output)) this._accelFinal = restart;   // could not be read: on with what is here
         });
+    }
+
+    // the output texture while the program has a newer picture of it than the browser, else null
+    _pictureAway(accel) {
+        const output = accel && this.renderer.backend.get(this.pathTracer._pathTracer.outputTarget)?.texture;
+        return output && accel.newer(output) && this._accelFinal !== this._restarts ? output : null;
     }
 
     /** the accelerator holds the up-to-date output (buckets: read there) */
@@ -2195,7 +2207,7 @@ export class PathTracingView {
         // the standing-still one for good (user: stuck at a fraction of the resolution, also after orbiting again)
         const saved = { renderScale: this._settings.renderScale, bounces: this.bounces,
             minSamples: this._fullFirst ? this._fullFirstMin : pt.minSamples,
-            frameBudget: pt.frameBudget === MOTION_FRAME_BUDGET ? PATHTRACING.startFrameBudget : pt.frameBudget };
+            frameBudget: pt.frameBudget === MOTION_FRAME_BUDGET ? this._startBudget() : pt.frameBudget };
         this._motion = { saved, end: 0, moved: performance.now(), seen: 0, still: 0 };   // last change / frames since (_renderPathTraced: standstill)
         pt.renderScale = Math.min(this.motion.renderScale, saved.renderScale) * this._motionScale;   // learned from the GPU time
         pt.maxBounces = Math.min(this.motion.bounces, this.bounces);
@@ -2227,6 +2239,16 @@ export class PathTracingView {
         this._pendingCameraUpdate = true;
     }
 
+    // Wool: a path costs many times that of any other material (fibres in the ray test). Its first dispatches, unmeasured,
+    // are the smallest and one per frame – with the size learned from the material before and several at once the GPU was
+    // busy for > 2 s: the browser gave its GPU process up ("vkAcquireNextImageKHR hangs"), Windows would reset the GPU
+    _heavy() { return kernelFeatures.current.has('wool'); }
+
+    // paths per dispatch before anything is measured
+    _startBudget() {
+        return this.gpuCautious || this._heavy() ? PATHTRACING.minFrameBudget : PATHTRACING.startFrameBudget;
+    }
+
     // Back from motion to full quality: the first sample at full resolution needs several frames
     // (megakernel: one tile per frame), until it is counted the raster image covered the path tracer –
     // the raster view "blipped" in between motion and full quality. Instead compute all tiles of the
@@ -2247,8 +2269,10 @@ export class PathTracingView {
         // as many tiles as fit into PATHTRACING.firstSampleMs (tile time measured while refining); the rest follows
         // in the next frames while the previous image stays (_holdShown, _fade) – all tiles at once took seconds of
         // GPU time in one frame on large scenes at 4K
-        const tileMs = Math.max(this._frameMs || PATHTRACING.frameTargetMs, 1);
-        const tiles = Math.max(1, Math.floor(PATHTRACING.firstSampleMs / tileMs));
+        // (not measured since the restart: at least as slow as the last one measured – with the target assumed, six tiles of
+        // wool at 0.4 s each went out in one frame)
+        const tileMs = Math.max(this._frameMs || Math.max(PATHTRACING.frameTargetMs, this._lastFrameMs || 0), 1);
+        const tiles = this._heavyUnmeasured && this._heavy() ? 1 : Math.max(1, Math.floor(PATHTRACING.firstSampleMs / tileMs));
         for (let i = 0; i < Math.min(tiles, 64); i++) {
             inner.update();
             if (inner._tileProgress === 1) break;
@@ -2339,7 +2363,9 @@ export class PathTracingView {
         const pt = this.pathTracer;
         if (pt.maxSamples <= 0) return false;
         if (this.denoiseEnabled) return this.denoiser.complete;
-        return pt._lastSampleCounts.min >= pt.maxSamples;
+        // (without the denoiser, which waits for it: the finished picture back from the accelerator – an export took the
+        // last intermediate one)
+        return pt._lastSampleCounts.min >= pt.maxSamples && !this._pictureAway(getAccelerator());
     }
 
     /** State for diagnostics after a GPU reset (viewer.js keeps the last one): budget, dispatch times, sizes */
