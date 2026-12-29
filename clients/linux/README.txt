@@ -2,7 +2,7 @@ RINDR render computer (Linux)
 =============================
 
 Start rindr-render.sh (double-click in the file manager, "Run"/"Execute"): RINDR opens in a window of its own – like
-RINDR-Render.exe on Windows (clients/windows), without its HQ accelerator. No terminal needed; messages go to
+RINDR-Render.exe on Windows (clients/windows). No terminal needed; messages go to
 ~/.local/share/rindr-render/log.txt (node: log-node.txt, manager: log-manager.txt), or to the terminal it was started
 from. Errors appear as a dialog. Closing the last RINDR window ends the program.
 Requirements: Python 3, a Chromium browser with WebGPU (on Linux via Vulkan – the program switches it on), a current
@@ -45,6 +45,17 @@ M) Render manager
 Start ./rindr-render.sh --manager (with --farm if the nodes have a password). It brokers the render nodes to RINDR in an
 ordinary browser: there, Settings > Distributed Rendering > "Render manager", enter this computer's address. A firewall
 must let TCP 39841 through in the local network. More in the README.txt of the Windows version (M).
+
+H) HQ accelerator (hardware ray tracing)
+High Quality is computed with the graphics card's ray tracing cores instead of in the browser: about twice as fast, several
+times with glass and caustics. It has to be built once: native/build.sh (needs g++, git, Python 3 with venv, curl; downloads
+its tools into ~/.cache/rindr-build, installs nothing on the system; the result is in accel/). From then on every window of
+this program uses it by itself; render nodes and render slaves too. For RINDR in an ordinary browser tab:
+./rindr-render.sh --service, switch on Settings > Path tracing > "HQ accelerator" and reload the page.
+Requirements: a graphics card with hardware ray tracing and a driver with Vulkan 1.3 and VK_KHR_ray_query. Without them,
+or without the build, High Quality runs in the browser as usual. The first picture of a new kind of scene comes from the
+browser until the kernel is translated (some seconds); translated kernels are kept in ~/.cache/rindr-render/kernels.
+--no-accelerator starts without it.
 
 Node and manager need a RINDR version that knows the Linux starter: without --base the program loads the public
 address; another one with --base <address> (e.g. your own server).

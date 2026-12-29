@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# rindr-render.py – RINDR on a Linux render computer, the counterpart of clients/windows/RINDR-Render.exe (without its HQ
-# accelerator): the windows are app windows of a Chromium-based browser (own profile per kind, the high-performance GPU,
-# WebGPU over Vulkan, no throttling when covered or in the background). Python 3 standard library only; start it with
+# rindr-render.py – RINDR on a Linux render computer, the counterpart of clients/windows/RINDR-Render.exe: the windows are
+# app windows of a Chromium-based browser (own profile per kind, the high-performance GPU, WebGPU over Vulkan, no
+# throttling when covered or in the background). The HQ accelerator (hardware ray tracing) is a program of its own,
+# accel/rindr-accel (native/build.sh) – started and ended from here when it is there. Python 3 standard library only; start it with
 # rindr-render.sh (double click in the file manager: no terminal – the output goes to
 # ~/.local/share/rindr-render/log.txt – log-node.txt, log-manager.txt –, errors as a dialog).
 #   rindr-render.py                         RINDR in a window (--base, default the public address); pairing links pasted
@@ -10,7 +11,10 @@
 #                                           …?render-client#pair=<code> a render client of distributed rendering
 #   rindr-render.py --node                  a render node: viewers in the network find and pair it (notes/distributed.md)
 #   rindr-render.py --manager               the render manager: brokers the render nodes to viewers in browsers (port 39841)
+#   rindr-render.py --service               only the HQ accelerator, for RINDR in an ordinary browser tab (setting "HQ
+#                                           accelerator"); no window, Ctrl+C ends it
 #   options: --farm <password> --base <address> --gpus --print --debug-port <n>
+#            --no-accelerator (HQ in the browser only, without accel/rindr-accel)
 #            --unsafe-webgpu (the browser offers WebGPU only with --enable-unsafe-webgpu – older versions)
 # The pages talk to this program over a WebSocket on 127.0.0.1 (?bridge=<port>.<token> – src/scripts/native/host.js):
 # the messages of RINDR-Render.exe's windows (op open, farm.watch, farm.pair, farm.answer, farm.busy) and named channels
@@ -49,6 +53,7 @@ BRIDGE_MAX = 64 << 20       # a page's message to this program
 PAGE_WAIT = 30              # s: the manager page did not come – a RINDR without the manager (--base)
 GRACE = 30                  # s after the start: no window and no page connected yet is no end
 DATA = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'rindr-render')
+ACCELERATOR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'accel', 'rindr-accel')
 BROWSERS = ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable',
             'brave-browser', 'vivaldi')
 
@@ -327,6 +332,11 @@ class NodeAnswers(asyncio.DatagramProtocol):
 
 # ---------- the program ----------
 
+def accelerator_command(base):
+    origins = list(TRUSTED) + [origin_of(base or PUBLIC)]
+    return [ACCELERATOR] + [x for o in origins if o for x in ('--allow-origin', o)]
+
+
 class Program:
     def __init__(self, args):
         self.a = args
@@ -345,11 +355,49 @@ class Program:
         self.ever_attached = False
         self.viewers = {}          # manager: viewer id → WebSocket
         self.next_viewer = 1
+        self.accelerator = None    # the process of accel/rindr-accel (hardware ray tracing available)
+
+    # --- HQ accelerator ---
+    async def start_accelerator(self):
+        """accel/rindr-accel: up when it names its port; it ends by itself without ray tracing cores (code 3)"""
+        if self.a.no_accelerator or not os.access(ACCELERATOR, os.X_OK):
+            return
+        cmd = accelerator_command(self.a.base) + ['--parent']
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                        stderr=subprocess.STDOUT, start_new_session=not console)
+        except OSError as e:
+            log(f'HQ accelerator: could not start ({e})')
+            return
+        self.accelerator = proc
+        ready = asyncio.get_running_loop().create_future()
+
+        async def output():
+            async for line in proc.stdout:
+                text = line.decode(errors='replace').rstrip()
+                log(text)
+                if text.startswith('Browser tabs:') and not ready.done():
+                    ready.set_result(True)
+            await proc.wait()
+            self.accelerator = None
+            if not ready.done():
+                ready.set_result(False)
+            else:
+                log('HQ accelerator ended - HQ goes on in the browser')
+        self.accelerator_output = asyncio.create_task(output())
+        try:
+            up = await asyncio.wait_for(asyncio.shield(ready), 10)
+        except asyncio.TimeoutError:
+            up = False
+            proc.terminate()
+        if not up:
+            self.accelerator = None
+            log('HQ accelerator not available - HQ in the browser')
 
     # --- windows ---
     def url_with_bridge(self, url):
         base, _, tail = url.partition('#')
-        base += ('&' if '?' in base else '?') + f'bridge={self.port}.{self.token}'
+        base += ('&' if '?' in base else '?') + ('native&' if self.accelerator else '') + f'bridge={self.port}.{self.token}'
         return base + ('#' + tail if tail else '')
 
     def pairing_page(self, line):
@@ -489,7 +537,7 @@ class Program:
     # --- render node ---
     async def serve_node(self, gpu):
         loop = asyncio.get_running_loop()
-        me = lambda: {'id': node_id, 'name': self.name, 'gpu': gpu, 'rt': False, 'locked': bool(self.a.farm), 'busy': self.node_busy}
+        me = lambda: {'id': node_id, 'name': self.name, 'gpu': gpu, 'rt': bool(self.accelerator), 'locked': bool(self.a.farm), 'busy': self.node_busy}
         node_id = secrets.token_hex(6)
         try:
             await loop.create_datagram_endpoint(lambda: NodeAnswers(me), local_addr=('0.0.0.0', FARM_PORT))
@@ -594,6 +642,7 @@ class Program:
     async def run(self, first_url, first_kind):
         server = await asyncio.start_server(self.serve_page, '127.0.0.1', 0)
         self.port = server.sockets[0].getsockname()[1]
+        await self.start_accelerator()
         if self.a.node:
             if not await self.serve_node(self.gpu):
                 return fail(f'Another render node runs on this computer already (port {FARM_PORT} taken).')
@@ -638,7 +687,7 @@ def main():
 
     class A:
         link = base = farm = debug_port = ''
-        node = manager = print = list_gpus = unsafe_webgpu = False
+        node = manager = print = list_gpus = unsafe_webgpu = no_accelerator = service = False
     a = A()
     i = 0
     while i < len(argv):
@@ -654,6 +703,10 @@ def main():
             a.manager = True
         elif x == '--unsafe-webgpu':
             a.unsafe_webgpu = True
+        elif x == '--service':
+            a.service = True
+        elif x == '--no-accelerator':
+            a.no_accelerator = True
         elif x == '--viewer':
             pass
         elif x in ('--base', '--farm', '--debug-port'):
@@ -666,6 +719,11 @@ def main():
         else:
             a.link = x
         i += 1
+
+    if a.service:
+        if not os.access(ACCELERATOR, os.X_OK):
+            return fail('The HQ accelerator is not built (clients/linux/native/build.sh).')
+        os.execv(ACCELERATOR, accelerator_command(a.base))
 
     # (double click: no terminal – the output into the log, one per role: a node and RINDR may run at the same time)
     if not console and not a.print and not a.list_gpus:
@@ -707,6 +765,11 @@ def main():
         for w in p.windows:
             if w.poll() is None:
                 w.terminate()
+        if p.accelerator:
+            try:
+                p.accelerator.terminate()
+            except ProcessLookupError:
+                pass
     return code
 
 

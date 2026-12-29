@@ -12,5 +12,6 @@ Across areas; items that belong to one area are in its file ("Open").
 - STEP not supported: pure CSG files (`notes/step-import.md`; hardening with a checking tool: "Hardening").
 - Library updates: where feedback to the library developers is kept and how it proceeds – to be settled at the next update.
 - Real GPU / real browser: final acceptance by the user.
-- HQ accelerator (hardware ray tracing) for Linux: planned in stages, `notes/render-split.md` "HQ accelerator for Linux"; first step is the proof that the translated kernel runs under Vulkan.
+- HQ accelerator for Linux (`notes/render-split.md`): AMD and Intel graphics cards untested; the Windows program with the shared service files (`kernel.cpp`, `service.cpp`, `ws.cpp`), also as built by `clients/windows/build-linux.sh`, runs under Wine – once on a real Windows, then `gpu.cpp` onto `rt-scene.h`.
+- HQ through WebGPU on D3D12 (the exe's window under Wine, with and without the accelerator): the sample scene's car paint is black instead of blue, in raster it is right; on Linux (Vulkan) HQ is right too. Look on a real Windows whether it is only Wine's D3D12 layer; suspect the colour texture's way into the path tracer.
 - RINDR-Render.exe: caustics and light beams in the air checked only with a stand-in for the program, not yet with the exe itself.

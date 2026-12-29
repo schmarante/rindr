@@ -56,7 +56,7 @@ Checked (real GPU): 60 buckets with 2 client tabs in 13.6 s (the clients took ov
 - **Roles** (one program, RINDR-Render.exe): viewer (start without argument) and render node (`--node`): a
   render client in its own WebView2 window (`?render-client=<computer name>&node&native`, own profile `RINDR-Render\node`),
   computes with the program's accelerator. Third role: render manager (`--manager`, next section).
-  Under Linux the same roles with `clients/linux/rindr-render.sh` (without accelerator; page ↔ program via
+  Under Linux the same roles with `clients/linux/rindr-render.sh` (page ↔ program via
   `native/host.js` – `notes/render-split.md` "Linux starter").
 - **Finding** (`clients/windows/native/farm.cpp`): the node answers the search `RINDR-FIND 1` on UDP 39840 with
   `{ id, name, gpu, rt, locked, busy }`; the viewer asks every 2 s across the whole network (255.255.255.255) and on itself

@@ -1,4 +1,6 @@
-// WebSocket server (ws.h) – Winsock, SHA-1 of the handshake from Windows' crypto API (bcrypt), base64 from crypt32.
+// WebSocket server (ws.h) – Winsock (SHA-1 of the handshake from Windows' crypto API, base64 from
+// crypt32) or POSIX sockets (hash.h).
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <winsock2.h>
@@ -6,19 +8,36 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <wincrypt.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "hash.h"
+// (Winsock's names for the same calls; a peer gone while sending must not end the program: MSG_NOSIGNAL)
+using SOCKET = int;
+using BOOL = int;
+static constexpr int INVALID_SOCKET = -1, SD_BOTH = SHUT_RDWR, TRUE = 1;
+static int closesocket(int s) { return ::close(s); }
+#endif
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include "ws.h"
 
+#ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "crypt32.lib")
+#endif
 
 namespace ws {
 
 static std::string lower(std::string s) { std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)tolower(c); }); return s; }
 
+#ifdef _WIN32
 static std::string acceptKey(const std::string& key) {
     std::string in = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     unsigned char hash[20] = {};
@@ -30,14 +49,27 @@ static std::string acceptKey(const std::string& key) {
     out.resize(len);
     return out;
 }
+static constexpr int SEND_FLAGS = 0;
+#else
+static std::string acceptKey(const std::string& key) { return hash::base64(hash::sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")); }
+static constexpr int SEND_FLAGS = MSG_NOSIGNAL;
+#endif
 
 bool Server::listen(uint16_t port, bool network) {
+#ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#ifdef _WIN32
     if (s == INVALID_SOCKET) { fprintf(stderr, "no socket (%d)\n", WSAGetLastError()); return false; }
     BOOL exclusive = TRUE;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&exclusive, sizeof exclusive);
+#else
+    if (s == INVALID_SOCKET) { perror("no socket"); return false; }
+    int again = 1;   // (a restart right after an end: the old connections still wait there – a second service fails all the same)
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &again, sizeof again);
+#endif
     sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -78,7 +110,11 @@ Connection* Server::accept() {
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay);
         // (a peer that connects and sends nothing must not hold up everyone after it – the render manager listens to the
         // whole network)
+#ifdef _WIN32
         DWORD timeout = 5000;
+#else
+        timeval timeout = { 5, 0 };
+#endif
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
         // the handshake: HTTP headers up to the empty line
         std::string req;
@@ -104,14 +140,14 @@ Connection* Server::accept() {
         if (!upgrade || !pathOk || !originAllowed(origin)) {
             const char* reply = !originAllowed(origin) && upgrade ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                                                                    : "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            send(c, reply, (int)strlen(reply), 0);
+            send(c, reply, (int)strlen(reply), SEND_FLAGS);
             if (upgrade && !originAllowed(origin)) fprintf(stderr, "refused a page of %s (not an allowed origin)\n", origin.empty() ? "unknown origin" : origin.c_str());
             closesocket(c);
             continue;
         }
         std::string reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acceptKey(key) + "\r\n\r\n";
-        send(c, reply.data(), (int)reply.size(), 0);
-        timeout = 0;   // the connection itself waits as long as it takes
+        send(c, reply.data(), (int)reply.size(), SEND_FLAGS);
+        timeout = {};   // the connection itself waits as long as it takes
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
         auto* conn = new Connection((uintptr_t)c);
         conn->origin = origin;
@@ -180,10 +216,10 @@ bool Connection::sendFrame(uint8_t opcode, const void* data, size_t size) {
     if (size < 126) h[1] = (uint8_t)size;
     else if (size < 65536) { h[1] = 126; h[2] = (uint8_t)(size >> 8); h[3] = (uint8_t)size; hl = 4; }
     else { h[1] = 127; for (int i = 0; i < 8; i++) h[2 + i] = (uint8_t)((uint64_t)size >> (56 - 8 * i)); hl = 10; }
-    if (send((SOCKET)s, (const char*)h, (int)hl, 0) != (int)hl) return false;
+    if (send((SOCKET)s, (const char*)h, (int)hl, SEND_FLAGS) != (int)hl) return false;
     const char* p = (const char*)data;
     while (size > 0) {
-        int n = send((SOCKET)s, p, (int)std::min<size_t>(size, 1 << 20), 0);
+        int n = send((SOCKET)s, p, (int)std::min<size_t>(size, 1 << 20), SEND_FLAGS);
         if (n <= 0) return false;
         p += n;
         size -= (size_t)n;

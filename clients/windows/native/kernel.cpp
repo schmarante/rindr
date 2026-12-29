@@ -1,9 +1,22 @@
-// kernel.h – WGSL → HLSL → DXIL for the path tracer's megakernel.
+// kernel.h – WGSL → HLSL → DXIL (Windows) or SPIR-V (Linux: clients/linux/native) for the path tracer's megakernel.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
 #include <shlobj.h>
+#else
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cstring>
+#include <filesystem>
+#include "hash.h"
+extern char** environ;
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -18,11 +31,18 @@ namespace kernel {
 
 // test switches (environment, for comparisons): RINDR_RT=0 – no hardware ray tracing at all (the kernel's own BVH code,
 // compiled here); RINDR_RT_SHADOWS=0 – shadow rays on the kernel's BVH code
+#ifdef _WIN32
 static bool envOff(const char* name) {
     char v[8] = {};
     DWORD n = GetEnvironmentVariableA(name, v, sizeof v);
     return n == 1 && v[0] == '0';
 }
+#else
+static bool envOff(const char* name) {
+    const char* v = getenv(name);
+    return v && v[0] == '0' && !v[1];
+}
+#endif
 static bool rtShadows() {
     static const bool on = !envOff("RINDR_RT_SHADOWS");
     return on;
@@ -32,6 +52,7 @@ static bool rtAllowed() {
     return on;
 }
 
+#ifdef _WIN32
 static std::string tempDir() {
     char buf[MAX_PATH];
     GetTempPathA(MAX_PATH, buf);
@@ -39,6 +60,17 @@ static std::string tempDir() {
     CreateDirectoryA(dir.c_str(), nullptr);
     return dir;
 }
+#else
+// (for this user only: what is compiled there is run)
+static std::string tempDir() {
+    static const std::string dir = [] {
+        const char* base = getenv("XDG_RUNTIME_DIR");
+        std::string t = std::string(base && *base ? base : "/tmp") + "/rindr-accel-XXXXXX";
+        return std::string(mkdtemp(t.data()) ? t : "");
+    }();
+    return dir;
+}
+#endif
 
 static bool writeFile(const std::string& path, const std::string& text) {
     std::ofstream f(path, std::ios::binary);
@@ -54,6 +86,7 @@ static std::string readText(const std::string& path) {
 }
 
 // runs a program, its output (stdout + stderr) into `output`; exit code
+#ifdef _WIN32
 static int run(const std::string& cmd, std::string& output) {
     std::string log = tempDir() + "\\tool-" + std::to_string(GetCurrentThreadId()) + ".log";
     SECURITY_ATTRIBUTES sa = { sizeof sa, nullptr, TRUE };
@@ -76,6 +109,28 @@ static int run(const std::string& cmd, std::string& output) {
     DeleteFileA(log.c_str());
     return (int)code;
 }
+#else
+static int run(const std::vector<std::string>& args, std::string& output) {
+    const std::string log = tempDir() + "/tool-" + std::to_string((unsigned long)pthread_self()) + ".log";
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_adddup2(&fa, 1, 2);
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    const int err = posix_spawn(&pid, argv[0], &fa, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (err) { output = "cannot start " + args[0] + ": " + strerror(err); return -1; }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    output = readText(log);
+    unlink(log.c_str());
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+#endif
 
 // locals that carry the name of an HLSL intrinsic shadow it – DXC then rejects the call (`float sign = … sign(x)`):
 // every use of such a name that is not a call and not a member is renamed
@@ -419,9 +474,23 @@ static std::vector<Register> reflect(const std::string& h) {
 // DXC: seconds), later starts load it. Key: SHA-256 of the WGSL, the ray tracing patch, this cache format and the tools
 // (size + date of tint.exe / dxc.exe – an update compiles anew). At most CACHE_FILES kernels, the oldest go. ---
 static const int CACHE_FILES = 64;
+#ifdef _WIN32
 static const char DXC_ARGS[] = "-HV 2018 -O3 -Gis";   // (in the key too)
+#else
+// (images without a format in the shader: the HLSL does not name the WebGPU format)
+// (no -Gis here: it marks every operation NoContraction, the browser's own SPIR-V does not – the driver then rounds
+// differently for the two, wool and hair (many fibres, chaotic paths) drift by several percent)
+static const char DXC_ARGS[] = "-HV 2018 -O3 -spirv -fspv-target-env=vulkan1.3 -fspv-use-unknown-image-format";
+#endif
 static const char CACHE_VERSION[] = "rindr-kernel-cache-3";   // 2: shader model 6.5; 3: three-gpu-pathtracer 0.0.30 (layout, shadow rays)
 
+#ifdef _WIN32
+static const char TINT[] = "\\tint.exe", DXC[] = "\\dxc.exe", SEP[] = "\\";
+#else
+static const char TINT[] = "/tint", DXC[] = "/dxc/bin/dxc", SEP[] = "/";
+#endif
+
+#ifdef _WIN32
 static std::string cacheDir() {
     wchar_t p[MAX_PATH];
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return "";
@@ -431,19 +500,43 @@ static std::string cacheDir() {
     WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, out, sizeof out, nullptr, nullptr);
     return out;
 }
+#else
+static std::string cacheDir() {
+    const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    if (!(cache && *cache) && !(home && *home)) return "";
+    const std::string dir = (cache && *cache ? std::string(cache) : std::string(home) + "/.cache") + "/rindr-render/kernels";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return ec ? "" : dir;
+}
+#endif
 
+#ifdef _WIN32
 static std::string fileStamp(const std::string& path) {
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &a)) return "-";
     return std::to_string(a.nFileSizeLow) + ":" + std::to_string(a.ftLastWriteTime.dwLowDateTime) + ":" + std::to_string(a.ftLastWriteTime.dwHighDateTime);
 }
+#else
+static std::string fileStamp(const std::string& path) {
+    struct stat a;
+    if (stat(path.c_str(), &a) != 0) return "-";
+    return std::to_string(a.st_size) + ":" + std::to_string(a.st_mtim.tv_sec) + ":" + std::to_string(a.st_mtim.tv_nsec);
+}
+#endif
 
 static std::string cacheKey(const std::string& wgsl, const std::string& toolDir, bool rt) {
     // (the ray tracing patch's text in the key: a changed patch compiles anew)
-    std::string in = std::string(CACHE_VERSION) + DXC_ARGS + (rt ? std::string(rtShadows() ? "|rt|" : "|rt-bvh-shadows|") + RT_FIRST_HIT + RT_SHADOW : "|sw|") + fileStamp(toolDir + "\\tint.exe") + "|" +
-                     fileStamp(toolDir + "\\dxc.exe") + "|" + wgsl;
+    std::string in = std::string(CACHE_VERSION) + DXC_ARGS + (rt ? std::string(rtShadows() ? "|rt|" : "|rt-bvh-shadows|") + RT_FIRST_HIT + RT_SHADOW : "|sw|") + fileStamp(toolDir + TINT) + "|" +
+                     fileStamp(toolDir + DXC) + "|" + wgsl;
+#ifdef _WIN32
     unsigned char hash[32] = {};
     BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)in.data(), (ULONG)in.size(), hash, sizeof hash);
+#else
+    const std::string digest = hash::sha256(in);
+    unsigned char hash[32];
+    memcpy(hash, digest.data(), sizeof hash);
+#endif
     static const char* hex = "0123456789abcdef";
     std::string out;
     for (unsigned char b : hash) { out += hex[b >> 4]; out += hex[b & 15]; }
@@ -477,6 +570,9 @@ static bool loadCached(const std::string& path, Compiled& c) {
     std::string layout;
     if (!getStr(layout) || layout.size() != sizeof c.layout) return false;
     memcpy(&c.layout, layout.data(), sizeof c.layout);
+#ifndef _WIN32
+    if (!getStr(c.entry)) return false;
+#endif
     c.ok = true;
     c.cached = true;
     return true;
@@ -489,6 +585,10 @@ static void saveCached(const std::string& dir, const std::string& path, const Co
     for (auto& r : c.registers) { o += r.letter; put32(o, r.index); put32(o, r.space); putStr(o, r.type); putStr(o, r.name); }
     putStr(o, std::string(c.dxil.begin(), c.dxil.end()));
     putStr(o, std::string((const char*)&c.layout, sizeof c.layout));
+#ifndef _WIN32
+    putStr(o, c.entry);
+#endif
+#ifdef _WIN32
     std::string tmp = path + ".tmp" + std::to_string(GetCurrentThreadId());
     if (!writeFile(tmp, o) || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp.c_str()); return; }
     // the oldest beyond CACHE_FILES go
@@ -502,6 +602,16 @@ static void saveCached(const std::string& dir, const std::string& path, const Co
     if ((int)files.size() <= CACHE_FILES) return;
     std::sort(files.begin(), files.end());
     for (size_t i = 0; i + CACHE_FILES < files.size(); i++) DeleteFileA((dir + "\\" + files[i].second).c_str());
+#else
+    const std::string tmp = path + ".tmp" + std::to_string(getpid()) + "-" + std::to_string((unsigned long)pthread_self());
+    if (!writeFile(tmp, o) || rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return; }
+    // the oldest beyond CACHE_FILES go
+    std::error_code ec;
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    for (auto& e : std::filesystem::directory_iterator(dir, ec)) if (e.path().extension() == ".kernel") files.push_back({ e.last_write_time(ec), e.path() });
+    std::sort(files.begin(), files.end());
+    for (size_t i = 0; i + CACHE_FILES < files.size(); i++) std::filesystem::remove(files[i].second, ec);
+#endif
 }
 
 static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir, bool rt);
@@ -509,12 +619,16 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
 Compiled compile(const std::string& wgsl, const std::string& toolDir, bool rt) {
     rt = rt && rtAllowed();
     const std::string dir = cacheDir();
-    const std::string path = dir.empty() ? "" : dir + "\\" + cacheKey(wgsl, toolDir, rt) + ".kernel";
+    const std::string path = dir.empty() ? "" : dir + SEP + cacheKey(wgsl, toolDir, rt) + ".kernel";
     Compiled c;
     if (!path.empty() && loadCached(path, c)) {
         // (used: its date marks it as recent for the clean-up)
+#ifdef _WIN32
         HANDLE h = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) { FILETIME now; GetSystemTimeAsFileTime(&now); SetFileTime(h, nullptr, nullptr, &now); CloseHandle(h); }
+#else
+        utimensat(AT_FDCWD, path.c_str(), nullptr, 0);
+#endif
         return c;
     }
     c = compileFresh(wgsl, toolDir, rt);
@@ -526,13 +640,22 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
     Compiled c;
     using clock = std::chrono::steady_clock;
     std::string dir = tempDir();
+#ifdef _WIN32
     std::string base = dir + "\\kernel-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId());
+#else
+    if (dir.empty()) { c.error = "no folder for temporary files"; return c; }
+    std::string base = dir + "/kernel-" + std::to_string((unsigned long)pthread_self());
+#endif
     if (!writeFile(base + ".wgsl", wgsl)) { c.error = "cannot write " + base + ".wgsl"; return c; }
     std::string out;
     auto t0 = clock::now();
     // shader model 6.5 (ray query – DXR 1.1): Windows 10's D3D12 knows it, 6.6 only Windows 11's. Tint offers 6.4 or 6.6
     // – the pathtracer's HLSL is the same for both (checked: all kernels), 6.4 keeps it from using anything newer
+#ifdef _WIN32
     int code = run("\"" + toolDir + "\\tint.exe\" --format hlsl --hlsl-shader-model 6.4 --disable-robustness true -o \"" + base + ".hlsl\" \"" + base + ".wgsl\"", out);
+#else
+    int code = run({ toolDir + TINT, "--format", "hlsl", "--hlsl-shader-model", "6.4", "--disable-robustness", "true", "-o", base + ".hlsl", base + ".wgsl" }, out);
+#endif
     c.tintMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     if (code != 0) { c.error = "tint: " + out; return c; }
     std::string h = readText(base + ".hlsl");
@@ -548,12 +671,22 @@ static Compiled compileFresh(const std::string& wgsl, const std::string& toolDir
         std::regex e(R"(\[numthreads\([^\)]*\)\]\s*void\s+(\w+)\s*\()");
         if (std::regex_search(h, m, e)) entry = m[1].str();
     }
+#ifndef _WIN32
+    c.entry = entry;
+#endif
     writeFile(base + "-final.hlsl", h);
     t0 = clock::now();
     // (DXC_ARGS -Gis: IEEE strictness, as the browser compiles it – without, DXC's fast float math let hair (many fibres,
     // chaotic paths) drift: 3.7 % mean difference to the browser's picture, 0.13 % brighter; with it 1.2 % and the same
     // brightness – simple scenes 5–8 % slower)
+#ifdef _WIN32
     code = run("\"" + toolDir + "\\dxc.exe\" -T cs_6_5 -E " + entry + " " + DXC_ARGS + " -Fo \"" + base + ".dxil\" \"" + base + "-final.hlsl\"", out);
+#else
+    std::vector<std::string> dxc = { toolDir + DXC, "-T", "cs_6_5", "-E", entry };
+    { std::istringstream args(DXC_ARGS); for (std::string a; args >> a;) dxc.push_back(a); }
+    dxc.insert(dxc.end(), { "-Fo", base + ".dxil", base + "-final.hlsl" });
+    code = run(dxc, out);
+#endif
     c.dxcMs = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
     if (code != 0) { c.error = "dxc: " + out.substr(0, 4000); return c; }
     std::string bin = readText(base + ".dxil");

@@ -1,7 +1,9 @@
 // service.cpp – the accelerator protocol on the GPU of this computer.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -316,7 +318,7 @@ bool listen() {
 bool run(const Options& o) {
     if (!start(o)) return true;
     if (!listen()) return false;
-    for (;;) Sleep(INFINITE);
+    for (;;) std::this_thread::sleep_for(std::chrono::hours(24));
 }
 
 }  // namespace service

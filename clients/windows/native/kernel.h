@@ -32,7 +32,10 @@ struct Compiled {
     bool rt = false;                 // hardware ray tracing patched in (TLAS t40, first triangles / boxes t41)
     RtLayout layout;
     std::string error;
-    std::vector<uint8_t> dxil;
+    std::vector<uint8_t> dxil;       // Windows: DXIL; Linux: SPIR-V
+#ifndef _WIN32
+    std::string entry = "main";      // the entry point's name in it
+#endif
     std::vector<Register> registers;
     double tintMs = 0, dxcMs = 0;
     bool cached = false;             // from the cache on disk (no Tint, no DXC)

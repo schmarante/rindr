@@ -14,7 +14,7 @@ directly between the computers; no server is involved. All settings are under **
 Render nodes, the render manager and the accelerator need the render program:
 
 - **Windows:** `RINDR-Render.exe` – details in [`clients/windows/README.txt`](../clients/windows/README.txt)
-- **Linux:** `rindr-render.sh`, without the accelerator – details in [`clients/linux/README.txt`](../clients/linux/README.txt)
+- **Linux:** `rindr-render.sh`; the accelerator is built once with `native/build.sh` – details in [`clients/linux/README.txt`](../clients/linux/README.txt)
 
 ## Pair a computer
 
@@ -64,11 +64,12 @@ One computer renders the 3D window, another shows the interface and receives the
 
 ## HQ accelerator
 
-`RINDR-Render.exe` computes path tracing with the graphics card's hardware ray tracing: about twice as fast, 5–8 times with
+The render program computes path tracing with the graphics card's hardware ray tracing: about twice as fast, 5–8 times with
 glass, caustics or clouds. It works in every window the program opens. For a normal browser tab start
-`RINDR-Render.exe --service`, switch on *Settings → Path tracing → HQ accelerator (RINDR-Render)* and reload the page.
+`RINDR-Render.exe --service` (Linux: `./rindr-render.sh --service`), switch on *Settings → Path tracing → HQ accelerator (RINDR-Render)* and reload the page.
 
-Requirements: Windows 10 (2004) or 11 and a graphics card with hardware ray tracing. Otherwise High Quality runs in the
+Requirements: a graphics card with hardware ray tracing; Windows 10 (2004) or 11, or Linux with a Vulkan 1.3 driver that
+offers ray queries (`VK_KHR_ray_query`) and the accelerator built (`clients/linux/native/build.sh`). Otherwise High Quality runs in the
 browser as usual.
 
 ## Own server

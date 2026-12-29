@@ -3070,7 +3070,7 @@
         "upscale": "Upscaling (FSR)",
         "fsrSharpness": "FSR sharpness",
         "accelerator": "HQ accelerator (RINDR-Render)",
-        "acceleratorHint": "Computes HQ with hardware ray tracing in the program RINDR-Render.exe on this computer (Windows, started without a link). Takes effect from the next page load; without the program HQ runs in the browser as usual.",
+        "acceleratorHint": "Computes HQ with hardware ray tracing in the program RINDR-Render on this computer (Windows: RINDR-Render.exe, Linux: rindr-render.sh --service). Takes effect from the next page load; without the program HQ runs in the browser as usual.",
         "acceleratorReload": "Takes effect after reloading the page.",
         "acceleratorConnecting": "Connecting to RINDR-Render …",
         "acceleratorReady": "Connected: {adapter} with hardware ray tracing.",

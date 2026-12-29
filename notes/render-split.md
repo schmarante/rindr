@@ -343,7 +343,7 @@ Open: prepared scene data instead of original files (notes/distributed.md point 
 own); hardware ray tracing in Stage 7 (measurement in `tests/render-server`: RayQuery 1.2–12×).
 
 State of Stage 6: render computer starters in `clients/` – Windows `clients/windows/RINDR-Render.exe` (source
-`rindr-render.cpp`, built with `build.bat` – looks for Visual Studio and the installed C++ toolset, the WebView2 SDK is fetched once by `clients/windows/webview2/get-webview2.bat`; from WSL always with `clients/windows/build-wsl.sh`: `cmd.exe` does not build in a WSL path, the script builds in the Windows temp folder (`rindr-render-build`) and puts the exe together with `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` into `clients/windows` – without the tools next to it the exe runs without accelerator; exe and tools are not in git),
+`rindr-render.cpp`, built with `build.bat` – looks for Visual Studio and the installed C++ toolset, the WebView2 SDK is fetched once by `clients/windows/webview2/get-webview2.bat`; from WSL always with `clients/windows/build-wsl.sh`: `cmd.exe` does not build in a WSL path, the script builds in the Windows temp folder (`rindr-render-build`) and puts the exe together with `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` into `clients/windows` – without the tools next to it the exe runs without accelerator; exe and tools are not in git; on Linux with `clients/windows/build-linux.sh`, "Building the exe on Linux" below),
 Linux `clients/linux/rindr-render.sh` (→ `rindr-render.py`, below); each with a `README.txt` (English). Both take the pairing link (as argument or
 pasted) and recognise from it what this computer becomes: `…?engine#pair=…` the engine of a remote 3D window,
 `…?render-client#pair=…` a render slave of distributed rendering (link from "Pair computer …" of the master, also on the
@@ -363,8 +363,9 @@ Checked: Linux with `--print`, the exe logic word for word in a g++ test program
 `rindr.dev.dasachtegebot.local.boese.example`, `localhost.boese.example:80`, `localhost:43x` go to the own address.
 
 **Linux starter** (`clients/linux/rindr-render.py`, started via `rindr-render.sh`; Python 3, standard library only): the same
-roles as the exe without its HQ accelerator – without argument the RINDR window, a pairing link, `--node`, `--manager`,
-`--farm`, `--base`, `--print`, `--gpus`, `--debug-port`, `--unsafe-webgpu`. Windows are app windows of a Chromium browser (profile per role
+roles as the exe – without argument the RINDR window, a pairing link, `--node`, `--manager`,
+`--farm`, `--base`, `--print`, `--gpus`, `--debug-port`, `--unsafe-webgpu`, `--no-accelerator`, `--service`
+(the accelerator is a program of its own: "HQ accelerator for Linux" below). Windows are app windows of a Chromium browser (profile per role
 under `~/.local/share/rindr-render/<app|engine|client|node|manager>`). Instead of the WebView2 channel the page talks to the
 program over a WebSocket on 127.0.0.1 (`?bridge=<port>.<token>`, `src/scripts/native/host.js`: `nativeHost()` returns
 `chrome.webview` or the bridge with the same messages as JSON text, `openChannel()` the manager's "relay" channel as a
@@ -419,8 +420,8 @@ Light/dark as Windows ("app mode", `AppsUseLightTheme`; `native/theme.cpp`): tit
 `SetPreferredAppMode` (ordinal 135, undocumented – if missing, only the menus stay light); switching with an open window
 via `WM_SETTINGCHANGE` "ImmersiveColorSet", the menu in the notification area reads the setting when opened.
 The last closed window ends the program. `--service`: only the accelerator (normal browser tab with the
-setting), without window – icon in the notification area with "Quit" (`native/tray.cpp`). With `?native` the page tries to connect for up to 8 s (the exe starts in parallel). Linux has no
-accelerator yet (the starter there only the roles, above "Linux starter"; plan: "HQ accelerator for Linux" below). Expansion stages: (1) local ✓, (2) remote engine uses it (exe with engine link: `&native` ✓, untested on
+setting), without window – icon in the notification area with "Quit" (`native/tray.cpp`). With `?native` the page tries to connect for up to 8 s (the exe starts in parallel). Linux:
+"HQ accelerator for Linux" below. Expansion stages: (1) local ✓, (2) remote engine uses it (exe with engine link: `&native` ✓, untested on
 two computers); open (3) render slave with prepared scene data over the network, (4) Linux (Vulkan).
 - Split: the page stays the brain (scene, materials, kernel WGSL, image chain, denoiser); the exe is a
   small remote GPU behind a WebSocket on 127.0.0.1 (ports 39821–39824, `service::PORTS`; 47821 could not be bound on the
@@ -540,41 +541,73 @@ two computers); open (3) render slave with prepared scene data over the network,
     | Wool (16 samples until done) | 124 s | 88 s | 1.4× | 0.04 % |
     | Hair (`hair-badger`) | 3.5 | 5.1 | 1.5× | 1.2 % |
 
-**HQ accelerator for Linux (planned, nothing built).** Goal: `clients/linux` offers the same service as the exe; the page
-stays as it is (same protocol, `accelerator.js` over the WebSocket).
-- **Why it is worth it:** the browser's WebGPU has no hardware ray tracing on any system – the graphics card's ray tracing
-  cores lie idle there. Vulkan offers them as `VK_KHR_ray_query` (NVIDIA from RTX 20, AMD from RX 6000, Intel Arc); without
-  the extension the service answers `rayTracing: false` and the browser renders itself, as today.
-- **Kernel route:** WGSL → Tint → HLSL → the RT patch of `kernel.cpp` → DXC with `-spirv` (DXC translates `RayQuery` to
-  `SPV_KHR_ray_query`) → Vulkan. The patch, the scene layout (`RtLayout`) and the cache format are thus shared with
-  Windows, one place to maintain. Second choice, if DXC's SPIR-V fails on the megakernel: Tint's GLSL writer + the patch in
-  GLSL (`GL_EXT_ray_query`) + glslang. Rejected: Tint → SPIR-V directly – WGSL has no ray query, the patch would have to work
-  on SPIR-V binaries.
-- **Differences to D3D12 to watch:** registers → descriptor bindings (`-fvk-*-shift`, sets per WebGPU group); buffer and
-  image barriers instead of states; acceleration structures need buffer device addresses; the flags the patch relies on
-  exist (`NO_DUPLICATE_ANY_HIT_INVOCATION`, `TRIANGLE_FACING_CULL_DISABLE`, opaque per instance).
-- **Program:** a small native binary `rindr-accel` (C++17, Vulkan loader, no window) that `rindr-render.py` starts and ends;
-  the starter stays Python and works without it. Opened pages get `&native`.
-- **Stages**, each with a result of its own:
-  1. *Proof (decides about everything else):* build Tint for Linux, translate a recorded megakernel through the route, create
-     the Vulkan pipeline with ray query. Stop or switch to the second choice if the driver rejects it or the compile takes
-     far longer than under Windows (Tint 0.6 s + DXC 7 s).
-  2. *Shared code:* `kernel.cpp`, `service.cpp`, `json.h` free of `windows.h` (process start, temp and cache folder, SHA-256,
-     file stamps behind a small platform header); `ws.cpp` on POSIX sockets. The exe must render pixel-identically afterwards.
-  3. *`gpu_vk.cpp`* behind the interface of `gpu.h`: resources, copies, read-backs, dispatches, timestamps – first with the
-     kernel's own BVH code (`RINDR_RT=0`), picture against the browser's.
-  4. *Ray tracing:* BLAS/TLAS from the scene's BVH buffers (the parsing of `buildRt` shared), then speed against the browser.
-  5. *Packaging:* build script, binary with Tint and DXC for x86-64, licences, README; same graphics card as the browser
-     (computers with two).
-- **Open questions:** gain on Linux (measured only after stage 4); transfer – a browser window offers no shared memory
-  here, the WebSocket brings 60–75 MB/s (scene of 200 MB ≈ 3 s, once per scene); the scene lies in graphics memory twice, as with
-  the exe; AMD and Intel need testers.
-- Known so far: development computer (RTX 3070 Ti, Vulkan 1.4) reports `rayQuery`, acceleration structures and all
-  limits needed; Tint and DXC are not installed there.
-- **How to check without the exe:** a stand-in for the service inside the page (WebSocket replaced, the protocol on a second
-  WebGPU device of an iframe, whose prototypes carry no hooks) runs the whole page side – hand-over, forwarded dispatches,
-  read-backs. Checked with it: caustics and beams, also after a light change, and a render client with it – against the browser's own
-  picture RMSE 0.2 %. It says nothing about Tint, DXC and the ray tracing patch of the exe.
+**Building the exe on Linux** (`clients/windows/build-linux.sh`): a portable cross compiler (LLVM with the free Windows headers),
+the WebView2 SDK and DXC's own release, each pinned with its checksum, plus Tint from the same Dawn commit as the Linux
+accelerator; everything stays in `~/.cache/rindr-build`, the exe and its tools land in `clients/windows`. The sources are the
+same as for `build.bat`; what the free headers lack is in `clients/windows/mingw/`: `wrl/implements.h` (own `Callback`, `Make`,
+`RuntimeClass` for `webview.cpp` and the SDK's options), `uuidof.h` (`__uuidof` for interfaces the toolchain does not know),
+spellings of header names. Differences from `build.bat`: `WebView2Loader.dll` has to lie next to the exe (the static loader needs
+Microsoft's C++ runtime), DXC is newer than the Windows SDK's. CMake must look for libraries only in the toolchain
+(`CMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY`), otherwise it links the host's `librt`.
+How to check without Windows: Wine in a prefix of its own with a D3D12-on-Vulkan layer (and its DXGI – Wine's own hides the GPU
+from the exe): `--service` with `tools/accel-check/materials.mjs` renders with hardware ray tracing, pictures within 0.2–0.5 %
+of the browser (noise); with the WebView2 runtime the own window opens and uses the accelerator over shared memory. This does not
+replace a run on Windows: a real D3D12 driver, tray, firewall and render nodes are not covered.
+
+**HQ accelerator for Linux** (`clients/linux/native/`): the same service as in the exe, as a program of its own without a window –
+`rindr-accel`, next to it `tint` and `dxc/`; built by `native/build.sh` into `clients/linux/accel/` (not in git). The page side is
+unchanged (same protocol over the WebSocket, `accelerator.js`).
+- **Shared with Windows** (`clients/windows/native/`): `service.*`, `ws.cpp`, `json.h`, `hash.h`, `kernel.*` with the RT patch and
+  `RtLayout`. The platform differences sit behind `#ifdef _WIN32` in the files (process start, folders, sockets, hashes);
+  a change there has to build on both systems. `rt-scene.h` reads the BVH buffers (objects, triangle ranges, boxes for
+  wool/hair, opaque rule, table `t41`) without a graphics API – used by the Vulkan side only; `gpu.cpp` still has its own copy
+  in `Impl::buildRt`, a change belongs in both (open: `gpu.cpp` onto the header, needs a build and a picture comparison on
+  Windows).
+- **Kernel route:** WGSL → Tint → HLSL → RT patch → DXC with `-spirv` (`RayQuery` → `SPV_KHR_ray_query`) → Vulkan. The field
+  `Compiled.dxil` holds SPIR-V here. No register shifts: a WGSL binding number is unique within its group, so binding =
+  register number, descriptor set = space; Tint's immediate data (`b0, space1`, the dispatch size) is a small uniform buffer.
+  Without `-Gis`, unlike Windows: in SPIR-V it marks every operation `NoContraction`, the browser's own SPIR-V does not –
+  wool deviated by 8 % with it, 0.3 % without (raw picture, 8 samples), hair was 0.13 % darker; speed the same.
+  Cache `~/.cache/rindr-render/kernels`. Rejected: Tint → SPIR-V directly – WGSL has no ray query, the patch would have to
+  work on SPIR-V binaries.
+- **`gpu_vk.cpp`** (interface `gpu.h`): Vulkan loader opened at run time; images stay in `GENERAL`; one global memory barrier when
+  a command touches what an earlier one in the list wrote (`use`); three lists in flight as on D3D12; robust buffer and image
+  access on. Acceleration structures: BLAS in shared buffers of 256 MB and batches with 128 MB scratch, vertices and indices
+  directly from the scene's buffer by device address. Graphics card: a dedicated one with ray queries first.
+- **Starter:** `rindr-render.py` starts `accel/rindr-accel --parent` before its first window (ends with the starter, however
+  that one ends), waits for the line `Browser tabs:`, then opened RINDR pages get `native`; a render node reports `rt`. The program ends
+  itself without ray tracing cores (code 3) or without a free port (4): the starter goes on without it. `--no-accelerator`,
+  `--service` (only the accelerator, for browser tabs).
+- **Measured** (RTX 3070 Ti, sample scene 960 × 540, the material on its objects, picture export with a warm kernel; RMSE against
+  the browser's picture):
+  | Material | Samples | Browser | Program | Factor | Image |
+  |---|---|---|---|---|---|
+  | Sample scene as it is | 64 | 1.8 s | 0.6 s | 2.9× | 0.19 % |
+  | Car paint | 32 | 1.0 s | 0.4 s | 2.4× | 0.19 % |
+  | Glass | 32 | 14.4 s | 1.4 s | 10× | 0.43 % |
+  | Jade (scattering) | 32 | 18.8 s | 1.6 s | 12× | 0.71 % |
+  | Cloud | 16 | 10.4 s | 1.8 s | 5.7× | 0.21 % |
+  | Soap film | 32 | 11.6 s | 1.8 s | 6.3× | 0.39 % |
+  | Hair (second export) | 32 | 9.8 s | 4.0 s | 2.4× | 0.95 % |
+  | Wool | 8 | 49 s | 24 s | 2.1× | 0.23 % |
+
+  With the denoiser. Raw pictures: mean brightness within 0.01 % of the browser's for every material; the noise starts from one
+  of several patterns, two browser runs differ just as much (compare against browser-to-browser, not against zero). The
+  small caustics scene (640 × 360) gains nothing (0.4 s both), picture 0.12 %; a render client with the program 0.17 %, all its
+  dispatches there.
+  First translation of a megakernel: Tint 0.4 s, DXC 3–5 s, pipeline 5–8 s; from the caches 0.1 s.
+- **Checked:** Khronos validation layer with synchronisation checks on a whole render – no message (counter-check: without the
+  barrier of `use` it reports hazards at once).
+- **Limits:** no shared memory with a browser window, the WebSocket brings 60–75 MB/s (scene of 200 MB ≈ 3 s, once per
+  scene); the scene lies in graphics memory twice, as with the exe. AMD and Intel untested.
+- **Done only with the finished picture** (`_pictureAway` in pathtracer.js, both programs): without the denoiser nothing waited for
+  the program's last picture – "done" came with the sample counts, an export took an intermediate one (noise of 2 samples
+  instead of 64).
+- **How to check:** `tools/accel-check/` (local only): `serve.mjs` (dist/), `materials.mjs` (picture and time per material, browser or
+  program), `caustics.mjs` (also a render client), `switch.mjs` / `gpu-crash.mjs` (does the browser's GPU process survive), `orbit.mjs` (GPU times while orbiting).
+- **Page side without a program:** a stand-in for the service inside the page (WebSocket replaced, the protocol on a second
+  WebGPU device of an iframe, whose prototypes carry no hooks) checks hand-over, forwarded dispatches and read-backs – not Tint,
+  DXC and the RT patch.
 
     (Sample scene, edges, glass, hair with the finished state; the others before `-Gis` – that costs
     5–8 % on simple scenes: sample scene without `-Gis` 65–66, edges 96 samples/s.)

@@ -69,7 +69,8 @@ is needed (otherwise HQ computes in the browser as usual), Windows 10 from versi
 RINDR in a normal browser tab uses it too: start RINDR-Render.exe --service (only the accelerator, no window – a RINDR
 icon in the taskbar's notification area, right-click > "Quit" ends it), in RINDR switch on Settings > Path tracing >
 "HQ accelerator (RINDR-Render)", reload the page.
-tint.exe, dxc.exe, dxcompiler.dll and dxil.dll belong next to RINDR-Render.exe (included in the package).
+tint.exe, dxc.exe, dxcompiler.dll and dxil.dll belong next to RINDR-Render.exe (included in the package), and so does
+WebView2Loader.dll if the package has it (then the program does not start without it).
 --no-accelerator: everything without the accelerator. --base <address>: RINDR from another address (your own server).
 --browser: RINDR in Chrome/Edge instead of its own window. --devtools: developer tools (F12) in its own window.
 
