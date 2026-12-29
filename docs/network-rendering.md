@@ -13,7 +13,7 @@ directly between the computers; no server is involved. All settings are under **
 
 Render nodes, the render manager and the accelerator need the render program:
 
-- **Windows:** `RINDR-Render.exe` – details in [`clients/windows/README.txt`](../clients/windows/README.txt)
+- **Windows:** `RINDR-Render.exe`, ready to run in [`clients/windows`](../clients/windows) (keep the `.exe` and `.dll` files together) – details in [`clients/windows/README.txt`](../clients/windows/README.txt)
 - **Linux:** `rindr-render.sh`; the accelerator is built once with `native/build.sh` – details in [`clients/linux/README.txt`](../clients/linux/README.txt)
 
 ## Pair a computer

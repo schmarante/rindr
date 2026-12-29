@@ -10,11 +10,9 @@ tests/
 .worktrees/
 # local tools (add-on for a modelling program, material library rebuild – notes/material-format.md, notes/material-library.md) – not in git
 tools/
-# built render computer launcher (clients/windows/build.bat, build-linux.sh)
-/clients/windows/*.exe
+# render computer launcher: intermediate files (RINDR-Render.exe and its tools are in git – notes/render-split.md)
 /clients/windows/*.obj
-/clients/windows/*.dll
-/clients/windows/tint.exe
-/clients/windows/dxc.exe
+/clients/windows/*.res
+/clients/windows/*.cache*
 # built HQ accelerator for Linux (clients/linux/native/build.sh)
 /clients/linux/accel/

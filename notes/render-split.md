@@ -343,7 +343,7 @@ Open: prepared scene data instead of original files (notes/distributed.md point 
 own); hardware ray tracing in Stage 7 (measurement in `tests/render-server`: RayQuery 1.2–12×).
 
 State of Stage 6: render computer starters in `clients/` – Windows `clients/windows/RINDR-Render.exe` (source
-`rindr-render.cpp`, built with `build.bat` – looks for Visual Studio and the installed C++ toolset, the WebView2 SDK is fetched once by `clients/windows/webview2/get-webview2.bat`; from WSL always with `clients/windows/build-wsl.sh`: `cmd.exe` does not build in a WSL path, the script builds in the Windows temp folder (`rindr-render-build`) and puts the exe together with `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` into `clients/windows` – without the tools next to it the exe runs without accelerator; exe and tools are not in git; on Linux with `clients/windows/build-linux.sh`, "Building the exe on Linux" below),
+`rindr-render.cpp`, built with `build.bat` – looks for Visual Studio and the installed C++ toolset, the WebView2 SDK is fetched once by `clients/windows/webview2/get-webview2.bat`; from WSL always with `clients/windows/build-wsl.sh`: `cmd.exe` does not build in a WSL path, the script builds in the Windows temp folder (`rindr-render-build`) and puts the exe together with `tint.exe`, `dxc.exe`, `dxcompiler.dll`, `dxil.dll` into `clients/windows` – without the tools next to it the exe runs without accelerator; on Linux with `clients/windows/build-linux.sh`, "Building the exe on Linux" below),
 Linux `clients/linux/rindr-render.sh` (→ `rindr-render.py`, below); each with a `README.txt` (English). Both take the pairing link (as argument or
 pasted) and recognise from it what this computer becomes: `…?engine#pair=…` the engine of a remote 3D window,
 `…?render-client#pair=…` a render slave of distributed rendering (link from "Pair computer …" of the master, also on the
@@ -549,10 +549,16 @@ same as for `build.bat`; what the free headers lack is in `clients/windows/mingw
 spellings of header names. Differences from `build.bat`: `WebView2Loader.dll` has to lie next to the exe (the static loader needs
 Microsoft's C++ runtime), DXC is newer than the Windows SDK's. CMake must look for libraries only in the toolchain
 (`CMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY`), otherwise it links the host's `librt`.
+**The exe is in git**, with its tools and their licences (`licenses/`), so that a pull is enough to run it on Windows. Git shows no
+difference between a current and an outdated exe: whoever changes the sources in `clients/windows` builds again and commits the
+exe in the same change. Tools only when their pinned version changes (35 MB together, every version stays in the history).
+`build.bat`/`build-wsl.sh` write into the same files – commit the build of `build-linux.sh` (reproducible, pinned versions).
 How to check without Windows: Wine in a prefix of its own with a D3D12-on-Vulkan layer (and its DXGI – Wine's own hides the GPU
 from the exe): `--service` with `tools/accel-check/materials.mjs` renders with hardware ray tracing, pictures within 0.2–0.5 %
 of the browser (noise); with the WebView2 runtime the own window opens and uses the accelerator over shared memory. This does not
-replace a run on Windows: a real D3D12 driver, tray, firewall and render nodes are not covered.
+replace a run on Windows: a real D3D12 driver, tray, firewall and render nodes are not covered. Under Wine HQ shows the sample
+scene's car paint black instead of blue, with and without the accelerator; on a real Windows (an exe built with `build.bat`) it is
+right – judge colours of the exe's window on Windows.
 
 **HQ accelerator for Linux** (`clients/linux/native/`): the same service as in the exe, as a program of its own without a window –
 `rindr-accel`, next to it `tint` and `dxc/`; built by `native/build.sh` into `clients/linux/accel/` (not in git). The page side is

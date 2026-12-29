@@ -50,7 +50,7 @@ if [ ! -f tint/tint.exe ]; then
     cmake -S "$root/dawn" -B tint -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 \
         -DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-clang++ -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
         "-DCMAKE_FIND_ROOT_PATH=$root/windows/mingw/x86_64-w64-mingw32" -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
-        "-DCMAKE_CXX_FLAGS=-I$here/mingw -fms-extensions -include cstdlib -include share.h" "-DCMAKE_EXE_LINKER_FLAGS=-static -s" \
+        "-DCMAKE_CXX_FLAGS=-I$here/mingw -fms-extensions -include cstdlib -include share.h -ffile-prefix-map=$root/=" "-DCMAKE_EXE_LINKER_FLAGS=-static -s -Wl,--no-insert-timestamp" \
         -DDAWN_FETCH_DEPENDENCIES=ON -DDAWN_BUILD_SAMPLES=OFF -DDAWN_BUILD_TESTS=OFF -DDAWN_BUILD_BENCHMARKS=OFF \
         -DDAWN_ENABLE_D3D11=OFF -DDAWN_ENABLE_D3D12=OFF -DDAWN_ENABLE_VULKAN=OFF -DDAWN_ENABLE_NULL=OFF \
         -DDAWN_ENABLE_DESKTOP_GL=OFF -DDAWN_ENABLE_OPENGLES=OFF -DDAWN_USE_GLFW=OFF -DDAWN_USE_WINDOWS_UI=OFF \
@@ -71,7 +71,18 @@ for f in rindr-render native/ws native/kernel native/gpu native/service native/w
 done
 for p in "${pids[@]}"; do wait "$p"; done
 (cd "$here" && x86_64-w64-mingw32-windres rindr.rc -O coff -o "$root/windows/obj/rindr.res.o")
-x86_64-w64-mingw32-clang++ -static -municode -mwindows -s obj/*.o webview2/build/native/x64/WebView2Loader.dll.lib \
+# (no time stamp: the same sources give the same file)
+x86_64-w64-mingw32-clang++ -static -municode -mwindows -s -Wl,--no-insert-timestamp obj/*.o webview2/build/native/x64/WebView2Loader.dll.lib \
     -luser32 -lgdi32 -ldxgi -ld3d12 -lshell32 -lws2_32 -lbcrypt -lcrypt32 -lole32 -ladvapi32 -ldwmapi -luuid -o RINDR-Render.exe
 cp -f RINDR-Render.exe tint/tint.exe dxc/bin/x64/dxc.exe dxc/bin/x64/dxcompiler.dll dxc/bin/x64/dxil.dll webview2/build/native/x64/WebView2Loader.dll "$here/"
+# the licences of what is shipped along (the exe and these tools are in git)
+mkdir -p "$here/licenses"
+cp -f dxc/LICENCE-MIT.txt "$here/licenses/dxc-MIT.txt"
+cp -f dxc/LICENSE-LLVM.txt "$here/licenses/dxc-LLVM.txt"
+cp -f dxc/LICENSE-MS.txt "$here/licenses/dxil-dll.txt"
+cp -f webview2/LICENSE.txt "$here/licenses/webview2-loader.txt"
+cp -f "$root/dawn/LICENSE" "$here/licenses/tint.txt"
+cp -f "$root/dawn/third_party/abseil-cpp/LICENSE" "$here/licenses/tint-abseil.txt"
+cp -f "$root/dawn/third_party/spirv-tools/src/LICENSE" "$here/licenses/tint-spirv-tools.txt"
+cp -f mingw/LICENSE.TXT "$here/licenses/cpp-runtime.txt"
 echo "built: $here/RINDR-Render.exe"
