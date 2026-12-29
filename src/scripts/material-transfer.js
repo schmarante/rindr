@@ -23,17 +23,26 @@ const RENDER_KEYS = ['side', 'alphaTest', 'transparent', 'normalScale', 'bumpSca
 const TEXTURE_KEYS = ['colorSpace', 'flipY', 'wrapS', 'wrapT', 'channel', 'rotation', 'anisotropy', 'name'];
 const sources = new Map();    // source id → material manager (the players of this tab)
 const sourceOf = new Map();   // material manager → its source id
+let count = 0;                // sources so far
 
 /**
  * A player's material manager as a source and target of transfers (answers requests of other tabs, takes their
  * textures). Returns its source id (the drag data names it; a drop with the same id is the player's own material).
  */
 export function initMaterialTransfer(materialManager) {
-    const id = sources.size ? `${TAB_ID}#${sources.size + 1}` : TAB_ID;
+    const id = count++ ? `${TAB_ID}#${count}` : TAB_ID;   // (never given again: `received` names materials by it)
     sources.set(id, materialManager);
     sourceOf.set(materialManager, id);
-    if (channel && sources.size === 1) channel.onmessage = e => onMessage(e.data).catch(err => console.warn('[materials] transfer:', err?.message || err));
+    if (channel && !channel.onmessage) channel.onmessage = e => onMessage(e.data).catch(err => console.warn('[materials] transfer:', err?.message || err));
     return id;
+}
+
+/** the player of `materialManager` ends: no longer a source or target */
+export function endMaterialTransfer(materialManager) {
+    const id = sourceOf.get(materialManager);
+    sources.delete(id);
+    sourceOf.delete(materialManager);
+    for (const key of received.keys()) if (key.startsWith(`${id}/`)) received.delete(key);
 }
 
 /** drag data of a scene material of `manager`: { id, tab, def } – def without textures (render.maps: key → name) */

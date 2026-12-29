@@ -11,7 +11,9 @@
 // the settings (samples, resolution, …) are only stored.
 // Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile); the environment's
 // importance-sampling table the library builds on the GPU.
-import { GPUTimer, HalfFloatType, Matrix4, RenderTarget, Vector2, Vector3 } from 'three/webgpu';
+import {
+    BufferAttribute, BufferGeometry, GPUTimer, HalfFloatType, Matrix4, Mesh, MeshStandardNodeMaterial, PerspectiveCamera, RenderTarget, Scene, Vector2, Vector3,
+} from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
 import { KuwaharaFilter } from './kuwahara.js';
 import { MotionDenoiser } from './motion-denoise.js';
@@ -66,7 +68,7 @@ const engine = {
     guides: null, denoiseGuides: null, imageFade: null, adaptiveSampler: null, _imageChain: null,
     // its state – the same for every view (SHARED): loading, compiles, timing, kernels per scene data, denoiser progress
     _loading: null, _tracing: false, _compiling: 0, _compiled: false, _ownCompile: null, _compileJobs: new Set(),
-    _tsPending: false, _motionReady: false, _denoisePrep: null, _denoiseSize: null, _packPipeline: null, _caustics: null, _envSum: null, denoiseProgress: 0, denoiseLoading: false,
+    _tsPending: false, _motionReady: false, _denoisePrep: null, _denoiseSize: null, _packPipeline: null, _caustics: null, _envSum: null, _emptied: null, denoiseProgress: 0, denoiseLoading: false,
 };
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
@@ -74,6 +76,18 @@ const SHARED = ['_loading', '_loadDenoiser', '_GuideKernel', '_tracing', '_compi
     '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_timings', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
     'denoiseLoading'];
+
+// the engine without a player: a scene of one tiny triangle instead of the last player's
+async function emptyEngine() {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1e-3, 0, 0, 0, 1e-3, 0]), 3));
+    geometry.setAttribute('normal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
+    geometry.setAttribute('uv', new BufferAttribute(new Float32Array(6), 2));
+    geometry.setIndex([0, 1, 2]);
+    const scene = new Scene();
+    scene.add(new Mesh(geometry, new MeshStandardNodeMaterial()));
+    await engine.pathTracer.setScene(scene, new PerspectiveCamera());
+}
 
 export class PathTracingView {
     constructor(renderer, { denoiseWeightsUrl }) {
@@ -343,6 +357,24 @@ export class PathTracingView {
     /** the engine may not go to another view now (held, or a bucket / light pass compile running) */
     get locked() {
         return this._holds > 0 || !!this.regionBusy;
+    }
+
+    /**
+     * The player is gone: this view leaves the engine for good. The next waiting view takes it; without one the engine's
+     * scene is replaced by a tiny one – its buffers hold the removed player's models otherwise.
+     */
+    dispose() {
+        for (const key of Object.keys(this)) if (typeof this[key] === 'function') this[key] = null;   // (its hooks into the viewer)
+        this.element = null;
+        this.enabled = false;
+        const pos = engine.queue.indexOf(this);
+        if (pos >= 0) engine.queue.splice(pos, 1);
+        if (engine.owner !== this) return;
+        this._detach();
+        engine.owner = null;
+        const next = engine.queue.find(v => v.visible);
+        if (next) next.claim();
+        else if (engine.pathTracer) engine._emptied = emptyEngine().catch(err => debugLog('[Pathtracer] not emptied:', err));
     }
 
     /** debug (tests): give the engine up and take it back – the steps of handing it to another player and back */
@@ -890,6 +922,7 @@ export class PathTracingView {
             if (!this.claim()) return;
             // path tracer usually preloaded already (the library builds the environment table on the GPU)
             await this.load();
+            await engine._emptied;   // a removed player's scene being taken out
             // wait one frame so the status display becomes visible (hidden tab – render client: no frames, no display)
             if (!document.hidden) await new Promise(resolve => requestAnimationFrame(resolve));
             if (!this.owner) return;   // another player took the engine meanwhile

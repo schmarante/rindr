@@ -98,6 +98,12 @@ export class WoolSystem {
      * @param {() => THREE.Object3D[]} getRoots  model roots (meshes with wool materials)
      * @param {() => number} getScale  scene size (fibre length = woolLength × it)
      */
+    /** the player is gone: its bounds leave the page's map */
+    dispose() {
+        this.onChange = this.onBounds = null;
+        for (const geometry of this._boundsOwn ?? []) WOOL_GEOMETRIES.delete(geometry);
+    }
+
     constructor(scene, getRoots, getScale) {
         this.getRoots = getRoots;
         this.getScale = getScale;

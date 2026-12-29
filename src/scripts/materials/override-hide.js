@@ -17,6 +17,12 @@ export function setPlainView(plainView) {
     return () => plainViews.delete(plainView);
 }
 
+/** the groups of `scene` are gone (its player ended) */
+export function forgetOverrideGroups(scene) {
+    const rootOf = o => { while (o.parent) o = o.parent; return o; };
+    for (let i = entries.length - 1; i >= 0; i--) if (rootOf(entries[i].group) === scene) entries.splice(i, 1);
+}
+
 /**
  * @param {THREE.Renderer} renderer
  * @param {THREE.Object3D} group

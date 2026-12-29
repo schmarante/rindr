@@ -91,14 +91,19 @@ export function getRuntime(hooks) {
 // player: its canvas, its renderer state (p.enter: tone mapping, exposure …).
 const players = [];
 let current = null;
+let defaultTarget = null;       // the renderer's own canvas target
 let defaultTargetClaimed = false;
+let leftOver = false;           // the current player was removed: its values are still in the shared state
 let loopRenderer = null;
 
 /** The renderer's own canvas target for the first player on the page, null for every later one (an own CanvasTarget) */
 export function claimCanvasTarget(renderer) {
     if (defaultTargetClaimed) return null;
     defaultTargetClaimed = true;
-    return renderer.getCanvasTarget();
+    if (!defaultTarget) return (defaultTarget = renderer.getCanvasTarget());
+    // the first player was removed: its canvas goes to this one, without that player's style
+    defaultTarget.domElement.removeAttribute('style');
+    return defaultTarget;
 }
 
 /** Make p the renderer's current player (nothing to do when it already is) */
@@ -106,15 +111,16 @@ export function usePlayer(p) {
     if (current === p) return;
     const renderer = p.renderer, prev = current;
     if (renderer.getCanvasTarget() !== p.ct) renderer.setCanvasTarget(p.ct);
-    if (prev) {
+    if (prev || leftOver) {
         // nothing of the previous one carries over: its render target, its values in the shared uniforms (player-slots.js)
         renderer.setRenderTarget(null);
         renderer.setMRT?.(null);
-        prev.slots = captureSlots();
+        if (prev) prev.slots = captureSlots();
     }
     current = p;
-    if (prev || p.slots) restoreSlots(p.slots ?? null);
-    if (prev) playerSwitched();
+    if (prev || leftOver || p.slots) restoreSlots(p.slots ?? null);
+    if (prev || leftOver) playerSwitched();
+    leftOver = false;
     p.enter?.();
 }
 export const currentPlayer = () => current;
@@ -128,10 +134,25 @@ export function addPlayer(p) {
     loopRenderer.setAnimationLoop(tick);
 }
 
+/**
+ * A player leaves the page for good (viewer.js dispose – not while it draws): out of the loop, its canvas' GPU memory
+ * freed. The renderer's own canvas stays – small – for the next player (without WebGPU the only one it draws into).
+ */
 export function removePlayer(p) {
     const i = players.indexOf(p);
     if (i >= 0) players.splice(i, 1);
-    if (current === p) current = null;
+    if (current === p) { current = null; leftOver = true; }
+    const { renderer, ct } = p;
+    if (ct === defaultTarget) {
+        const shown = renderer.getCanvasTarget();
+        if (shown !== ct) renderer.setCanvasTarget(ct);
+        renderer.setSize(1, 1, false);
+        if (shown !== ct) renderer.setCanvasTarget(shown);
+        defaultTargetClaimed = false;
+    } else {
+        if (renderer.getCanvasTarget() === ct) renderer.setCanvasTarget(current?.ct ?? defaultTarget);
+        ct.dispose();
+    }
 }
 
 // every player draws only while it is awake (something changes or its picture is not finished – viewer.js settleCheck/wake)

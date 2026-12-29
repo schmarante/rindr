@@ -15,12 +15,14 @@ import { EXPORT_LIMIT, FILM_GAUGE, resolveExportSize, fitFrame, frameCamera } fr
 import { MissingFilesError, MESH_EXTENSIONS } from './mesh-formats.js';
 import { MaterialManager, FADE_MASK, baseMaterialName } from './material-manager.js';
 import { BasicView } from './basic-view.js';
-import { setPlainView } from './materials/override-hide.js';
+import { setPlainView, forgetOverrideGroups } from './materials/override-hide.js';
+import { forgetWindows } from './float-window.js';
+import { endPicker } from './ui-controls.js';
 import { MATERIAL_PRESETS, presetName, loadLibraryPresets } from './material-presets.js';
 import { createHostApi, parseBackground } from './player/host-api.js';
 import { requestField, clearFields } from './materials/sss-field.js';
 import { MATERIAL_MIME } from './material-mime.js';
-import { initMaterialTransfer, materialFromTransfer, textureBlob, textureSettings } from './material-transfer.js';
+import { initMaterialTransfer, endMaterialTransfer, materialFromTransfer, textureBlob, textureSettings } from './material-transfer.js';
 import * as libraries from './material-libraries.js';
 import { uvCheckerTexture } from './uv-checker.js';
 import { volumeBounds } from './volumes/volume-bounds.js';
@@ -76,7 +78,7 @@ import { ModelAnimation, createPlaybar, showPlaybar, clipFps } from './animation
 import * as dialogs from './dialog.js';
 import { showNotice as showPageNotice } from './notice.js';
 import { gpuLabel, looksIntegrated } from './gpu-info.js';
-import { triangleLimits, deviceMemoryGB, memoryBudget, BYTES_PER_TRIANGLE, formatBytes, setSafeMode, holdMemory, sizeFor } from './memory-budget.js';
+import { triangleLimits, deviceMemoryGB, memoryBudget, BYTES_PER_TRIANGLE, formatBytes, setSafeMode, holdMemory, forgetOwner, modelBytes, sizeFor } from './memory-budget.js';
 import { beginLoad, crashedLoad, markSafe, isSafe, clearSafe } from './load-guard.js';
 import { findOutliers, formatLength } from './outliers.js';   // patches the path tracer's background lookup – import before it is created
 import { ANALYSIS_KEYS } from './analysis-modes.js';
@@ -88,10 +90,13 @@ import { RasterAO } from './ambient-occlusion.js';
 import { OcclusionCuller } from './occlusion-culling.js';
 import { instancedModelMesh, localBox, lowestInstanced } from './model-instances.js';
 import { icon } from './icons.js';
-import { getRuntime, claimCanvasTarget, usePlayer, currentPlayer, playerCount, addPlayer, onRendererError, onDeviceLost as onRendererLost, importTurn, importRunning,
+import { getRuntime, claimCanvasTarget, removePlayer, usePlayer, currentPlayer, playerCount, addPlayer, onRendererError, onDeviceLost as onRendererLost, importTurn, importRunning,
     getAccelerator, acceleratorSetting, setAcceleratorSetting } from './runtime.js';
 import { resolveFeatures } from './player/features.js';
 import { nativeHost } from './native/host.js';
+import { groupsToHide } from './hidden-groups.js';
+import { Lifetime, releaseGpu } from './lifetime.js';
+import { createImportQueue } from './engine/import-queue.js';
 
 // a part of the UI whose module is loaded on first use: get() → Promise of the instance (created once), now → the
 // instance if it exists already (calls that only matter for an open window)
@@ -129,6 +134,8 @@ THREE.Mesh.prototype.raycast = acceleratedRaycast;
  * @returns {Promise<object>} the debug/test interface (app.js: globalThis.__viewer with ?debug)
  */
 export async function createPlayer(options = {}) {
+    const life = new Lifetime();   // the player's end (dispose, bottom): what it registers on the page goes with it
+    let disposing = null;            // Promise of dispose() once called
     // where the player's elements are: `dom` holds its fixed elements (index.astro – looked up by id; the page today, a
     // shadow root later), `host` takes the hidden file inputs (notes/player.md)
     const dom = options.dom ?? document;
@@ -151,7 +158,7 @@ export async function createPlayer(options = {}) {
         opening.add(p);
         return promise;
     }
-    async function idle() { while (opening.size || loading) await Promise.allSettled([...opening, loading ? loadLoop : null]); }
+    async function idle() { while (opening.size || imports.loading) await Promise.allSettled([...opening, imports.loading ? imports.done : null]); }
     let lastSelect = 'null';   // the selection last told to the host page (told once per change)
     // a file a scene names, from the host page (element.resolveAsset(name, kind) – notes/player.md stage 4): its URL, Blob or
     // File, or nothing (then the usual places). hostAsset → File, hostAssetUrl → URL (a Blob as an object URL)
@@ -215,14 +222,16 @@ export async function createPlayer(options = {}) {
     }
     // freezing: the last picture stays – the engine of a remote 3D window sends it once more at full quality (toUi.settled)
     // (not an HQ player without the engine: its picture stays – drawn anew it would be the raster view)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && !keepsPicture()) wake('visible'); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !keepsPicture()) wake('visible'); }, { signal: life.signal });
     const sizeHandlers = [];
     let sizePending = false;
     function onViewSizeChange(fn) {
-        if (APP_MODE || !playerEl) window.addEventListener('resize', () => { wake('resize'); fn(); });
+        if (APP_MODE || !playerEl) window.addEventListener('resize', () => { wake('resize'); fn(); }, { signal: life.signal });
         else sizeHandlers.push(fn);
     }
-    if (!APP_MODE && playerEl) new ResizeObserver(() => { sizePending = true; wake('resize'); }).observe(viewportEl);   // (a frozen player draws anew)
+    const sizeObserver = !APP_MODE && playerEl ? new ResizeObserver(() => { sizePending = true; wake('resize'); }) : null;
+    sizeObserver?.observe(viewportEl);   // (a frozen player draws anew)
+    life.onEnd(() => sizeObserver?.disconnect());
     function applyPendingSize() {
         if (!sizePending) return;
         sizePending = false;
@@ -494,7 +503,7 @@ export async function createPlayer(options = {}) {
         // – a frozen one wakes by itself as soon as something registers as changing (busyReason: a flight, an explosion, an
         // animation, a bake, HQ restarting … started from anywhere – keys, the host page, a timer)
         awake: () => (!options.element || options.element.isConnected)
-            && ((rest.visible && (!rest.frozen || rest.once || wakeIfBusy())) || !!loading || !!exportRequest || !!captureRequest),
+            && ((rest.visible && (!rest.frozen || rest.once || wakeIfBusy())) || imports.loading || !!exportRequest || !!captureRequest),
     };
     usePlayer(player);
     // the canvas' pixels per CSS pixel: the screen's, unless the view is larger than the GPU's biggest texture (a very tall
@@ -510,7 +519,7 @@ export async function createPlayer(options = {}) {
     rasterAO.install();
     // Basic view: each model material drawn as a plain twin with its base colour (basic-view.js, swapped while drawing)
     const basicView = new BasicView(renderer, scene);
-    setPlainView(s => basicView.active && s === scene);   // helper groups (wool fibres) out of Basic
+    life.onEnd(setPlainView(s => basicView.active && s === scene));   // helper groups (wool fibres) out of Basic
     // tone mapping curves selectable in the camera panel ("Image"); key = stored value. "none" = linear: the exposure times
     // the value, clipped – as a render's plain image (pbrt). three's NoToneMapping skips the exposure (the slider did
     // nothing with this curve), so it is LinearToneMapping; splat scenes still switch to NoToneMapping themselves (their
@@ -527,7 +536,7 @@ export async function createPlayer(options = {}) {
     renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap does not exist under WebGPU
     dom.getElementById('viewport').appendChild(canvasEl);
     // an embedded player takes keys while focused: a click into the view focuses it (the app: keys for the whole page)
-    if (!pageScope) canvasEl.addEventListener('pointerdown', () => playerEl.focus({ preventScroll: true }));
+    if (!pageScope) canvasEl.addEventListener('pointerdown', () => playerEl.focus({ preventScroll: true }), { signal: life.signal });
 
     const controls = new OrbitControls(camera, canvasEl);
     controls.enableDamping = false;
@@ -748,7 +757,7 @@ export async function createPlayer(options = {}) {
     function requeueHQ() {
         if (!keepsPicture()) return;
         pathTracing.finished = null;
-        if (!rest.woken || loading) return;   // (loading: takes the scene over at its end)
+        if (!rest.woken || imports.loading) return;   // (loading: takes the scene over at its end)
         rest.woken = false;
         if (playerCount() > 1 && !pathTracing.queued) updatePathTracingScene();
     }
@@ -763,19 +772,19 @@ export async function createPlayer(options = {}) {
         if (playerCount() < 2 || viewMode !== 'hq' || !pathTracing.enabled || pathTracing.owner) return;
         if (pathTracing.claim({ force: true })) updatePathTracingScene();
     };
-    for (const type of ['pointerdown', 'wheel']) canvasEl.addEventListener(type, takeHQ, { passive: true });
-    window.addEventListener('keydown', e => { if (ownsEvent(e)) takeHQ(); });
+    for (const type of ['pointerdown', 'wheel']) canvasEl.addEventListener(type, takeHQ, { passive: true, signal: life.signal });
+    window.addEventListener('keydown', e => { if (ownsEvent(e)) takeHQ(); }, { signal: life.signal });
     // path tracer modules: not in the start bundle – loaded when the browser is idle after the start, so
     // switching to HQ later does not wait for the download (setScene() waits for it if HQ comes earlier). An embedded
     // player in the Default view leaves them out (~420 KB): HQ (key 3) then loads them first (notes/player.md "lean")
     if (APP_MODE || !playerEl || options.mode === 'hq') (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(() => {
-        pathTracing.load().catch(err => console.warn('[Pathtracer] preload failed:', err));
+        if (!life.ended) pathTracing.load().catch(err => console.warn('[Pathtracer] preload failed:', err));
     }, { timeout: 4000 });
 
     // GPU errors (e.g. model too large for the buffer limits): switch path tracing off instead of
     // flooding the console with follow-up errors. Print each message only once.
     const loggedGpuErrors = new Set();
-    onRendererError(renderer, info => {
+    life.onEnd(onRendererError(renderer, info => {
         if (!info.message?.includes('due to a previous error') && !loggedGpuErrors.has(info.message)) {
             loggedGpuErrors.add(info.message);
             console.error(`WebGPU ${info.type}: ${info.message}`);
@@ -784,7 +793,7 @@ export async function createPlayer(options = {}) {
         // buffer ("Vertex buffer slot 0 … was not set" of an overlay pass switched HQ off)
         const message = info.message || '';
         if (pathTracing.ready && /buffer|binding size|out of memory/i.test(message) && !/vertex buffer slot|index buffer/i.test(message)) pathTracing.fail(message);
-    });
+    }));
     // During movement (mouse pressed, zoom) rasterizer, afterwards path tracing again
     controls.addEventListener('start', () => { releaseExportScale(); releaseRenderView(); pathTracing.beginInteraction(); });
     // near plane of a file camera's clip start (flyToView) – given up when the user moves the camera
@@ -1021,7 +1030,7 @@ export async function createPlayer(options = {}) {
         scene, camera, ground, dome, vignette, contactShadow, splatOpacity, pathTracing, hdriService, assetBase: ASSET_BASE,
         studio: () => studioTexture,
         clouds: () => clouds,
-        isLoading: () => !!loading,
+        isLoading: () => imports.loading,
         upgradeStudio: () => upgradeStudio(),
         smoothChange: () => smoothChange(),
         showProgress: (text, fraction) => showProgress(text, fraction),
@@ -1055,6 +1064,7 @@ export async function createPlayer(options = {}) {
     function upgradeStudio() {
         studioUpgrade ??= renderStudioEnvironment().then(async texture => {
             await pathTracing.prepareEnvironment(texture);
+            if (life.ended) { releaseEnvironment(texture); return; }
             const previous = studioTexture;
             studioTexture = texture;
             if (environment.texture === previous) environment.useTexture(texture);   // releases the small one
@@ -1062,7 +1072,7 @@ export async function createPlayer(options = {}) {
         }).catch(err => console.warn(`Studio environment: ${err.message}`));
         return studioUpgrade;
     }
-    (window.requestIdleCallback || (fn => setTimeout(fn, 500)))(() => { if (!environment.hdri) upgradeStudio(); }, { timeout: 1500 });
+    (window.requestIdleCallback || (fn => setTimeout(fn, 500)))(() => { if (!environment.hdri && !life.ended) upgradeStudio(); }, { timeout: 1500 });
 
     // HDRI at the start: file from public/hdr (app.js: ?hdr=…)
     // or a URL (<rindr-player hdr>): known to the environment by its file name
@@ -1593,7 +1603,7 @@ export async function createPlayer(options = {}) {
         },
     };
     // (keys reach the page's window, not the player element: a command wakes it – selection, gizmo mode …)
-    installKeys({ owns: ownsEvent, targetOf: eventTarget, editing, selecting, panels, run: (name, arg) => { wake('key'); return keyCommands[name](arg); } });
+    installKeys({ signal: life.signal, owns: ownsEvent, targetOf: eventTarget, editing, selecting, panels, run: (name, arg) => { wake('key'); return keyCommands[name](arg); } });
 
     // --- Scenes with several models + asset tracking (scene-state.js, assets.js) ---
     // All loaded models in one list (main model first); sceneIndex = position in the opened scene file
@@ -1678,9 +1688,21 @@ export async function createPlayer(options = {}) {
     async function openSceneFile(...args) {
         sceneOpening++;
         const errorsBefore = errorLog.count;
-        try { return await openSceneFileNow(...args); } finally { if (!--sceneOpening && errorLog.count === errorsBefore) emitLoaded(); }
+        let opened = true;
+        try { return opened = await openSceneFileNow(...args) !== false; } finally { if (!--sceneOpening && opened && errorLog.count === errorsBefore) emitLoaded(); }
     }
+    // what belongs to the opened scene besides its models – put back when the user declines the model that would replace it
+    function keepSceneInfo() {
+        const kept = { missingModels, missingHdri, openedScene, sceneChunks, mainSceneIndex, studioScene, filePool };
+        return () => {
+            ({ missingModels, missingHdri, openedScene, sceneChunks, mainSceneIndex, studioScene, filePool } = kept);
+            refreshSceneGraph();
+            assetsWindow.render();
+        };
+    }
+    // → false: declined by the user, the scene before stays
     async function openSceneFileNow(state, files = [], { reload = false } = {}) {
+        const putBack = keepSceneInfo();
         filePool = [...filePool, ...files];
         // the scene's HDRI where the host page keeps it (or handed in with the scene, e.g. in a package)
         const hdri = state?.environment?.hdri;
@@ -1731,9 +1753,13 @@ export async function createPlayer(options = {}) {
             return;
         }
         mainSceneIndex = first;
-        openModel(sources[first]);
+        let declined = false;
+        openModel(sources[first], { onDeclined: () => { declined = true; putBack(); } });
         sources.forEach((src, i) => { if (src && i !== first) addModel(src, { sceneIndex: i, placement: chunks[i].placement }); });
+        const own = imports.opened;
         await runLoad(null);
+        if (declined) { hideProgress(); return false; }
+        if (imports.opened !== own) return;   // replaced by another model or scene meanwhile: this state is not for it
         await restoreScene(state, { force: true });
         refreshSceneGraph();
         checkAssets(state);
@@ -2108,8 +2134,8 @@ export async function createPlayer(options = {}) {
         ]);
     }
     let rightDown = null;
-    canvasEl.addEventListener('contextmenu', e => e.preventDefault());
-    canvasEl.addEventListener('pointerdown', e => { if (e.button === 2) rightDown = { x: e.clientX, y: e.clientY }; });
+    canvasEl.addEventListener('contextmenu', e => e.preventDefault(), { signal: life.signal });
+    canvasEl.addEventListener('pointerdown', e => { if (e.button === 2) rightDown = { x: e.clientX, y: e.clientY }; }, { signal: life.signal });
     canvasEl.addEventListener('pointerup', e => {
         if (e.button !== 2 || !rightDown) return;
         const moved = Math.hypot(e.clientX - rightDown.x, e.clientY - rightDown.y);
@@ -2127,11 +2153,11 @@ export async function createPlayer(options = {}) {
             if (entry) sceneGraph.select(entry);
         }
         openQuadMenu(e.clientX, e.clientY);
-    });
+    }, { signal: life.signal });
     // Scene Graph: right click on a row selects it (unless already part of the selection) and opens the menu
     dom.querySelector('#scene-graph [data-tree-list]').addEventListener('contextmenu', e => {
         if (treeContextMenu(sceneGraph.entryAt(e.target), e.clientX, e.clientY)) e.preventDefault();
-    });
+    }, { signal: life.signal });
     // the menu of a Scene Graph row (also for a remote UI, by key) – true when there is one
     function treeContextMenu(entry, x, y) {
         if (entry?.kind === 'missing') {
@@ -2156,6 +2182,7 @@ export async function createPlayer(options = {}) {
     const materialManager = new MaterialManager();
     // this player as a source of dragged materials (another tab or player of the page creates them from the description)
     const transferId = initMaterialTransfer(materialManager);
+    life.onEnd(() => endMaterialTransfer(materialManager));
     materialManager.scene = scene;
     materialManager.history = history;
     // Node graphs: constants directly, textures are baked (then update the path tracer)
@@ -2318,6 +2345,7 @@ export async function createPlayer(options = {}) {
     const selectionMaterials = () => (isModelEntry(selection) ? materialManager.materialsOf(selection.object) : []);
     // what the material panel works with (engine side – also without the panel: a remote UI's panel calls it)
     const materialHooks = {
+        signal: life.signal,
         editing: has('material-editor'),   // parameters, node editor, new/copy (player feature)
         hasSelection: () => isModelEntry(selection),
         onAssignToSelection: id => {
@@ -2355,6 +2383,7 @@ export async function createPlayer(options = {}) {
     // Loaded with its first opening (lazy).
     // what the node editor works with (also the editor of a remote UI)
     const nodeHooks = {
+        signal: life.signal,
         preview: (def, nodeId, port, size) => graphApplier.previewNode(def, nodeId, port, size),
         // the pictures from the model file as plain data: texture id + preview image per map key (engine/import-maps.js)
         importMaps: (id, slots) => importMaps(materialManager, id, slots),
@@ -2374,6 +2403,7 @@ export async function createPlayer(options = {}) {
     // --- HDRI editor (hdri/hdri-editor.js): own procedural HDRIs, free window – loaded with its first opening ---
     // what the HDRI editor works with (also the editor of a remote UI – it sends descriptions, rendered here)
     const hdriHooks = {
+        signal: life.signal,
         service: hdriService,
         // rendered image of a description (RGBA half float pixels): shown if that HDRI is (still) the environment
         onApply: ({ half, width, height }, { final, id }) => {
@@ -3233,7 +3263,7 @@ export async function createPlayer(options = {}) {
         if (!anim.clips.length) return;
         const run = () => {
             if (!animations.some(a => a.anim === anim)) return;   // model replaced meanwhile
-            if (loading || preparing() || anim.isLive) { setTimeout(() => whenIdle(run, 2000), 500); return; }
+            if (imports.loading || preparing() || anim.isLive) { setTimeout(() => whenIdle(run, 2000), 500); return; }
             anim.startLive();
             try {
                 if (!anim.isLive) return;
@@ -3741,7 +3771,7 @@ export async function createPlayer(options = {}) {
 
     // --- Undo / redo ---
     function undoRedo(redo) {
-        if (loading) { flashStatus(t('status.busyLoading')); return; }
+        if (imports.loading) { flashStatus(t('status.busyLoading')); return; }
         if (transformer?.dragging) return;
         const label = redo ? history.redo() : history.undo();
         if (!label) { flashStatus(t(redo ? 'status.nothingToRedo' : 'status.nothingToUndo')); return; }
@@ -3773,15 +3803,15 @@ export async function createPlayer(options = {}) {
             setDropTarget(dropLocked ? null : target);
         }
         e.dataTransfer.dropEffect = dropLocked ? 'none' : 'copy';
-    });
-    canvasEl.addEventListener('dragleave', () => { dragPick = ''; setDropTarget(null); });
+    }, { signal: life.signal });
+    canvasEl.addEventListener('dragleave', () => { dragPick = ''; setDropTarget(null); }, { signal: life.signal });
     canvasEl.addEventListener('drop', e => {
         if (!isMaterialDrag(e)) return;
         e.preventDefault();
         const target = dropTarget;
         setDropTarget(null);
         if (target) dropOnto(target, e, { exact: true });   // target is already known (dragover)
-    });
+    }, { signal: life.signal });
     const graphList = dom.querySelector('#scene-graph [data-tree-list]');
     graphList.addEventListener('dragover', e => {
         if (!isMaterialDrag(e)) return;
@@ -4061,12 +4091,12 @@ export async function createPlayer(options = {}) {
         if (!entry) return;
         if (selecting) sceneGraph.select(entry);
         frameObject(entry.object);
-    });
+    }, { signal: life.signal });
 
     let pointerDown = null;
     canvasEl.addEventListener('pointerdown', e => {
         pointerDown = transformer?.busy || skeletonView.busy ? null : { x: e.clientX, y: e.clientY };   // a click on the gizmo is not a selection
-    });
+    }, { signal: life.signal });
     canvasEl.addEventListener('pointerup', e => {
         if (!pointerDown || e.button !== 0) return;
         const moved = Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y);
@@ -4098,7 +4128,7 @@ export async function createPlayer(options = {}) {
         const entry = mesh ? sceneGraph.entryForObject(mesh) : null;
         if (e.shiftKey) { if (entry) sceneGraph.toggleSelect(entry); }   // multi-selection
         else sceneGraph.select(entry);
-    });
+    }, { signal: life.signal });
 
     // Current model: { name, type: 'step', url|file, content? } or { name, type: 'mesh', main, files, baseUrl? }
     let model = null;
@@ -4280,17 +4310,19 @@ export async function createPlayer(options = {}) {
     }
     // Crash guard around a model load (load-guard.js): marker while loading; the model that ended the tab last time is
     // opened in safe mode (half the memory budget: coarser tessellation, fewer workers in parallel)
+    // false: the user declined the file – nothing was loaded, what is shown stays
     async function guardedLoad(source, run, { opening = true } = {}) {
         const info = { name: source.name, size: source.file?.size ?? source.main?.size ?? source.content?.byteLength ?? source.size ?? null, url: source.url ?? null };
         // a file that alone takes a large share of the budget (reading it needs its size, parsing about as much again):
         // ask before reading – the triangle check comes only after it
-        if (opening && info.size && info.size * 2 > memoryBudget() && !await confirmLargeFile(info)) return;
+        if (opening && info.size && info.size * 2 > memoryBudget() && !await confirmLargeFile(info)) return false;
         const safe = isSafe(info);
         setSafeMode(safe);
         if (safe) showNotice({ id: 'safe-mode', icon: 'info', title: t('memory.safe.title'), message: t('memory.safe.message', { name: displayName(info.name) }), timeout: 15000 });
         const loadEnded = beginLoad(info);
         try {
-            return await run(safe);
+            await run(safe);
+            return true;
         } finally {
             loadEnded();
             if (safe) clearSafe();
@@ -4319,7 +4351,7 @@ export async function createPlayer(options = {}) {
     async function ensureStepContent() {
         if (model.content) return;
         showProgress(t('status.loadingFile'));
-        model.content = await readCadContent(model, loadAbort?.signal);
+        model.content = await readCadContent(model, imports.signal);
     }
     // STEP text of a CAD model: a STEP file as read; IGES converted to STEP in a worker first (iges/, loaded on demand); a
     // drawing (cad/): the STEP text of its bodies (empty without) – its lines, fills, texts and 3D surfaces go to
@@ -5007,7 +5039,7 @@ export async function createPlayer(options = {}) {
         });
     // loaded with the first click on KI (lazy)
     const kiRender = lazy(async () => { const { KiRender, describeMaterial } = await import('./ki-render.js'); return new KiRender({
-        layer: host,
+        layer: host, signal: life.signal,
         getTitle: () => model?.name.replace(/\.[^.]+$/, '') || '',
         waitForImage: onProgress => waitForImage(onProgress, () => !!kiRender.now?.isOpen),
         capture: captureFrame,
@@ -5181,7 +5213,7 @@ export async function createPlayer(options = {}) {
         },
     };
     const imageExport = lazy(async () => (await import('./image-export.js')).createImageExport({
-        layer: host,
+        layer: host, signal: life.signal,
         exportImage,
         getName: () => exportName(),
         getSize: () => viewBuffer(),
@@ -5218,7 +5250,7 @@ export async function createPlayer(options = {}) {
     // asset window (links): which files the scene uses, relink missing ones
     // asset window (assets.js): loaded with its first opening. Until then the calls that only matter for an open window do
     // nothing; state for the loading bar waits for the module (in order)
-    const assetsModule = lazy(async () => (await import('./assets.js')).createAssetsWindow({ layer: host, rows: () => assetRows(), onFiles: files => relinkFiles(files),
+    const assetsModule = lazy(async () => (await import('./assets.js')).createAssetsWindow({ layer: host, signal: life.signal, rows: () => assetRows(), onFiles: files => relinkFiles(files),
         remote: { count: () => remoteTextureUrls().length, start: urls => loadRemoteTextures(urls), cancel: () => remoteAbort?.abort() } }));
     // the window's calls go through toUi.assets (a remote UI has its own window – the rows travel with show/render/refresh)
     const assetCall = (method, ...args) => toUi.assets(method, ...args);
@@ -5248,6 +5280,7 @@ export async function createPlayer(options = {}) {
     let bcfModule = null, bcfPanel = null;
     const loadBcf = () => (bcfModule ??= Promise.all([import('./bcf/bcf-format.js'), import('./bcf/bcf-panel.js')]).then(([format, panel]) => {
         bcfPanel = panel.createBcfPanel({
+            signal: life.signal,
             apply: (vp, topic) => applyBcfViewpoint(vp, topic),
             capture: () => captureBcfViewpoint(format.uuid),
             open: () => bcfFileInput.click(),
@@ -5328,7 +5361,7 @@ export async function createPlayer(options = {}) {
         for (const f of wanted) {
             const name = f.filename.split(/[\\/]/).pop();
             const src = await resolveModelSource({ name }, filePool).then(classifyModel);
-            if (src && !rootGroup && !loading) openModel(src);
+            if (src && !rootGroup && !imports.loading) openModel(src);
             else if (src) addModel(src, { sceneIndex: index });
             else missingModels.push({ sceneIndex: index, name, chunk: { file: { name, type: 'mesh' }, placement: null, count: 1, transforms: {}, hidden: [], deleted: [], assignments: {} } });
             index++;
@@ -5481,7 +5514,7 @@ export async function createPlayer(options = {}) {
         setupMenu.hidden = !open;
         if (open) setupWindow.apply();
     }
-    window.addEventListener('keydown', e => { if (e.key === 'Escape' && setupOpen && !dialogOpen() && ownsEvent(e)) { e.stopPropagation(); setSetupOpen(false); } }, true);
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && setupOpen && !dialogOpen() && ownsEvent(e)) { e.stopPropagation(); setSetupOpen(false); } }, { capture: true, signal: life.signal });
     const setUiTool = addTool(panels, { icon: ICON_UI, title: t('toolbar.hideUi'), onClick: () => toggleUi() });
     function toggleUi(hidden = !uiHidden) {
         uiHidden = hidden;
@@ -5507,7 +5540,7 @@ export async function createPlayer(options = {}) {
     const ICON_RESET = icon('reset', 'size-4');
     addTool(editing, { icon: ICON_RESET, title: t('toolbar.resetModel'), onClick: () => resetModel(), start: true, group: 'history' });
     function resetModel() {
-        if (!rootGroup || loading) return;
+        if (!rootGroup || imports.loading) return;
         history.transaction(t('viewer.undo.resetModel'), () => {
             // materials: back to the material from the file
             const byDefault = new Map();
@@ -5554,7 +5587,7 @@ export async function createPlayer(options = {}) {
     history.addEventListener('change', updateHistoryTools);
     updateHistoryTools();
     function toggleExplode() {
-        if (!rootGroup || loading) return;
+        if (!rootGroup || imports.loading) return;
         exploder.toggle();
     }
     exploder.addEventListener('start', () => pathTracing.pauseForEdit());
@@ -5571,7 +5604,7 @@ export async function createPlayer(options = {}) {
         const full = document.fullscreenElement === fullscreenEl;
         setFullTool(full, t(full ? 'toolbar.exitFullscreen' : 'toolbar.fullscreen'));
         setFullTool.button.innerHTML = full ? ICON_FULL_EXIT : ICON_FULL;
-    });
+    }, { signal: life.signal });
     function showHqUnavailable() {
         showNotice({ id: 'no-hq', icon: webgpuBlocked ? 'warning' : 'info', title: t('feature.hqUnsupported.title'),
             message: t(webgpuBlocked ? 'feature.hqUnsupported.blocked' : 'feature.hqUnsupported.message'), timeout: webgpuBlocked ? 0 : 12000 });
@@ -5707,7 +5740,7 @@ export async function createPlayer(options = {}) {
     // import built the path tracer with the solids so far, later ones never got into its BVH (parts missing,
     // could not be shown again). runLoad() calls this right after each load instead.
     async function updatePathTracingScene() {
-        if (!pathTracing.enabled || !rootGroup || pathTracing.ready || pathTracing.building || loading) return;
+        if (!pathTracing.enabled || !rootGroup || pathTracing.ready || pathTracing.building || imports.loading) return;
         const version = sceneVersion;
         try {
             await pathTracing.setScene(scene, camera);
@@ -5897,7 +5930,7 @@ export async function createPlayer(options = {}) {
     const IMPORT_BATCH_MS = 2000;
     controls.addEventListener('change', () => { if (!flight) loadRender.force = true; else loadRender.dirty = true; });
     onViewSizeChange(() => { loadRender.force = true; });
-    window.addEventListener('pointermove', () => { if (loadRender.active) loadRender.dirty = true; });
+    window.addEventListener('pointermove', () => { if (loadRender.active) loadRender.dirty = true; }, { signal: life.signal });
 
     // --- Load and process the model (STEP: tessellate; glTF/.fbx: take over meshes) ---
     // reload = re-tessellate the same STEP model (materials + transforms are kept). The old model stays
@@ -5989,15 +6022,7 @@ export async function createPlayer(options = {}) {
     // meshes hidden through the Scene Graph: nodes holding nothing but them as nodes (checkbox off, can be shown again),
     // the others on their own → { keys, single }
     function hideMeshes(set) {
-        const keys = [];
-        for (const [key, e] of sceneGraph.byKey) {
-            if (e.kind !== 'node' || !e.object) continue;
-            let any = false, all = true;
-            e.object.traverse(o => { if (o.isMesh) { if (set.has(o)) any = true; else all = false; } });
-            if (any && all) keys.push(key);
-        }
-        const covered = m => keys.some(k => { for (let o = m.parent; o; o = o.parent) if (o === sceneGraph.byKey.get(k).object) return true; return false; });
-        const single = [...set].filter(m => !covered(m));
+        const { keys, single } = groupsToHide(sceneGraph.byKey, set);
         single.forEach(m => { m.visible = false; });
         sceneGraph.setHiddenModel([...sceneGraph.hiddenModel, ...keys]);
         updateTransformsAfterVisibility();
@@ -6025,7 +6050,7 @@ export async function createPlayer(options = {}) {
     async function loadModel(reload = false, safe = false) {
         if (model.type === 'splat') {
             // a .ply can also be a plain mesh: then the mesh import
-            if (await (await loadSplatLoader()).isSplatSource(model)) return loadSplatScene();
+            if (await (await loadSplatLoader()).isSplatSource(model, imports.signal)) return loadSplatScene();
             model = meshSourceOf(model);
         }
         const root = new THREE.Group();
@@ -6035,7 +6060,7 @@ export async function createPlayer(options = {}) {
             if (model.type === 'step') await ensureStepContent();
             if (model.type === 'mesh' && !model.main) {
                 showProgress(t('status.loadingFile'));
-                const res = await fetch(model.url, { signal: loadAbort?.signal });
+                const res = await fetch(model.url, { signal: imports.signal });
                 if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
                 model.main = await res.blob();
             }
@@ -6436,8 +6461,8 @@ export async function createPlayer(options = {}) {
                 applySplatUi();   // includes refreshSceneGraph
             };
             const data = await (await loadSplatLoader()).loadSplats(model, {
-                signal: loadAbort?.signal, onProgress: f => showProgress(t('status.loadingSplats'), f),
-                onBegin: d => { try { build(d); } catch (err) { buildError = err; loadAbort?.abort(); } },
+                signal: imports.signal, onProgress: f => showProgress(t('status.loadingSplats'), f),
+                onBegin: d => { try { build(d); } catch (err) { buildError = err; imports.abort(); } },
                 onLoaded: (count, sh) => splat?.setLoaded(count, sh),
                 maxShDegree: SPLATS.shDegree, shBudget: SPLATS.shBudgetMB * 2 ** 20, maxBinding, shared: true,
             });
@@ -6603,13 +6628,32 @@ export async function createPlayer(options = {}) {
         });
     }
 
-    // Load/re-tessellate one after another: if an operation is already running, restart exactly once
-    // afterwards (fresh load for a new model, otherwise re-tessellation)
-    let loading = null;
-    let pending = null;   // null | 'parts' | 'reload' | 'open' (the more comprehensive request wins)
-    let loadLoop = null;  // promise until everything requested is loaded
-    const LOAD_RANK = { parts: 1, reload: 2, open: 3 };
-    const addQueue = [];   // additional models waiting to be loaded (addModel)
+    // What is loaded next, one after another (engine/import-queue.js): main model, re-tessellation, further models
+    const imports = createImportQueue({
+        getModel: () => model,
+        setModel: source => { model = source; },
+        getRoot: () => rootGroup,
+        openingScene: () => !!sceneOpening,
+        guarded: guardedLoad,
+        loadModel,
+        retessellateParts,
+        loadExtra: loadExtraModel,
+        turn: withImportTurn,
+        abortImport: () => { if (importRunning(player)) stepModule?.abortStepImport(); },   // the page's workers – only for this player's import
+        onStart: () => wake('load'),
+        onIdle: () => updatePathTracingScene(),   // blocked while loading (see there)
+        errors: () => errorLog.count,
+        async beforeEnd() {
+            // scene state waiting for a model (scene dropped without a model)
+            if (!pendingState || !matchesModel(pendingState, model) || !rootGroup) return;
+            const state = pendingState;
+            pendingState = null;
+            await restoreScene(state);
+        },
+        onLoaded: () => emitLoaded(),
+    });
+    const runLoad = kind => imports.request(kind);
+    const openModel = (source, options) => imports.open(source, options);
     // One import at a time on the page (runtime.js importTurn – the STEP workers are the page's): this player's load waits
     // for its turn; its budget is then the tab's less what the page's other players hold (memory-budget.js), afterwards it
     // reports what its models hold
@@ -6620,58 +6664,8 @@ export async function createPlayer(options = {}) {
             return await run();
         } finally {
             release();
-            holdMemory(player, heldBytes());
+            holdMemory(player, modelBytes([rootGroup, ...extraModels.map(x => x.root)]));
         }
-    }
-    function heldBytes() {
-        let triangles = 0;
-        for (const root of [rootGroup, ...extraModels.map(x => x.root)]) {
-            root?.traverse(o => {
-                const g = o.isMesh ? o.geometry : null;
-                if (g) triangles += (g.index ? g.index.count : g.attributes.position?.count ?? 0) / 3;
-            });
-        }
-        return triangles * BYTES_PER_TRIANGLE;
-    }
-    function runLoad(kind) {
-        wake('load');
-        if (kind && (!pending || LOAD_RANK[kind] > LOAD_RANK[pending])) pending = kind;
-        if (loading) return loadLoop;
-        loadLoop = (async () => {
-            const errorsBefore = errorLog.count;
-            while (pending || addQueue.length) {
-                if (!pending) {
-                    // additional model (only when no main load is waiting)
-                    loadAbort = new AbortController();
-                    const item = addQueue.shift();
-                    loading = withImportTurn(() => guardedLoad(item.source, () => loadExtraModel(item.source, item.options)));
-                    await loading;
-                    loading = null;
-                    loadAbort = null;
-                    updatePathTracingScene();   // blocked while loading (see there)
-                    continue;
-                }
-                const next = pending;
-                pending = null;
-                // take over the new model only now – a running load reads `model` until it finishes
-                if (next === 'open' && nextModel) { model = nextModel; nextModel = null; }
-                if (!model || (next !== 'open' && model.type !== 'step')) continue;
-                loadAbort = new AbortController();
-                loading = withImportTurn(() => (next === 'parts' ? retessellateParts() : guardedLoad(model, safe => loadModel(next === 'reload', safe), { opening: next === 'open' })));
-                await loading;
-                loading = null;
-                loadAbort = null;
-                updatePathTracingScene();   // blocked while loading (see there)
-            }
-            // scene state waiting for a model (scene dropped without a model)
-            if (pendingState && matchesModel(pendingState, model) && rootGroup) {
-                const state = pendingState;
-                pendingState = null;
-                await restoreScene(state);
-            }
-            if (!sceneOpening && errorLog.count === errorsBefore) emitLoaded();   // (a scene being opened tells when it is complete)
-        })();
-        return loadLoop;
     }
     const reloadModel = () => runLoad('reload');
 
@@ -6680,12 +6674,11 @@ export async function createPlayer(options = {}) {
     // loaded so far, standing on the same ground. Removing via the quad menu; a new main model removes them.
     // options: { sceneIndex, placement } when opened from a scene file
     function addModel(source, options = {}) {
-        if (!rootGroup && !loading) return openModel(source);   // nothing loaded yet: becomes the main model
+        if (!rootGroup && !imports.loading) return openModel(source);   // nothing loaded yet: becomes the main model
         // a splat scene is always the main model (dropped onto loaded models: see the drop handler); PBR models can be
         // added to it (a CAD model in a scan)
         if (source.type === 'splat') return openModel(source);
-        addQueue.push({ source, options });
-        return runLoad(null);
+        return imports.add(source, options);
     }
     async function loadExtraModel(source, { sceneIndex, placement: savedPlacement } = {}) {
         const id = ++extraSeq, prefix = `x${id}:`;
@@ -6700,7 +6693,7 @@ export async function createPlayer(options = {}) {
         try {
             stopAnimation();   // live puppet out of the scene (placement, material counts)
             showProgress(t('status.loadingFile'));
-            const signal = loadAbort?.signal;
+            const signal = imports.signal;
             let result, plan = null;
             if (source.type === 'step') {
                 const content = await readCadContent(source, signal);
@@ -6884,21 +6877,6 @@ export async function createPlayer(options = {}) {
         return undefined;
     }
 
-    /**
-     * Open a new model (replaces the current one). A running import is aborted
-     * (file reading via AbortSignal, STEP workers terminated) – the new model loads right after.
-     */
-    let nextModel = null;
-    let loadAbort = null;   // AbortController of the running load
-    function openModel(next) {
-        nextModel = next;
-        if (loading) {
-            loadAbort?.abort();
-            if (importRunning(player)) stepModule?.abortStepImport();   // the page's workers – only for this player's import
-        }
-        return runLoad('open');
-    }
-
     // --- Save / restore scene state (scene-state.js) ---
     let pendingState = null;   // state whose model is not loaded yet
     const sceneStateContext = {
@@ -7037,7 +7015,7 @@ export async function createPlayer(options = {}) {
     let glbBusy = false;
     async function exportGlbFile() {
         if (!rootGroup && !extraModels.length) { showStatus(t('status.loadModelFirst')); return; }
-        if (loading) { flashStatus(t('status.busyLoading')); return; }
+        if (imports.loading) { flashStatus(t('status.busyLoading')); return; }
         if (glbBusy) return;
         glbBusy = true;
         showStatus(t('status.exportingGlb'));
@@ -7113,7 +7091,7 @@ export async function createPlayer(options = {}) {
 
     async function restoreScene(state, { force = false } = {}) {
         try {
-            if (loading) await loadLoop;
+            if (imports.loading) await imports.done;
             if (!force && (!matchesModel(state, model) || !rootGroup)) {
                 pendingState = state;
                 showStatus(t('status.sceneBelongsTo', { name: state.model?.name }));
@@ -7226,6 +7204,7 @@ export async function createPlayer(options = {}) {
 
     // files dragged into the window (ui/drop.js): drop area, then openFiles – left half replaces, right half adds
     createDropArea(dom, {
+        signal: life.signal,
         owns: ownsEvent,
         enabled: () => has('open'),
         hasModel: () => !!rootGroup,
@@ -7692,7 +7671,7 @@ export async function createPlayer(options = {}) {
         const models = pbrt ? [modelFromFilesWith(pbrt.main, pbrt.files)] : modelsFromFiles(files.filter(f => f !== jsonFile));
         if (jsonFile && !models.length) {
             // (a scene without models – a studio – with its HDRI dropped along: the files serve as its assets)
-            if (state) { closeBcf(); openSceneFile(state, files.filter(f => f !== jsonFile)); }
+            if (state) { closeBcf(); await openSceneFile(state, files.filter(f => f !== jsonFile)); }
             return;
         }
         if (!models.length && assetRows().some(r => r.status === 'missing')) {
@@ -7707,7 +7686,7 @@ export async function createPlayer(options = {}) {
         // with a scene file: the scene is opened, the dropped files serve as its assets
         if (state) {
             closeBcf();
-            openSceneFile(state, files.filter(f => f !== jsonFile));
+            await openSceneFile(state, files.filter(f => f !== jsonFile));   // (load() of the host page waits for it)
             return;
         }
         // Gaussian splats (.sog, .ply with splat properties): a splat scene is always the main model – one per scene
@@ -7719,19 +7698,21 @@ export async function createPlayer(options = {}) {
         if (splat) {
             closeBcf();
             const keep = side !== 'replace' && rootGroup && !splatMesh ? [model, ...extraModels.map(x => x.source)].filter(Boolean) : [];
+            const putBack = keepSceneInfo();
             missingModels = []; missingHdri = null; openedScene = null; sceneChunks = [];
             if (typed.filter(m => m.type === 'splat').length > 1) flashStatus(t('status.splatsAlone'), 6000);
-            openModel(splat);
+            openModel(splat, { onDeclined: putBack });
             [...keep, ...typed.filter(m => m.type !== 'splat')].forEach(m => addModel(m));
             return;
         }
         models.splice(0, models.length, ...typed);
+        const putBack = keepSceneInfo();
         if (side === 'replace' || !rootGroup) { missingModels = []; missingHdri = null; openedScene = null; sceneChunks = []; }
         // left half "replace": everything loaded is removed, the first new model becomes the main model;
         // otherwise (right half, or nothing loaded) every model is added next to the existing ones
         if (rootGroup && side === 'replace') {
             closeBcf();
-            openModel(models[0]);
+            openModel(models[0], { onDeclined: putBack });
             models.slice(1).forEach(m => addModel(m));
             return;
         }
@@ -7966,8 +7947,9 @@ export async function createPlayer(options = {}) {
         };
     };
     let gpuTrail = null;
-    setInterval(() => { try { gpuTrail = gpuDiagnostics(); } catch { /* not ready yet */ } }, 1000);
-    onRendererLost(renderer, info => {   // three marked the renderer as lost before (stops rendering)
+    const trailTimer = setInterval(() => { try { gpuTrail = gpuDiagnostics(); } catch { /* not ready yet */ } }, 1000);
+    life.onEnd(() => clearInterval(trailTimer));
+    life.onEnd(onRendererLost(renderer, info => {   // three marked the renderer as lost before (stops rendering)
         try {
             sessionStorage.setItem('rindr.gpuLost', '1');
             sessionStorage.setItem('rindr.gpuLostInfo', JSON.stringify({ message: info?.message || null, reason: info?.reason || null, at: new Date().toISOString(), before: gpuTrail }));
@@ -7977,7 +7959,7 @@ export async function createPlayer(options = {}) {
             // reloading is the app's business – an embedded player must not reload the page it sits in
             actions: APP_MODE ? [{ label: t('gpu.lost.reload'), primary: true, onClick: () => location.reload() }] : [],
         });
-    });
+    }));
     // state before the last GPU reset (see onRendererLost above): console + copy button
     {
         let info = null;
@@ -8032,6 +8014,7 @@ export async function createPlayer(options = {}) {
         frame: groups => frameObject({ isMeshSet: true, members: groups ?? runtimeModels().map(rm => rm.root) }),
         errorMark: () => errorLog.count,
         errorSince: mark => (errorLog.count > mark ? errorLog.last : null),
+        declineMark: () => imports.declines,
         idle,
         // a method acts like input in the player: it becomes the current one (shared uniforms) and draws again if frozen
         // (redraw false: a method that only reads – the picture stays)
@@ -8086,7 +8069,7 @@ export async function createPlayer(options = {}) {
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
-        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => !!loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => loadLoop, getAccelerator };
+        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => imports.loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => imports.done, getAccelerator };
 
     // --- Resize ---
     // device pixel ratio changed (window moved to a screen with another scaling, browser zoom): the canvas follows – it was
@@ -8098,7 +8081,7 @@ export async function createPlayer(options = {}) {
             renderer.setPixelRatio(bufferRatio());
             loadRender.force = true;
             watchPixelRatio();
-        }, { once: true });
+        }, { once: true, signal: life.signal });
     }
     watchPixelRatio();
     let appliedViewSize = '';
@@ -8151,7 +8134,7 @@ export async function createPlayer(options = {}) {
     // Units for the duplicate measurement (debug display): one per geometry, meshes sharing it count as instances
     // (declared reuse in the file or instanced by the import)
     function duplicateScanUnits() {
-        if (loading) return [];
+        if (imports.loading) return [];
         const units = new Map();
         for (const mesh of allModelMeshes()) {
             const g = mesh.geometry;
@@ -8170,7 +8153,7 @@ export async function createPlayer(options = {}) {
         import('./debug-stats.js').then(({ DebugStats }) => {
             debugStats = new DebugStats(dom.getElementById('debug-stats'), {
                 renderer, adapter, getRoot: () => rootGroup,
-                getPhase: () => (pathTracing.enabled ? `PT ${pathTracing.getStatus().phase} (${viewMode})` : viewMode) + (loading ? ', loading' : '')
+                getPhase: () => (pathTracing.enabled ? `PT ${pathTracing.getStatus().phase} (${viewMode})` : viewMode) + (imports.loading ? ', loading' : '')
                     + (batcher.stats.batches ? `, ${batcher.stats.instances} meshes in ${batcher.stats.batches} batches` : ''),
                 scanUnits: duplicateScanUnits,
                 getTiming: () => batcher.timing,
@@ -8256,7 +8239,7 @@ export async function createPlayer(options = {}) {
         syncViewDependents();
         // distributed rendering: a render client draws nothing (its page is the status) – except while a model loads (the
         // import streams through the render loop); the master shows the assembled image with the labelled buckets
-        if ((clientPage && !loading && !frameRendering) || distDisplay?.active) {
+        if ((clientPage && !imports.loading && !frameRendering) || distDisplay?.active) {
             if (distDisplay?.active) { distDisplay.draw(); toUi.buckets(distBuckets()); updateDistStatus(); }
             if (!preloaderGone) { preloaderGone = true; hidePreloader(); }
             return;
@@ -8588,7 +8571,7 @@ export async function createPlayer(options = {}) {
         // (a finished picture waiting for scene data – status.pending – changes nothing until that data wakes the player)
         const hqStatus = hq && viewMode === 'hq' && pathTracing.enabled && pathTracing.owner ? pathTracing.getStatus() : null;
         const hqBusy = hqStatus && ((HQ_PROGRESS.has(hqStatus.phase) && !hqStatus.pending) || !!getAccelerator()?.busy);
-        return hqBusy ? 'hq' : loading ? 'loading' : loadRender.active ? 'import' : fading.size ? 'fading' : grass.fading ? 'grass'
+        return hqBusy ? 'hq' : imports.loading ? 'loading' : loadRender.active ? 'import' : fading.size ? 'fading' : grass.fading ? 'grass'
             : flight ? 'flight' : animPlaying || poseBlend ? 'animation' : exploder.anim ? 'explode' : splatSpin.active && viewMode !== 'hq' ? 'spin'
             : lens.style.animated ? 'style' : splatMesh?.reveal?.active ? 'reveal'
             : !preloaderGone ? 'preloader' : optimizeWait ? 'optimize' : frameRaster && (!batcher.synced || batcher.pending) ? 'batcher'
@@ -8629,20 +8612,22 @@ export async function createPlayer(options = {}) {
     // writes them (several players – runtime.js usePlayer; nothing to do for a single one)
     if (playerEl) {
         for (const type of ['pointerdown', 'keydown', 'input', 'change', 'wheel', 'drop']) {
-            playerEl.addEventListener(type, () => { usePlayer(player); wake('input'); }, { capture: true, passive: true });
+            playerEl.addEventListener(type, () => { usePlayer(player); wake('input'); }, { capture: true, passive: true, signal: life.signal });
         }
         // hovering wakes too (highlights) – not a player whose HQ picture stays while another player has the engine
         for (const type of ['pointermove', 'dragover']) {
-            playerEl.addEventListener(type, () => { if (!keepsPicture()) wake('hover'); }, { capture: true, passive: true });
+            playerEl.addEventListener(type, () => { if (!keepsPicture()) wake('hover'); }, { capture: true, passive: true, signal: life.signal });
         }
         // out of sight: no frames; HQ goes to a player that can be seen (pathtracer.js)
         if (!pageScope && typeof IntersectionObserver !== 'undefined') {
-            new IntersectionObserver(entries => {
+            const sight = new IntersectionObserver(entries => {
                 const visible = entries[entries.length - 1].isIntersecting;
                 if (visible === rest.visible) return;
                 rest.visible = visible;
                 pathTracing.setVisible(visible);
-            }, { rootMargin: '100px' }).observe(playerEl);
+            }, { rootMargin: '100px' });
+            sight.observe(playerEl);
+            life.onEnd(() => sight.disconnect());
         }
     }
     addPlayer(player);
@@ -8712,6 +8697,12 @@ export async function createPlayer(options = {}) {
                     : t('setup.distributed.done', { time: (stats.ms / 1000).toFixed(1), buckets: stats.buckets, who: names.join(' · ') });
                 distChanged();
             },
+            // nobody can render the rest: the render ends with the error (shown by the render window), the view comes back
+            onError: (err, job) => {
+                endDistributedView();
+                distJob?.reject(job.localOnly ? err : new Error(t('setup.distributed.failed', { name: err.worker || renderMaster.hooks.local.name, message: err.message })));
+                distJob = null;
+            },
         });
         renderMaster.renderLocal = distSettings.renderLocal;
         // the finished picture stays until the view changes
@@ -8740,7 +8731,7 @@ export async function createPlayer(options = {}) {
                 // every render kept another copy of the model files in memory – ~150 MB each for a large assembly); the
                 // master sends only the files this client does not hold yet and names all the scene needs (keep)
                 filePool = keep ? filePool.filter(f => keep.includes(dist.fileKey(f))) : [];
-                await openSceneFile(state, files, { reload: !rootGroup });
+                if (!await openSceneFile(state, files, { reload: !rootGroup })) throw new Error(t('memory.cancelled'));
                 await settleMaterials();
                 controls.update();
                 applyCameraRoll();
@@ -8989,7 +8980,7 @@ export async function createPlayer(options = {}) {
         else return;
         e.stopPropagation();
         e.preventDefault();
-    }, true);
+    }, { capture: true, signal: life.signal });
     // Render window, distributed: the buckets at the export size (path tracer resolution), the result injected into this
     // computer's path tracer as its finished image → denoiser, upscaler, lens effects, style filter as for an own render →
     // the canvas as the file. Started from HQ (e.g. few samples to look, then the render with many – user: no jump into the
@@ -9057,15 +9048,15 @@ export async function createPlayer(options = {}) {
             if (outcome === 'done' && !transparent) holdExportScale();   // the picture stays (see holdExportScale)
             else restoreExportScale();
             loadRender.force = true;
-            // cancelled, or a transparent image (its passes leave the path tracer without the view's background): back to the
+            // cancelled, failed, or a transparent image (its passes leave the path tracer without the view's background): back to the
             // mode it started from – from HQ its image as it was (scale 1; after the restart with the background)
-            if (outcome === 'cancelled' || (outcome === 'done' && transparent)) {
+            if (outcome !== 'done' || transparent) {
                 if (mode !== 'hq') setViewMode(mode);
                 else if (keep && sameAsView(target) && keep.w === traced().w && keep.h === traced().h) {   // not after a resize
                     await nextFrame(); await nextFrame();   // restarted (background, size)
                     await pathTracing.injectImage(keep.data, keep.w, keep.h, keep.samples).catch(() => {});
                 }
-            } else if (outcome === 'done') holdRenderView(mode);
+            } else holdRenderView(mode);
         }
     }
     // Render window, EXR/PSD (notes/pathtracer.md "Light passes"): the buckets with their light passes – on this computer alone
@@ -9167,8 +9158,8 @@ export async function createPlayer(options = {}) {
             if (outcome === 'done') holdExportScale();   // the picture stays at the export size (holdExportScale)
             else restoreExportScale();
             loadRender.force = true;
-            if (outcome === 'cancelled' && mode !== 'hq') setViewMode(mode);
-            else if (outcome === 'done') holdRenderView(mode);
+            if (outcome === 'done') holdRenderView(mode);
+            else if (mode !== 'hq') setViewMode(mode);
         }
     }
     // the transparent PNG from a matte mix: in front of black (with the image look, and neutral) and in front of grey
@@ -9274,10 +9265,10 @@ export async function createPlayer(options = {}) {
     // models or splats. Like instances in MAX: geometry and modifiers shared – the UV mapping is linked within an instance
     // family until "make unique" – the material belongs to each object (user: "instances can have different materials").
     let shiftHeld = false;
-    window.addEventListener('keydown', e => { if (e.key === 'Shift') shiftHeld = true; });
-    window.addEventListener('keyup', e => { if (e.key === 'Shift') shiftHeld = false; });
-    window.addEventListener('blur', () => { shiftHeld = false; });
-    canvasEl.addEventListener('pointerdown', e => { shiftHeld = e.shiftKey; }, true);   // the drag's own modifier
+    window.addEventListener('keydown', e => { if (e.key === 'Shift') shiftHeld = true; }, { signal: life.signal });
+    window.addEventListener('keyup', e => { if (e.key === 'Shift') shiftHeld = false; }, { signal: life.signal });
+    window.addEventListener('blur', () => { shiftHeld = false; }, { signal: life.signal });
+    canvasEl.addEventListener('pointerdown', e => { shiftHeld = e.shiftKey; }, { capture: true, signal: life.signal });   // the drag's own modifier
     let pendingInstances = null;   // blocks made by the drag in progress
     if (transformer) transformer.onBeforeDrag = (object, kind) => {
         if (!shiftHeld || (kind !== 'node' && kind !== 'selection')) return null;
@@ -9422,6 +9413,58 @@ export async function createPlayer(options = {}) {
         root.userData.dupSeq = seq;
         for (const i of unique) if (model.nodeGroups[i]) makeUnique(model.nodeGroups[i]);
         if (!content) instancesChanged(model.nodeGroups.slice(base?.nodes ?? model.nodeGroups.length));
+    }
+
+    // --- The end of the player (<rindr-player>.dispose(), notes/player.md "Releasing a player") ---
+    // Never on its own: an element taken out of the page may be put back (frameworks move them).
+    debugApi.dispose = () => (disposing ??= release());
+    async function release() {
+        // running work ends as if cancelled by the user – it needs frames for that, so the player stays in the loop meanwhile
+        dialogs.endDialogs(layerFor(host));
+        imports.stop();
+        remoteAbort?.abort();
+        cancelRendering();
+        materialThumbs?.stop();
+        graphApplier.stop();
+        const until = performance.now() + 15_000;
+        while ((imports.loading || opening.size || renderJob || distRender || exportRequest || captureRequest
+            || materialThumbs?.busy || graphApplier.baking.size) && performance.now() < until) {
+            wake('dispose');
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        // (the systems free page-wide state: with this player current, like everything outside its frames)
+        usePlayer(player);
+        clearModel();
+        life.end();
+        renderMaster?.dispose();
+        quadMenu?.close();
+        viewModeBar?._closeMenu();
+        endPicker(layerFor(host));
+        forgetWindows(layerFor(host));
+        controls.dispose();
+        transformer?.controls?.dispose?.();
+        for (const system of [edges, wool, clouds, gridVolumes, batcher, basicView, displacer, screenFade]) system.dispose?.();
+        forgetOverrideGroups(scene);
+        pathTracing.dispose();
+        const textures = new Set([environment.texture, studioTexture]);
+        const running = environment.pending;
+        for (const texture of textures) releaseEnvironment(texture);
+        running?.then(() => { if (!textures.has(environment.texture)) releaseEnvironment(environment.texture); });   // (an HDRI still on its way)
+        releaseGpu([scene, overlayScene, materialManager.entries, rasterAO, lens, slicer, splatShadow, splatOpacity, splatEnv, splatVolume, shaftOpacity,
+            vignette, ground, dome, codeBackground, contactShadow, clouds, gridVolumes, wool, grass, hair, edges, hdriService, highlighter,
+            contours, rasterFisheye, lightHelper, cameraMarkers, graphApplier, uvMapper, displacer, splatComposite, fisheyeSplats,
+            annotationPass, materialThumbs, skeletonView, batcher, clayMaterial, uvMaterial, wireMaterial],
+        { skip: [renderer, camera, pathTracing, environment, materialManager, history] });
+        // three.js keeps the light and the mesh it drew last: without their way back to this player
+        for (const system of [wool, grass, hair, clouds, edges, gridVolumes]) {
+            for (const key of Object.keys(system)) if (typeof system[key] === 'function') system[key] = null;
+        }
+        scene.traverse(o => { o.userData = {}; });
+        scene.clear();
+        canvasEl.remove();
+        removePlayer(player);
+        forgetOwner(player);
+        history.clear();
     }
 
     return debugApi;

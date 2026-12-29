@@ -6,4 +6,35 @@
   - Measuring stalls: `longtask` PerformanceObserver (main thread) + rAF gaps (GPU process blocked, e.g. synchronous pipelines) + `[Stall]` messages with `?debug`. Causes through a CPU profile (`Profiler` over CDP; for readable names temporarily `vite.build.minify: false`) and a Chrome trace (categories `gpu`, `disabled-by-default-gpu.dawn`: `CompileShaderDXC` on `CrGpuMain` = blocking).
 - **Software GPU:** headless Chrome with WebGPU through SwiftShader (puppeteer in the scratchpad, missing libs through `apt-get download` + `dpkg -x`, `LD_LIBRARY_PATH`; flags `--enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=swiftshader --no-sandbox`). A screenshot with the ground projection on (~4 fps) → "Target closed" – the test environment, not the app (smaller window, or check the status instead of the image).
 - **Test trap:** if a puppeteer script aborts (timeout), its tab stays open and keeps rendering in the background – several such tabs share the GPU (false stalls, fps too low). Before measuring, close open tabs of the page through CDP (`browser.pages()` → `page.close()`). After a rebuild the test profile sometimes still served old chunks from the cache – before tests CDP `Network.clearBrowserCache`.
-- **Logic without a browser:** Node scripts in the scratchpad.
+- **Logic without a browser:** as a test in `scripts/test/` where it stays useful, otherwise Node scripts in the scratchpad.
+
+## Automated tests (`npm test`, `scripts/test/`)
+
+- Node's own test runner, no packages. The deployment runs them on the built app before publishing. Only the sample scene as a model: it is in git and touches import, materials, lights, environment and saved state.
+- `render-master.test.mjs` (master with simulated clients and with the real render client), `import-queue.test.mjs`, `memory-budget.test.mjs`, `splat-source.test.mjs`, `hidden-groups.test.mjs`: without a browser.
+- `players.test.mjs`: embedded players (`dist/player/`) on a page that counts listeners, timers, workers and GPU objects (`players-page.mjs`; `window.traceGpu = true` also keeps the place each was made) – ended and made again, moved, next to each other. In software with the model only: the whole scene takes minutes.
+- `app.test.mjs`: `dist/` in a headless Chrome (`browser.mjs`: server, DevTools protocol) – opening, saving and loading, materials, undo, declined and replaced imports, errors. Missing browser or build: skipped, with `CI` set an error.
+- Software rendering by default (SwiftShader has WebGPU: the same on every computer). The sample scene opens in HQ – about 1 frame/s in software, therefore the tests switch to the default view right after loading. `TEST_GPU=1`: graphics card, plus the tests that path trace (among them a second page as render client); on Linux in a window beside the screen, headless Chrome finds no adapter there.
+- In the sample scene most parts are locked: `setMaterial` leaves them alone without an error – take the part named in the test.
+- A file too large for the device: a small file whose `size` is overridden, handed to `openModel` (`load({ files })` keeps it too; a drop makes a new file object and loses it).
+- Internal checks with own models: local, in `tests/` (not in git, like the models – do not name them here).
+
+## Baselines (`scripts/test/baseline.mjs`)
+
+Import, frame times while orbiting, first HQ sample, export (1280 × 720, 64 samples), highest memory of the page's process; cold = new
+browser profile and empty driver cache. Not a test – compare before and after a change on the same computer, nothing else on the GPU.
+RTX 3070 Ti, Linux, 75 Hz screen:
+
+| | Sample scene, cold | warm | CAD assembly (374 MB STEP, 1,453 parts), cold | warm |
+|---|---|---|---|---|
+| Import | – | – | 14.9 s | 12.7 s |
+| Frame (median, 95 %) | 13.3 ms | 13.3 ms | 13.3 ms | 13.3 ms |
+| First HQ sample | 20 s | 0.5 s | 7.9 s | 3.5 s |
+| Export, second one | 1.7 s | 1.9 s | 1.1 s | 1.1 s |
+| … with the accelerator (Linux) | 0.7 s | | 0.5 s | |
+| Memory of the page | 1.0 GB | 1.0 GB | 3.7 GB | 4.0 GB |
+
+- The frame time is the screen's rate: it shows only drops, not the headroom.
+- The accelerator translates its kernel in the background, the browser computes until then – a picture taken earlier is the browser's
+  (the script waits until all samples come from it). Against the browser's picture: CAD 0.09 %, sample scene 0.6 % RMSE; two browser runs of
+  the CAD assembly differ by up to 0.9 %.

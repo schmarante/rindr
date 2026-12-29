@@ -111,6 +111,7 @@ export class MaterialThumbs extends EventTarget {
      *                         Memory-only keys must be unique to their group.
      */
     request(key, group, material, { persist = false, dispose = false, release = null, size = THUMB_SIZE } = {}) {
+        if (this._stopped) return;
         if (this.has(key)) { this._release(group, { key, persist }); return; }
         if (this._job?.key === key) {
             // being rendered (cancelled: wanted again) – newer than what its group has queued
@@ -136,6 +137,15 @@ export class MaterialThumbs extends EventTarget {
         if (this.jobs.get(group)?.key !== key) return;
         this.jobs.delete(group);
         this.pending.delete(key);
+    }
+
+    /** the player is gone: nothing more is rendered (`busy` until the image being made is done), the images are freed */
+    stop() {
+        this._stopped = true;
+        this.jobs.clear();
+        if (this._job) this._job.cancelled = true;
+        for (const url of this.urls.values()) if (url) URL.revokeObjectURL(url);
+        this.urls.clear();
     }
 
     async _run() {

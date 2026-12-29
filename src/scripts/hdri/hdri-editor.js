@@ -330,7 +330,7 @@ export class HdriEditor {
     // inside it), otherwise the key keeps its meaning in the viewer (delete the selected parts)
     _setupKeys() {
         this._active = false;
-        window.addEventListener('pointerdown', e => { this._active = !this.root.hidden && this.root.contains(eventTarget(e)); }, true);
+        window.addEventListener('pointerdown', e => { this._active = !this.root.hidden && this.root.contains(eventTarget(e)); }, { capture: true, signal: this.hooks.signal });
         window.addEventListener('keydown', e => {
             if (!this._active || this.root.hidden || !this.sel || !this.doc) return;
             if (e.key !== 'Delete' && e.key !== 'Del' && e.key !== 'Backspace') return;
@@ -338,7 +338,7 @@ export class HdriEditor {
             e.preventDefault();
             e.stopPropagation();
             this._deletePin(this.sel);
-        }, true);
+        }, { capture: true, signal: this.hooks.signal });
     }
 
     _deletePin(id) {

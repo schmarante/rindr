@@ -91,8 +91,8 @@ export class KiRender {
             const panel = this.root.firstElementChild;
             if (dialogOpen(this.root)) return;   // question dialog on top (e.g. delete)
             if (this.isOpen && !this.busy && panel && !panel.contains(eventTarget(e))) this.close();
-        }, true);
-        window.addEventListener('keydown', e => { if (e.key === 'Escape' && !this.root.hidden && !this.busy && !dialogOpen(this.root)) { e.stopPropagation(); this.close(); } }, true);
+        }, { capture: true, signal: ctx.signal });
+        window.addEventListener('keydown', e => { if (e.key === 'Escape' && !this.root.hidden && !this.busy && !dialogOpen(this.root)) { e.stopPropagation(); this.close(); } }, { capture: true, signal: ctx.signal });
     }
 
     get isOpen() {

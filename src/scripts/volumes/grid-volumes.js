@@ -267,6 +267,13 @@ export class GridVolumeSystem {
 
     clear() { this.set([], null); }
 
+    /** the player is gone: its page slots are free */
+    dispose() {
+        this.onChange = null;
+        if (this.active) this.clear();
+        systems.delete(this);
+    }
+
     // atlas: the volumes of every player stacked along z (RG: density, temperature), the majorant blocks likewise (R)
     _upload() {
         for (const sys of systems) sys.slots.forEach((s, k) => { if (pageSlots[k] !== s) s.mesh.visible = false; });

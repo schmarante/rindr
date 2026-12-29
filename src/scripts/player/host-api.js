@@ -134,7 +134,7 @@ export function createHostApi(ctx) {
             if (typeof spec === 'string') spec = { src: spec };
             if (!spec || (!spec.src && !spec.scene && !spec.package && !spec.hdr)) throw fail('bad-argument', 'load() needs src, scene, package or hdr');
             ctx.touch();
-            const mark = ctx.errorMark();
+            const mark = ctx.errorMark(), declines = ctx.declineMark();
             if (spec.package) {
                 const { state, files } = await ctx.unpackScene(spec.package).catch(err => { throw fail('load-failed', err.message); });
                 await ctx.openScene(state, files);
@@ -150,6 +150,7 @@ export function createHostApi(ctx) {
             else if (spec.src) await ctx.openUrl(absolute(spec.src));
             const err = ctx.errorSince(mark);
             if (err) throw fail('load-failed', err.message);
+            if (ctx.declineMark() !== declines) throw fail('load-cancelled', 'load(): the user declined the large file – the model shown stays');
             if (spec.hdr) await ctx.selectHdrUrl(absolute(spec.hdr));
             return { models: ctx.runtimeModels().map(rm => rm.file?.name ?? null), missing: ctx.missing(), parts: allParts().length };
         },

@@ -89,7 +89,7 @@ export function createImageExport(ctx) {
         Object.assign(frameBox.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.w}px`, height: `${f.h}px` });
         frame.hidden = false;
     }
-    window.addEventListener('resize', () => { if (!root.hidden) placeFrame(); });
+    window.addEventListener('resize', () => { if (!root.hidden) placeFrame(); }, { signal: ctx.signal });
 
     const close = () => {
         managerJob?.abort.abort();   // (pairing with the manager's nodes stops – they are released)
@@ -101,8 +101,8 @@ export function createImageExport(ctx) {
     document.addEventListener('pointerdown', e => {
         if (root.hidden || dialogOpen(root) || managerJob) return;   // (pairing with the manager's nodes: only Cancel/Esc end it)
         if (!root.firstElementChild?.contains(eventTarget(e))) close();
-    }, true);
-    window.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden && !dialogOpen(root)) { e.stopPropagation(); close(); } }, true);
+    }, { capture: true, signal: ctx.signal });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden && !dialogOpen(root)) { e.stopPropagation(); close(); } }, { capture: true, signal: ctx.signal });
 
     function render(progress = null) {
         const panel = document.createElement('div');

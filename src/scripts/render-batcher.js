@@ -640,6 +640,12 @@ export class RenderBatcher {
         return { key, mesh: im, members, slots: [], alive: true, source: first.geometry };
     }
 
+    /** the player is gone: no batches, its scene goes straight through the renderer */
+    dispose() {
+        this._clear();
+        batchers.delete(this.scene);
+    }
+
     _clear() {
         for (const batch of this.batches) {
             for (const m of batch.members) {

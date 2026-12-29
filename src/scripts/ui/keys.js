@@ -1,7 +1,7 @@
 // Keyboard shortcuts: key → command name (run(name, arg)); what a command does and whether it applies (a model loaded, a
 // selection, the player's features) the engine side decides. run returns true when a command acted (Space: only then
 // the page does not scroll).
-//   installKeys({ owns, targetOf, editing, selecting, panels, run })
+//   installKeys({ owns, targetOf, editing, selecting, panels, run, signal })   (signal: ends them with the player)
 //   commands: undo, redo, selectAll, viewModeKey('1'|'2'|'3'), toggleUi, nextView, perspective, gizmo(mode), flyTo([x,y,z]),
 //   explode, escape, frameSelection, frameAll, hideSelection, playPause, delete
 
@@ -10,7 +10,7 @@ const VIEW_KEYS = { t: [0, 1, 0], f: [0, 0, 1], b: [0, 0, -1], d: [0, -1, 0], l:
 // text fields keep their own Ctrl+Z (sliders, colour pickers, checkboxes do not)
 const isTextField = el => !!el.closest?.('textarea, select, input:not([type=range]):not([type=color]):not([type=checkbox]):not([type=button])');
 
-export function installKeys({ owns, targetOf, editing, selecting, panels, run }) {
+export function installKeys({ owns, targetOf, editing, selecting, panels, run, signal }) {
     window.addEventListener('keydown', e => {
         if (!owns(e)) return;
         const key = e.key.toLowerCase();
@@ -53,5 +53,5 @@ export function installKeys({ owns, targetOf, editing, selecting, panels, run })
         // Del: delete the selection (parts, models, saved camera views, lights, missing models) – with an editing feature
         if (!editing) return;
         if (e.key === 'Delete' || e.key === 'Del') run('delete');
-    });
+    }, { signal });
 }

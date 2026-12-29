@@ -43,6 +43,20 @@ first call; methods that look at parts wait until the model is loaded.
 | `save()` | what the save button does (fires `rindr-save`) |
 | `exportGlb({ camera })` | the visible models with their materials as one GLB file: `{ file, warnings }` – see [GLB export](#glb-export) |
 | `start()` | start a waiting player |
+| `dispose()` | end the player for good and free its memory – see [Removing a player](#removing-a-player) |
+
+### Removing a player
+
+An element taken out of the page keeps its player: put back (frameworks move elements), it goes on. On a page that stays
+open – an app that switches its views – end a player that is no longer needed:
+
+```js
+await p.dispose();   // running loads and renders are cancelled, GPU memory, workers and listeners freed
+p.remove();
+```
+
+The element is empty then and every method rejects with the code `disposed`; for a new player make a new element. Other
+players on the page go on.
 
 ### Parts by name
 
@@ -59,7 +73,9 @@ A path is the chain of node names from the file, joined with `/`:
 Saved scenes remember these names: when a configurator exports a variant of the model (nodes added or reordered),
 materials, hidden parts and transforms still find their parts.
 
-Errors carry a `code`: `no-part`, `no-material`, `no-view`, `bad-argument`, `load-failed`, `render-failed`.
+Errors carry a `code`: `no-part`, `no-material`, `no-view`, `bad-argument`, `load-failed`,
+`load-cancelled` (the user declined a very large file – the model shown before stays), `render-failed`,
+`disposed` (the player was ended).
 
 ## Events
 

@@ -589,6 +589,12 @@ export class CloudSystem {
         if (changed) this.onChange?.();
     }
 
+    /** the player is gone: its slots in the page's atlas are free */
+    dispose() {
+        this.onChange = null;
+        for (const vol of this.volumes) releaseSlot(vol);
+    }
+
     // material parameters → uniforms + stand-in (the box margin depends on puff: field anew when it changed)
     _applyParams(vol, cloud) {
         const v = vol.material.userData.cloudUniforms;

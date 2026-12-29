@@ -91,6 +91,13 @@ export class ScreenFade {
         this._start = -1;
     }
 
+    dispose() {
+        this.enabled = false;
+        for (const o of [this._last, this._held, this._scratch, this._uniform]) o?.destroy();
+        this._last = this._held = this._scratch = this._uniform = null;
+        this._start = -1;
+    }
+
     // canvas = mix(canvas, held, opacity): the canvas is copied first (a pass cannot read its own target)
     _blend(device, encoder, canvas, opacity) {
         const { width: w, height: h, format } = canvas;

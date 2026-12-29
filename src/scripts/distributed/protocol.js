@@ -18,7 +18,7 @@
 //   client → master  progress     { jobId, bucketId, p }  ·  result { jobId, bucketId, data: Float32Array, passes? }
 //                                 passes: means pixel-major (w·h·PASS.COUNT·rgb, Float32Array; 'matte': w·h·2·rgb)
 //                                 partial { jobId, bucketId, data, samples }   intermediate state at 1, 2, 4 … samples
-//                                 job-error { jobId, bucketId, message }
+//                                 job-error { jobId, bucketId, message, noScene? }   noScene: it does not hold the job's scene
 //   master → client  cancel       { jobId }                       stop the bucket, forget the job
 //   master → all     release      {}                              master gone / job over: clients become free
 

@@ -31,7 +31,7 @@ const MB = 1024 * 1024;
  *   each row its own (only on that click); while loading the bar shows the current file and a thin progress bar (its
  *   button cancels), each row its own progress (percent + bar), a tick when loaded, a cross when it failed
  */
-export function createAssetsWindow({ rows, onFiles, remote = null, layer = layerFor() }) {
+export function createAssetsWindow({ rows, onFiles, remote = null, layer = layerFor(), signal }) {
     // free window like the editors (float-window.js): move by the header, resize at the edges, place remembered
     const root = document.createElement('div');
     root.hidden = true;
@@ -241,7 +241,7 @@ export function createAssetsWindow({ rows, onFiles, remote = null, layer = layer
         if (wasHidden) placement.apply();   // (re)placed inside the browser window, in front
     }
     function hide() { root.hidden = true; }
-    window.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden) { e.stopPropagation(); hide(); } }, true);
+    window.addEventListener('keydown', e => { if (e.key === 'Escape' && !root.hidden) { e.stopPropagation(); hide(); } }, { capture: true, signal });
     return {
         show, hide, render, setDragActive,
         /** progress while remote textures load: { label, fraction, linking? } (null: done) – only the bar is updated */

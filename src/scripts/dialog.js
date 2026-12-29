@@ -12,6 +12,9 @@ const open = new Map();   // layer -> its dialog (one at a time per player)
 /** Is a dialog open – in the player of `node`, or anywhere without? (other panels must not react to its clicks/keys) */
 export const dialogOpen = (node = null) => (node ? open.has(layerFor(node)) : open.size > 0);
 
+/** The player of `layer` ends: its dialog is answered as with Esc */
+export const endDialogs = layer => open.get(layer)?.dismiss();
+
 /**
  * Question with two buttons.
  * @param {{ title: string, message: string, confirmLabel?: string, danger?: boolean }} o
@@ -125,7 +128,7 @@ function show({ title, message, buttons, icon, facts, cancelValue, list = false,
             root.remove();
             resolve(value);
         }
-        const self = { close };
+        const self = { close, dismiss: () => close(dismissed) };
         open.set(layer, self);
         primary?.focus();
     });

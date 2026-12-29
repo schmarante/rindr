@@ -22,7 +22,7 @@ const CLOSED = /^(closed|resolved|done|erledigt|geschlossen)$/i;
  *   apply: show a viewpoint, capture: viewpoint of the current view (camera, selection, hidden, snapshot),
  *   author: name for new topics/comments (settings → BIM), openSettings: open that page
  */
-export function createBcfPanel({ apply, capture, open, save, author, openSettings, onShow = () => {} }) {
+export function createBcfPanel({ apply, capture, open, save, author, openSettings, onShow = () => {}, signal }) {
     let doc = null;          // { version, project, topics, name }
     let current = null;      // topic in the detail view
     let dirty = false;
@@ -240,7 +240,7 @@ export function createBcfPanel({ apply, capture, open, save, author, openSetting
     const emptyDoc = () => ({ version: '2.1', project: null, topics: [], name: null });
 
     function show() { root.hidden = false; render(); onShow(true); }
-    window.addEventListener('rindr:bcf-author', () => { if (!root.hidden) render(); });   // changed in the settings
+    window.addEventListener('rindr:bcf-author', () => { if (!root.hidden) render(); }, { signal });   // changed in the settings
     function hide() { root.hidden = true; onShow(false); }
     return {
         show, hide,

@@ -8,7 +8,7 @@
  * @param {ShadowRoot} root      its shadow root (takes the iframe)
  * @param {string} frameUrl      frame.html of the player build
  * @param {(type: string, detail: object, cancelable?: boolean) => boolean} emit  the element's events
- * @returns {{ started: Promise<{ host: object }>, start: () => Promise }}  like the player's start (createPlayer)
+ * @returns {{ started: Promise<{ host: object }>, start: () => Promise, dispose: () => void }}  like the player's start (createPlayer)
  */
 export function startFrame(element, root, frameUrl, emit) {
     const url = new URL(frameUrl, document.baseURI);
@@ -44,6 +44,7 @@ export function startFrame(element, root, frameUrl, emit) {
     const started = new Promise((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject; });
     const host = new Proxy({}, { get: (target, name) => (typeof name === 'string' ? (...args) => call(name, args) : undefined) });
 
+    const end = new AbortController();
     window.addEventListener('message', async e => {
         const m = e.data;
         if (e.source !== iframe.contentWindow || !m || m.rindr !== 1) return;
@@ -83,8 +84,17 @@ export function startFrame(element, root, frameUrl, emit) {
         calls.delete(m.id);
         if (m.error) c.reject(Object.assign(new Error(m.error.message), { code: m.error.code }));
         else c.resolve(m.result);
-    });
+    }, { signal: end.signal });
     iframe.src = url.href;
     root.append(iframe);
-    return { started, start: () => call('start') };
+    // the player with its page and GPU device goes with the frame; calls still waiting fail
+    const dispose = () => {
+        end.abort();
+        iframe.remove();
+        const err = Object.assign(new Error('rindr-player: disposed'), { code: 'disposed' });
+        rejectStarted(err);
+        for (const c of calls.values()) c.reject(err);
+        calls.clear();
+    };
+    return { started, start: () => call('start'), dispose };
 }

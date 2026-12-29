@@ -14,6 +14,11 @@ function toFront(root) {
     stack.forEach((w, k) => { w.style.zIndex = String(30 + k); });
 }
 
+/** the windows in `layer` are gone (their player ended) */
+export function forgetWindows(layer) {
+    for (let i = stack.length - 1; i >= 0; i--) if (layer.contains(stack[i])) stack.splice(i, 1);
+}
+
 // resize handles: edges 6 px, corners 12 px, just inside the window (it clips its content)
 const HANDLES = {
     n: 'top-0 left-3 right-3 h-1.5 cursor-ns-resize', s: 'bottom-0 left-3 right-3 h-1.5 cursor-ns-resize',

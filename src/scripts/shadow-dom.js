@@ -22,7 +22,14 @@ export function elementFromPointIn(node, x, y) {
 
 // the layer windows and notices go into when nothing tells otherwise (a player inside a shadow root sets its own)
 let defaultLayer = null;
-export function setDefaultLayer(el) { defaultLayer = el; }
+const layers = [];   // of the players on the page (the newest is the default)
+export function setDefaultLayer(el) { layers.push(el); defaultLayer = el; }
+/** a player's layer is gone: the newest remaining one is the default */
+export function removeLayer(el) {
+    const i = layers.indexOf(el);
+    if (i >= 0) layers.splice(i, 1);
+    if (defaultLayer === el) defaultLayer = layers.at(-1) ?? null;
+}
 
 /**
  * Where a window, menu or notice belongs: the layer of the player `node` lives in, otherwise the default layer of the

@@ -4,31 +4,48 @@ import { plyHeaderOf, parsePlyHeader, plyKind, splatPlyLayout, samplePly, keptSh
 import { debugLog } from '../log.js';
 
 export { SPLAT_EXTENSIONS } from './splat-extensions.js';
+const HEADER_BYTES = 65536;   // a PLY header is searched for within these
 const extOf = name => name.split('.').pop().toLowerCase();
 
 /**
  * Does the file hold Gaussian splats? .sog always; .ply: by its header (a PLY can also be a plain mesh).
  * @param {{ name: string, file?: Blob, main?: Blob, url?: string }} source
+ * @param {AbortSignal} [signal] aborted: false – the load that follows takes the same signal and ends itself
  * @returns {Promise<boolean>}
  */
-export async function isSplatSource(source) {
+export async function isSplatSource(source, signal) {
     const ext = extOf(source.name);
     if (ext === 'sog') return true;
     if (ext !== 'ply') return false;
     try {
         const blob = source.file || source.main;
-        let bytes;
-        if (blob) bytes = new Uint8Array(await blob.slice(0, 65536).arrayBuffer());
-        else {
-            const res = await fetch(source.url, { headers: { Range: 'bytes=0-65535' } });
-            if (!res.ok) return false;
-            bytes = new Uint8Array(await res.arrayBuffer()).subarray(0, 65536);
-        }
-        const head = plyHeaderOf(bytes);
+        const head = plyHeaderOf(blob ? new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer()) : await firstBytes(source.url, signal));
         return !!head && plyKind(parsePlyHeader(head.text)) !== 'mesh';
     } catch {
         return false;
     }
+}
+
+// the beginning of a file on the server. A server without range requests answers with the whole file: read only as far as
+// needed, then the transfer is ended (the import loads the file itself afterwards)
+async function firstBytes(url, signal) {
+    const res = await fetch(url, { headers: { Range: `bytes=0-${HEADER_BYTES - 1}` }, signal });
+    const reader = res.body?.getReader();
+    const bytes = new Uint8Array(HEADER_BYTES);
+    let size = 0;
+    try {
+        while (res.ok && reader && size < HEADER_BYTES) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const part = value.subarray(0, HEADER_BYTES - size);
+            bytes.set(part, size);
+            size += part.length;
+            if (plyHeaderOf(bytes.subarray(0, size))) break;
+        }
+    } finally {
+        reader?.cancel().catch(() => {});
+    }
+    return bytes.subarray(0, size);
 }
 
 /**

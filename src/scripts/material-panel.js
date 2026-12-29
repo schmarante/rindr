@@ -170,13 +170,13 @@ export class MaterialPanel {
         });
         manager.addEventListener('change', () => this.render());
         // own libraries added / removed: the library tab anew
-        libraryEvents.addEventListener('change', () => { if (this.tab === 'library') this.render({ keepEditor: true }); });
+        libraryEvents.addEventListener('change', () => { if (this.tab === 'library') this.render({ keepEditor: true }); }, { signal: hooks.signal });
         manager.addEventListener('update', () => this.render({ keepEditor: true }));
         // while a mouse button is held (slider, colour picker, number drag – in the panel or the node editor) the
         // material previews keep their image; the new one is rendered on release (wish of the user)
         // (not on selects: their list is native – the pointerup goes there and the hold stayed on, the type change kept
         // the old picture)
-        window.addEventListener('pointerdown', e => { if (!eventTarget(e).closest?.('select, option')) this.holdThumbs = true; }, true);
+        window.addEventListener('pointerdown', e => { if (!eventTarget(e).closest?.('select, option')) this.holdThumbs = true; }, { capture: true, signal: hooks.signal });
         // after the click/drag ended (next task): previews held back meanwhile, a list rebuild that waited
         const release = () => {
             const thumbs = this.holdThumbs && this.thumbsStale;
@@ -189,8 +189,8 @@ export class MaterialPanel {
                 if (list) this.render({ keepEditor: true });
             });
         };
-        window.addEventListener('pointerup', release, true);
-        window.addEventListener('pointercancel', release, true);
+        window.addEventListener('pointerup', release, { capture: true, signal: hooks.signal });
+        window.addEventListener('pointercancel', release, { capture: true, signal: hooks.signal });
         this.thumbs?.addEventListener('start', e => this._onThumbStart(e.detail));
         this.thumbs?.addEventListener('ready', e => this._onThumb(e.detail));
         this.thumbs?.addEventListener('reload', () => this.render({ keepEditor: true }));

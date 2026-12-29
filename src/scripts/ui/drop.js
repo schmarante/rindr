@@ -2,7 +2,7 @@
 // (recursively) and handed on as [{ path, file }]. With a model loaded the area is split: left "replace models", right
 // "add to the scene" – the half under the pointer decides. A view + input only; what happens with the files is the
 // caller's (onFiles).
-//   createDropArea(dom, { owns, enabled, hasModel, assets, hasMissingAssets, isMaterialDrag, viewport, viewWidth, onFiles })
+//   createDropArea(dom, { owns, enabled, hasModel, assets, hasMissingAssets, isMaterialDrag, viewport, viewWidth, onFiles, signal })
 //   assets: { isOpen, setDragActive(on) } – the asset window takes drops itself (relink missing files)
 import { MATERIAL_MIME } from '../material-mime.js';
 
@@ -32,7 +32,7 @@ export async function droppedFiles(dataTransfer) {
     return out;
 }
 
-export function createDropArea(dom, { owns, enabled, hasModel, assets, hasMissingAssets, isMaterialDrag, viewport, viewWidth, onCover, onFiles }) {
+export function createDropArea(dom, { owns, enabled, hasModel, assets, hasMissingAssets, isMaterialDrag, viewport, viewWidth, onCover, onFiles, signal }) {
     const overlay = dom.getElementById('drop-overlay');
     const zones = { replace: overlay.querySelector('[data-drop-zone="replace"]'), add: overlay.querySelector('[data-drop-zone="add"]') };
     let mode = 'single';
@@ -96,11 +96,11 @@ export function createDropArea(dom, { owns, enabled, hasModel, assets, hasMissin
         else if (isHdriDrag(e)) setOverlay(true, 'hdri');
         else if (isAssetDrag(e)) { if (hasMissingAssets()) setOverlay(true, 'relink'); }
         else setOverlay(true);
-    });
+    }, { signal });
     window.addEventListener('dragleave', e => {
         if (!owns(e) || !enabled() || !isFileDrag(e)) return;
         if (--depth <= 0) { depth = 0; setOverlay(false); assets.setDragActive(false); }
-    });
+    }, { signal });
     window.addEventListener('dragover', e => {
         if (!owns(e) || !enabled()) return;   // embedded: drags elsewhere on the page are none of the player's business
         if (!isFileDrag(e)) {
@@ -111,7 +111,7 @@ export function createDropArea(dom, { owns, enabled, hasModel, assets, hasMissin
         e.dataTransfer.dropEffect = 'copy';
         if (isAssetDrag(e) && !hasMissingAssets() && !assets.isOpen) { e.dataTransfer.dropEffect = 'none'; return; }
         if (hasModel() && !assets.isOpen && mode === 'split') highlight(leftHalf(e) ? 'replace' : 'add');
-    });
+    }, { signal });
     window.addEventListener('drop', async e => {
         if (!owns(e) || !enabled()) return;
         if (!isFileDrag(e)) {
@@ -125,6 +125,6 @@ export function createDropArea(dom, { owns, enabled, hasModel, assets, hasMissin
         const relink = assets.isOpen;
         assets.setDragActive(false);
         onFiles(await droppedFiles(e.dataTransfer), { side, relink });
-    });
+    }, { signal });
     return { setOverlay };
 }

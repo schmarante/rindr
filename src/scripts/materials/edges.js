@@ -221,6 +221,15 @@ export class EdgeSystem {
         this._scan = true;
     }
 
+    /** the player is gone: its geometries leave the page's buffer */
+    dispose() {
+        this.onChange = null;
+        this._queue = [];
+        this._need = new Map();
+        systems.delete(this);
+        if (systems.size) this._repack();
+    }
+
     /** every frame (cheap unless invalidated) */
     update() {
         if (!this._scan) return;

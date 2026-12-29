@@ -35,6 +35,12 @@ export function holdMemory(owner, bytes) {
     if (bytes > 0) held.set(owner, bytes); else held.delete(owner);
 }
 
+/** `owner` is gone: nothing held, no work sized for it */
+export function forgetOwner(owner) {
+    held.delete(owner);
+    if (sizing === owner) sizing = null;
+}
+
 /** the budget is for `owner`'s work from now on (its import turn) */
 export function sizeFor(owner) {
     sizing = owner;
@@ -65,6 +71,29 @@ export function jsHeapLimit() {
 // BVH (~ 32 B per triangle + reordered index), tangents, the copy the path tracer packs – measured on large
 // assemblies ~ 180–260 B; rounded up
 export const BYTES_PER_TRIANGLE = 260;
+
+// a mesh besides its geometry: the object with its matrices, its render data, its record in the path tracer
+const BYTES_PER_MESH = 4096;
+
+/** Bytes the models under `roots` hold: every geometry once – the instances of a part share it, in the path tracer too */
+export function modelBytes(roots) {
+    const seen = new Set();
+    let triangles = 0, meshes = 0;
+    const count = g => {
+        if (!g || seen.has(g)) return;
+        seen.add(g);
+        triangles += (g.index ? g.index.count : g.attributes.position?.count ?? 0) / 3;
+    };
+    for (const root of roots) {
+        root?.traverse(o => {
+            if (!o.isMesh) return;
+            meshes++;
+            count(o.geometry);
+            count(o.userData.uvBase);   // the imported geometry of a mesh with its own UV mapping (uv-mapping.js)
+        });
+    }
+    return triangles * BYTES_PER_TRIANGLE + meshes * BYTES_PER_MESH;
+}
 
 /** Triangle budget/limit for opening models on this device (STEP: coarser quality above the budget) */
 export function triangleLimits({ budget, limit }) {

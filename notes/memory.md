@@ -29,7 +29,7 @@ Measured (RTX 3080, Windows Chrome, memory of the renderer process):
 - **Edge rounding** (`EdgeSystem` in materials/edges.js, notes/materials.md): worker pool `workersWithin(256 MB, 0, min(4, cores / 2))`; a geometry of 400,000 triangles or more on as many workers as `workersWithin(triangles × 120 B)` allows (each holds the topology of the whole geometry); the input with isolation once as SharedArrayBuffer. The edge data of all geometries together at most `maxStorageBufferBindingSize` of the device.
 - **.fbx**: own lean reader (mesh-import.md) – JS heap 9 MB instead of > 4 GB. Large .fbx: peak 5.6 GB (budget 6 GB) or 4.4 GB with `?deviceMemory=8`.
 - **Mesh formats without tessellation levels** (glTF/.fbx/STL/PLY): after reading, the triangle count is known – above the limit `confirmLargeModel` (viewer.js, option `checkSize` of `importMeshFile`) asks before BVH and GPU upload: dialog "Very large model" with triangles, estimated need, main memory of the device; "Cancel" is preselected.
-- **Very large files** (dropped file > half the budget): `confirmLargeFile` asks already before reading (only when opening, not when re-tessellating). `?model=` files: size only known after loading → only the triangle check.
+- **Very large files** (dropped file > half the budget): `confirmLargeFile` asks already before reading (only when opening, not when re-tessellating). Declined: what is shown stays, with its source (`model` changes only after the answer), its place in the scene file and its additional models; no `rindr-load`, `load()` rejects with `load-cancelled`. `confirmLargeModel` comes later: the old model is already cleared away then (the new one appears while loading), declining leaves an empty scene. `?model=` files: size only known after loading → only the triangle check.
 - STEP with no way out (even "Coarse" above the limit): notice "Model too large for this device" (`showLimitError` → notice card instead of status line), automatically lowered quality likewise as a notice.
 
 ## GPU time (graphics card watchdog)
@@ -71,5 +71,6 @@ Like a task manager: how many workers are running and how heavily they are loade
 
 ## Open
 
+- Several players: `modelBytes` (memory-budget.js) – what a player's models hold: every geometry once (the path tracer packs a shared geometry once too, an instance is a record of ~140 bytes) × `BYTES_PER_TRIANGLE`, plus 4 KB per mesh. Measured on a CAD assembly (1,512 meshes, 276 geometries, 12.7 million triangles, 6.6 million of them different): 1.73 GB estimated, the page grew by 0.67 GB in the raster view and 1.18 GB with HQ; counted per mesh it was 3.3 GB.
 - The peak with the large .fbx is after the BVH build (GPU upload: three.js keeps CPU copies of the attributes) – further lever: release CPU copies after the upload.
 - No browser reports free memory; `performance.measureUserAgentSpecificMemory()` (with isolation) is too slow for steering, only for display (debug-stats.js).

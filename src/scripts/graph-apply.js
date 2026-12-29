@@ -240,6 +240,7 @@ export class GraphApplier {
 
     _schedule(entry) {
         const id = entry.def.id;
+        if (this._stopped) return;
         clearTimeout(this.pending.get(id));
         this.pending.set(id, setTimeout(() => {
             this.pending.delete(id);
@@ -252,8 +253,16 @@ export class GraphApplier {
         }, BAKE_DELAY));
     }
 
+    /** the player is gone: no more bakes (`baking` until the one running is done) */
+    stop() {
+        this._stopped = true;
+        for (const timer of this.pending.values()) clearTimeout(timer);
+        this.pending.clear();
+    }
+
     async _bake(entry) {
         const id = entry.def.id;
+        if (this._stopped) return;
         this.baking.add(id);
         try { await this._bakeMaps(entry); } finally { this.baking.delete(id); }
     }

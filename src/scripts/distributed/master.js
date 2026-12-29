@@ -15,6 +15,11 @@ export const LOCAL_ID = 'local';
 // a client's bucket at the end of a job is taken over after max(this, 4 × the job's time per bucket) – longer than a
 // client's first kernel compile with the scene's features
 const STALL_MIN_MS = 20000;
+// failures within a job (a worker that fails would otherwise get the same work again and again)
+const BUCKET_TRIES = 2;     // times a client gets the same bucket
+const CLIENT_FAILURES = 3;  // failed buckets in a row, then the client is out for this job
+const SCENE_TRIES = 2;      // times a client gets the scene (the second time with all its files)
+const RETURN_MS = 30000;    // a lost client may come back this long before a job with errors gives up waiting for it
 
 /** buckets of a w × h image, size s, ordered by distance of their centre from the image centre */
 export function makeBuckets(w, h, s) {
@@ -29,7 +34,9 @@ export class RenderMaster {
      * @param {{ send, onmessage, close }} transport
      * @param {{ captureScene: () => Promise<{ state, files }>, local: { name: string,
      *   renderRegion: (region, samples, options) => Promise<Float32Array> }, onBucket: (bucket, data) => void,
-     *   onChange: () => void, onDone: (stats) => void }} hooks
+     *   onChange: () => void, onDone: (stats) => void, onError: (err, job) => void }} hooks
+     *   onError: the job ended without its picture – no worker is left that can render the rest (err.worker: the name of
+     *   the client whose error it is; none: the own computer's)
      */
     constructor(transport, hooks) {
         this.transport = transport;
@@ -86,7 +93,7 @@ export class RenderMaster {
             Object.assign(c, { name: msg.name, gpu: msg.gpu, lastSeen: performance.now(), lost: false, busyOther: !!msg.master && msg.master !== this.id });
             c.sceneId = msg.master === this.id || msg.sceneFrom === this.id ? msg.sceneId : null;
             // a running job: a new (or returning) free client gets the scene (not for a job of this computer alone)
-            if (this.running && !this.job.localOnly && !c.busyOther && c.sceneId !== this.job.sceneId && !c.sending) this._sendScene(c);
+            if (this.running && !this.job.localOnly && !c.busyOther && !this.job.out.has(c.id) && c.sceneId !== this.job.sceneId && !c.sending) this._sendScene(c);
             if (wasLost || this.running) this._dispatch();
             this.hooks.onChange?.();
             return;
@@ -96,15 +103,21 @@ export class RenderMaster {
         if (!c) return;
         const job = this.job;
         if (msg.type === 'scene-ready') {
+            // the answer to a cancelled job's scene changes nothing: the current one is on its way or there already (what the
+            // client holds without a job, its heartbeat tells)
+            if (msg.sceneId !== job?.sceneId) return;
+            c.sceneId = msg.sceneId;
             c.sending = false;
             c.transfer = null;
-            c.sceneId = msg.sceneId;
+            c.error = null;
             this._dispatch();
         } else if (msg.type === 'scene-error') {
+            if (msg.sceneId !== job?.sceneId) return;   // (as above)
+            c.files = null;   // what it holds is unclear: the next scene goes whole
             c.sending = false;
             c.transfer = null;
-            c.files = null;   // what it holds is unclear: the next scene goes whole
             c.error = msg.message;
+            if (!job.finished) this._sceneFailed(c, msg.message);
             this.hooks.onChange?.();
         } else if (!job || msg.jobId !== job.jobId) {
             return;
@@ -118,9 +131,75 @@ export class RenderMaster {
             this._result(c, msg.bucketId, msg.data, msg.passes);
         } else if (msg.type === 'job-error') {
             console.warn(`[Distributed] ${c.name}: bucket ${msg.bucketId} failed – ${msg.message}`);
+            // it does not hold the scene (any more): nothing for it until its next heartbeat tells – which sends the scene again
+            if (msg.noScene) c.sceneId = null;
             this._requeue(c);
+            if (!job.finished) this._bucketFailed(c, msg.bucketId, msg.message);
             this._dispatch();
         }
+    }
+
+    // --- Failures: a client gets a failed bucket once more at most, buckets it has not failed first; failing on and on it
+    // is out for the rest of the job (its scene is not sent again either). Nobody left who can render a waiting bucket →
+    // the job ends with the error (_giveUp) instead of standing still.
+    _bucketFailed(c, bucketId, message) {
+        const job = this.job;
+        job.stalled.delete(c.id);
+        const tries = job.tries.get(bucketId) ?? new Map();
+        tries.set(c.id, (tries.get(c.id) || 0) + 1);
+        job.tries.set(bucketId, tries);
+        const failures = (job.failures.get(c.id) || 0) + 1;
+        job.failures.set(c.id, failures);
+        this._failed(message, c);
+        if (failures >= CLIENT_FAILURES) this._exclude(c, message);
+    }
+
+    _sceneFailed(c, message) {
+        const job = this.job;
+        const failures = (job.sceneFailures.get(c.id) || 0) + 1;
+        job.sceneFailures.set(c.id, failures);
+        this._failed(message, c);
+        if (failures >= SCENE_TRIES) this._exclude(c, message);
+        this._dispatch();
+    }
+
+    _failed(message, c = null) {
+        this.job.error = Object.assign(message instanceof Error ? message : new Error(message), c ? { worker: c.name } : {});
+    }
+
+    _exclude(c, message) {
+        console.warn(`[Distributed] ${c.name}: out for this job – ${message}`);
+        this.job.out.add(c.id);
+        c.error = message;
+    }
+
+    _localUsable(job) {
+        return (this.renderLocal || job.localOnly) && !job.localFailed;
+    }
+
+    /** the next bucket for a client: one it has not failed yet first; null: none (left) for it */
+    _take(c) {
+        const { queue, tries } = this.job;
+        const failed = b => tries.get(b.id)?.get(c.id) || 0;
+        let i = tries.size ? queue.findIndex(b => !failed(b)) : 0;
+        if (i < 0) i = queue.findIndex(b => failed(b) < BUCKET_TRIES);
+        return i < 0 ? null : queue.splice(i, 1)[0] ?? null;
+    }
+
+    // end the job when something failed and nobody can render one of the waiting buckets any more. Without an error it
+    // waits: a client may still be connected or come back.
+    _giveUp() {
+        const job = this.job;
+        if (!job || job.finished || !job.error || !job.queue.length || this._localUsable(job)) return;
+        const now = performance.now();
+        const able = job.localOnly ? [] : [...this.clients.values()].filter(c => !job.out.has(c.id) && !job.stalled.has(c.id) && !c.busyOther
+            && now - c.lastSeen < RETURN_MS);
+        // (called after every result: only a waiting bucket that failed before can have nobody left – not the whole queue)
+        const waiting = id => !job.doneIds.has(id) && !job.pending.has(id);
+        const stuck = ([id, tries]) => waiting(id) && !able.some(c => (tries.get(c.id) || 0) < BUCKET_TRIES);
+        if (able.length && ![...job.tries].some(stuck)) return;
+        this.cancel();
+        this.hooks.onError?.(job.error, job);
     }
 
     /** heartbeat check: lost clients give their bucket back */
@@ -137,15 +216,16 @@ export class RenderMaster {
             this._requeue(c);
         }
         if (this._takeOver()) changed = true;
-        if (changed) { this._dispatch(); this.hooks.onChange?.(); }
+        if (changed) { this._dispatch(); this.hooks.onChange?.(); } else this._giveUp();   // (a lost client's time to return is up)
     }
 
     // end of a job (queue empty): a bucket a client has held far longer than a bucket takes (measured) goes back into the
     // queue – a free worker renders it (a client whose GPU stalls – its browser answered nothing any more, not even a new
-    // device – kept the job at n − 1 of n for good); the client stays busy until it reports, the first result counts
+    // device – kept the job at n − 1 of n for good); the client stays busy until it reports, the first result counts.
+    // Buckets waiting because others failed them do not count as work left (they may wait for just this client).
     _takeOver() {
         const job = this.job;
-        if (!job || job.finished || job.queue.length) return false;
+        if (!job || job.finished || job.queue.some(b => !job.tries.has(b.id))) return false;
         const now = performance.now();
         const limit = Math.max(STALL_MIN_MS, 4 * (job.bucketsTimed ? job.bucketMs / job.bucketsTimed : 0));
         let taken = false;
@@ -154,6 +234,7 @@ export class RenderMaster {
             console.warn(`[Distributed] ${p.name}: bucket ${p.bucket.id} taken over after ${Math.round((now - p.since) / 1000)} s`);
             job.pending.delete(p.bucket.id);
             job.queue.push(p.bucket);
+            job.stalled.add(p.client);
             taken = true;
         }
         return taken;
@@ -161,17 +242,23 @@ export class RenderMaster {
 
     // the scene to a client: the state, and of its files only those the client does not hold yet (a client keeps the files
     // of the scenes it got – `keep` names all the scene needs; the next job with the same models sends the state alone)
+    // The job may be cancelled and another one started while its scene is still being put together: only the transfer that
+    // is still the client's current one sends anything or changes the client.
     async _sendScene(c) {
+        const job = this.job;
         c.sending = true;
         const transfer = c.transfer = { sent: 0, total: 0 };
+        const current = () => c.transfer === transfer && this.job === job;
+        const end = () => { c.sending = false; c.transfer = null; };
         this.hooks.onChange?.();
         try {
-            const { state, files } = await this.job.scene;
-            c.files ??= new Set();
+            const { state, files } = await job.scene;
+            if (!current()) return;
+            if (job.finished) { end(); return; }   // done without this client
+            const held = c.files ?? new Set();
             const keep = files.map(fileKey);
-            const missing = files.filter((f, i) => !c.files.has(keep[i]));
-            for (const k of keep) c.files.add(k);
-            this._send(c.id, { type: 'scene', sceneId: this.job.sceneId, state, files: missing, keep }, {
+            const missing = files.filter((f, i) => !held.has(keep[i]));
+            this._send(c.id, { type: 'scene', sceneId: job.sceneId, state, files: missing, keep }, {
                 onProgress: (sent, total) => {
                     if (c.transfer !== transfer) return;   // done, cancelled or sent anew
                     transfer.sent = sent;
@@ -179,10 +266,12 @@ export class RenderMaster {
                     this.hooks.onChange?.();
                 },
             });
+            c.files = new Set([...held, ...keep]);   // (only what was really sent)
         } catch (err) {
-            c.sending = false;
-            c.transfer = null;
+            if (!current()) return;
             console.error('[Distributed] scene:', err);
+            end();
+            if (!job.finished) this._sceneFailed(c, err?.message || String(err));
         }
     }
 
@@ -201,10 +290,14 @@ export class RenderMaster {
         const queue = makeBuckets(fullW, fullH, bucketSize);
         this.job = { jobId: newId(), sceneId: previous?.sceneId ?? newId(), fullW, fullH, samples, matte, passes, localOnly, frame, queue, pending: new Map(), done: 0, doneIds: new Set(), bucketMs: 0, bucketsTimed: 0,
             total: queue.length, t0: performance.now(), finished: false, perClient: new Map(),
+            // failures: bucketId → (client → times), client → failed buckets in a row / failed scenes, clients out of the job,
+            // clients whose bucket was taken over (silent since), the last error, the own computer failed
+            tries: new Map(), failures: new Map(), sceneFailures: new Map(), out: new Set(), stalled: new Set(), error: null, localFailed: false,
             scene: localOnly ? null : previous?.scene ?? this.hooks.captureScene() };
         for (const c of this.clients.values()) {
             c.bucket = null;
             c.done = 0;
+            c.error = null;   // a new job, a new try
             if (!localOnly && !c.lost && !c.busyOther && c.sceneId !== this.job.sceneId) this._sendScene(c);
         }
         this.hooks.onChange?.();
@@ -219,6 +312,7 @@ export class RenderMaster {
         for (const c of this.clients.values()) {
             if (c.bucket) this._send(c.id, { type: 'cancel', jobId: job.jobId });
             c.bucket = null;
+            c.sending = false;
             c.transfer = null;
         }
         this.transport.send({ type: 'release', from: this.id });
@@ -230,16 +324,18 @@ export class RenderMaster {
     _dispatch() {
         const job = this.job;
         if (!job || job.finished) return;
-        if ((this.renderLocal || job.localOnly) && !this._localBusy && job.queue.length) this._renderLocal();
+        if (this._localUsable(job) && !this._localBusy && job.queue.length) this._renderLocal();
         for (const c of this.clients.values()) {
             if (!job.queue.length || job.localOnly) break;
-            if (c.lost || c.busyOther || c.bucket || c.sceneId !== job.sceneId) continue;
-            const bucket = job.queue.shift();
+            if (c.lost || c.busyOther || c.bucket || c.sceneId !== job.sceneId || job.out.has(c.id)) continue;
+            const bucket = this._take(c);
+            if (!bucket) continue;
             c.bucket = bucket;
             job.pending.set(bucket.id, { bucket, client: c.id, progress: 0, color: c.color, name: c.name, since: performance.now() });
             this._send(c.id, { type: 'job', jobId: job.jobId, sceneId: job.sceneId, bucket, fullW: job.fullW, fullH: job.fullH, samples: job.samples, matte: job.matte, passes: job.passes, frame: job.frame });
         }
         this.hooks.onChange?.();
+        this._giveUp();
     }
 
     _requeue(c) {
@@ -255,10 +351,12 @@ export class RenderMaster {
     _result(c, bucketId, data, passes) {
         const job = this.job;
         if (c.bucket?.id === bucketId) c.bucket = null;
+        job.failures.delete(c.id);
+        job.stalled.delete(c.id);
         // the first result of a bucket counts: also one taken over meanwhile (back in the queue, or with another client –
         // its result comes too late then); not one the own computer renders now (its loop counts it)
         const p = job.pending.get(bucketId);
-        const queued = job.queue.findIndex(b => b.id === bucketId);
+        const queued = p ? -1 : job.queue.findIndex(b => b.id === bucketId);   // (almost always it is pending)
         const taken = p && p.client !== c.id;
         if (job.doneIds.has(bucketId) || (!p && queued < 0) || (taken && p.client === LOCAL_ID)) { this._dispatch(); return; }
         const bucket = p?.bucket ?? job.queue[queued];
@@ -286,7 +384,7 @@ export class RenderMaster {
         const abort = this._localAbort = new AbortController();
         const self = { id: LOCAL_ID, name: this.hooks.local.name, color: CLIENT_COLORS[0] };
         try {
-            while ((this.renderLocal || job.localOnly) && !job.finished && job.queue.length && !abort.signal.aborted) {
+            while (this._localUsable(job) && !job.finished && job.queue.length && !abort.signal.aborted) {
                 const bucket = job.queue.shift();
                 const info = { bucket, client: LOCAL_ID, progress: 0, color: self.color, name: self.name, since: performance.now() };
                 job.pending.set(bucket.id, info);
@@ -301,10 +399,10 @@ export class RenderMaster {
                 } catch (err) {
                     job.pending.delete(bucket.id);
                     if (!job.finished) job.queue.unshift(bucket);
-                    if (err?.name !== 'AbortError') {
+                    if (!abort.signal.aborted && !job.finished) {
                         console.error('[Distributed] own bucket:', err?.message || err);
-                        this.renderLocal = false;   // do not retry endlessly – the clients carry on
-                        this.hooks.onLocalError?.(err, job);
+                        job.localFailed = true;   // not again in this job – the clients carry on, without any the job ends (_giveUp)
+                        this._failed(err);
                     }
                     break;
                 }
@@ -323,6 +421,7 @@ export class RenderMaster {
             }
         } finally {
             this._localBusy = false;
+            this._dispatch();   // the bucket given back; a job started while this one was still ending
         }
     }
 
@@ -339,6 +438,7 @@ export class RenderMaster {
     /** own computer renders along (switch in the settings) – takes effect for the next bucket */
     setRenderLocal(on) {
         this.renderLocal = on;
+        if (on && this.job) this.job.localFailed = false;   // switched on by hand: once more
         if (!on) this._localAbort?.abort();
         else this._dispatch();
     }

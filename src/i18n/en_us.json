@@ -3142,6 +3142,7 @@
             "doneLocal": "Rendered in {time} s – {buckets} buckets",
             "startHint": "Started from “Render” (teapot in the bottom bar) – size, samples and format are there too.",
             "busy": "A distributed job is already running.",
+            "failed": "Rendering stopped – no computer could render the rest. {name}: {message}",
             "pair": "Pair computer …",
             "pairHint": "No server needed: the render computer opens a link from here and then shows an answer code that has to come back here. Both computers must be in the same local network. If the connection drops, pair again.",
             "pairStep1": "1. Open this link on the render computer (e.g. send it over in a message):",

@@ -3142,6 +3142,7 @@
             "doneLocal": "Gerendert in {time} s – {buckets} Buckets",
             "startHint": "Gestartet wird über „Rendern“ (Teekanne in der Leiste unten) – dort auch Größe, Samples und Format.",
             "busy": "Es läuft schon ein verteilter Auftrag.",
+            "failed": "Rendern abgebrochen – kein Rechner konnte den Rest rendern. {name}: {message}",
             "pair": "Rechner koppeln …",
             "pairHint": "Ohne Server: Der Render-Rechner öffnet einen Link von hier und zeigt dann einen Antwort-Code, der hierher zurück muss. Beide Rechner müssen im selben lokalen Netz sein. Wird die Verbindung getrennt, neu koppeln.",
             "pairStep1": "1. Diesen Link auf dem Render-Rechner öffnen (z. B. per Nachricht hinüberschicken):",

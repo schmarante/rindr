@@ -133,7 +133,7 @@ export class RenderClient {
         // a job on the scene this client holds binds it to that master again (after the release of the previous job)
         if (!this.master && msg.from === this.sceneFrom) this.master = msg.from;
         if (msg.from !== this.master || msg.sceneId !== this.sceneId) {
-            this.transport.send({ type: 'job-error', from: this.id, to: msg.from, jobId: msg.jobId, bucketId: msg.bucket.id, message: 'scene not loaded' });
+            this.transport.send({ type: 'job-error', from: this.id, to: msg.from, jobId: msg.jobId, bucketId: msg.bucket.id, message: 'scene not loaded', noScene: true });
             return;
         }
         this.job?.abort.abort();

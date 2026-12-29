@@ -163,6 +163,9 @@ function openPicker(anchor, value, callbacks) {
     window.addEventListener('resize', closePicker);
 }
 
+/** the player of `layer` ends: its open colour picker closes */
+export function endPicker(layer) { if (picker && layer.contains(picker.root)) closePicker(); }
+
 function closePicker() {
     const p = picker;
     if (!p) return;

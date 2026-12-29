@@ -62,7 +62,7 @@ export class NodeEditor {
         this.previewRun = 0;
         hooks.onThumbReady?.(() => this._updateOutputPreview());
         // material previews wait while a mouse button is held (material-panel.js) – ask again on release
-        window.addEventListener('pointerup', () => { if (this.isOpen) this._updateOutputPreview(); });
+        window.addEventListener('pointerup', () => { if (this.isOpen) this._updateOutputPreview(); }, { signal: hooks.signal });
         this.materialId = null;
         this.graph = null;
         this.pan = { x: 0, y: 0 };
@@ -180,8 +180,8 @@ export class NodeEditor {
         root.querySelector('[data-close]').onclick = () => this.close();
         this.canvas.addEventListener('pointerdown', e => this._onPointerDown(e));
         this.canvas.addEventListener('wheel', e => this._onWheel(e), { passive: false });
-        window.addEventListener('pointermove', e => this._onPointerMove(e));
-        window.addEventListener('pointerup', e => this._onPointerUp(e));
+        window.addEventListener('pointermove', e => this._onPointerMove(e), { signal: hooks.signal });
+        window.addEventListener('pointerup', e => this._onPointerUp(e), { signal: hooks.signal });
         manager.addEventListener('change', () => {
             if (this.materialId && !manager.get(this.materialId)) this.close();
             else if (this.materialId) this.title.textContent = t('nodeEditor.title', { name: manager.get(this.materialId).def.name });

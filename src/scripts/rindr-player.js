@@ -12,7 +12,7 @@
 // is put into the page.
 import css from '../styles/player.css?inline';
 import { playerTemplate } from './player/template.js';
-import { setDefaultLayer } from './shadow-dom.js';
+import { setDefaultLayer, removeLayer } from './shadow-dom.js';
 import { splitBackground, backgroundCss, lightBehindText } from './player/backdrop-css.js';
 import { debugLog } from './log.js';
 import { icon } from './icons.js';
@@ -61,6 +61,7 @@ function startDone() {
     const next = waiting.shift();
     if (next) next(); else starting--;
 }
+const disposed = () => Object.assign(new Error('rindr-player: disposed'), { code: 'disposed' });
 const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
 // the player shows its model: interface up, nothing loading, the model there (src/scene), two frames drawn
 async function shown(api, wantsModel) {
@@ -96,7 +97,7 @@ export class RindrPlayer extends HTMLElement {
 
     connectedCallback() {
         // moved or put back into the page (frameworks do that): the running player stays (out of the page it draws nothing)
-        if (this.ready) return;
+        if (this.ready || this._disposing) return;
         const options = this.rindrOptions || {};
         const root = this.attachShadow({ mode: 'open' });
         // <rindr-player frame>: the player in an iframe of the player build, same interface (player/frame-proxy.js)
@@ -152,7 +153,7 @@ export class RindrPlayer extends HTMLElement {
             for (const name of LIVE_ATTRIBUTES) if (this.getAttribute(name) !== this._startAttributes?.[name]) this.attributeChangedCallback(name, this._startAttributes?.[name], this.getAttribute(name));
             return api;
         }, err => {
-            this._emit('error', { message: err?.message || String(err), name: null, title: null, start: true });
+            if (err?.code !== 'disposed') this._emit('error', { message: err?.message || String(err), name: null, title: null, start: true });
             throw err;
         });
         // a player that cannot start says so in its box (no renderer, without WebGPU only the first player) – the page may
@@ -169,7 +170,8 @@ export class RindrPlayer extends HTMLElement {
         const started = import('./player/frame-proxy.js').then(({ startFrame }) => {
             const url = this.getAttribute('frame') || (playerDefaults.assetBase && `${playerDefaults.assetBase}frame.html`);
             if (!url) throw new Error('rindr-player frame: needs the player build (or frame="<URL of frame.html>")');
-            const frame = startFrame(this, root, url, (type, detail, cancelable) => this._emit(type, detail, cancelable));
+            if (this._disposing) throw disposed();
+            const frame = this._frame = startFrame(this, root, url, (type, detail, cancelable) => this._emit(type, detail, cancelable));
             this._startNow = () => { this._startNow = null; frame.start().catch(() => {}); };
             return frame.started;
         });
@@ -180,7 +182,7 @@ export class RindrPlayer extends HTMLElement {
             this._emit('ready', {});
             return api;
         }, err => {
-            this._emit('error', { message: err?.message || String(err), name: null, title: null, start: true });
+            if (err?.code !== 'disposed') this._emit('error', { message: err?.message || String(err), name: null, title: null, start: true });
             throw err;
         });
         this.ready.catch(() => {});
@@ -189,7 +191,7 @@ export class RindrPlayer extends HTMLElement {
     attributeChangedCallback(name, previous, value) {
         if (name === 'background' && this._backdropSheet) this._showBackdrop(value);   // (also while it waits for its start)
         if (!this._api) return;   // before the start: read when it starts
-        const done = p => p.catch(err => { if (err?.code !== 'load-failed') console.warn(`[rindr-player] ${name}: ${err.message}`); });   // load errors: 'rindr-error'
+        const done = p => p.catch(err => { if (!['load-failed', 'load-cancelled'].includes(err?.code)) console.warn(`[rindr-player] ${name}: ${err.message}`); });   // load errors: 'rindr-error'; declined by the user: nothing to tell
         // src / scene / hdr: load when it is not what the player shows already (frameworks set unchanged attributes again)
         if (name === 'mode') { if (previous !== value) done(this.setMode(value || 'default')); }
         else if (name === 'background') { if (previous !== value) done(this.setBackground(value || 'default')); }
@@ -221,9 +223,30 @@ export class RindrPlayer extends HTMLElement {
 
     /** start a player that waits for its activation (activate="click" / "visible"); resolves like `ready` */
     start() {
+        if (this._disposing) return Promise.reject(disposed());
         if (!this.ready) return Promise.reject(new Error('rindr-player: not in the page yet'));
         this._startNow?.();
         return this.ready;
+    }
+
+    /**
+     * End the player for good: running work is cancelled, its listeners, workers and GPU memory are freed, the element is
+     * empty. Only on request – an element taken out of the page may come back (then it goes on). What other players of the
+     * page share stays. Afterwards every method rejects (code 'disposed'); a new player is a new element.
+     */
+    dispose() { return (this._disposing ??= this._dispose()); }
+    async _dispose() {
+        const root = this.shadowRoot;
+        this._cancelStart?.();
+        this._frame?.dispose();
+        const api = await this.ready?.catch(() => null);
+        this._api = null;
+        await api?.dispose?.();
+        this.ready = Promise.reject(disposed());   // (the promise held the player's interface – and with it everything)
+        this.ready.catch(() => {});
+        const layer = root?.querySelector('[data-rindr-layer]');
+        if (layer) removeLayer(layer);
+        root?.replaceChildren();
     }
 
     // 'rindr-<type>' on the element (bubbles, crosses shadow roots); returns false when a cancelable one was cancelled
@@ -247,11 +270,13 @@ export class RindrPlayer extends HTMLElement {
             root.append(poster);
         }
         return new Promise((resolve, reject) => {
+            // disposed before its start (waiting for a click, for being seen, for its turn)
+            this._cancelStart = () => { this._startNow = null; observer?.disconnect(); reject(disposed()); };
             const start = this._startNow = () => {
                 this._startNow = null;
                 button?.remove();
                 observer?.disconnect();
-                startTurn().then(create).then(api => {
+                startTurn().then(() => { if (this._disposing) throw disposed(); this._cancelStart = null; return create(); }).then(api => {
                     resolve(api);
                     return shown(api, wantsModel());
                 }, err => { reject(err); }).finally(() => {
