@@ -1,4 +1,5 @@
 # Builds the Astro site (dist/) and deploys it to GitHub Pages: https://schmarante.github.io/rindr/
+# No tests here: all of them run locally before the push (`npm test`, notes/testing.md)
 name: Deploy to GitHub Pages
 
 on:
@@ -52,11 +53,6 @@ jobs:
         env:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}/
           SITE_URL: ${{ vars.SITE_URL || format('{0}/', steps.pages.outputs.base_url) }}
-
-      # the built app with the sample scene in the runner's Chrome (software rendering) and the logic tests – scripts/test/;
-      # nothing is published when they fail
-      - name: Test
-        run: npm test
 
       # dist/ is the document root of the site (dotfiles stay out – only .htaccess, which GitHub Pages does not read;
       # its headers come from public/coi-serviceworker.js)

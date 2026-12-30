@@ -16,7 +16,7 @@ Astro 7 + Tailwind 4, npm (`npm run build` → `dist/`, DDEV docroot `dist`). A 
 
 ## Deployment
 
-GitHub Pages https://schmarante.github.io/rindr/ – `.github/workflows/static.yml` builds on push to `master` (`npm ci` + `npm run build`, `BASE_PATH`/`SITE_URL` from `configure-pages`, the repository variable `SITE_URL` takes precedence) and publishes `dist/`.
+GitHub Pages https://schmarante.github.io/rindr/ – `.github/workflows/static.yml` builds on push to `master` (`npm ci` + `npm run build`, `BASE_PATH`/`SITE_URL` from `configure-pages`, the repository variable `SITE_URL` takes precedence) and publishes `dist/`. It runs no tests – those run locally before the push (`notes/testing.md`).
 
 Pitfall: the source in the Pages settings has to be "GitHub Actions" – otherwise GitHub's Jekyll build "pages build and deployment" runs as well and fails with "Invalid YAML front matter in src/pages/index.astro" (the setting can flip back).
 

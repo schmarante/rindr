@@ -125,7 +125,11 @@ function connect(url) {
         });
         socket.onmessage = ({ data }) => {
             const m = JSON.parse(data);
-            if (!m.id) { handlers.get(m.method)?.(m.params); return; }
+            if (!m.id) {
+                const handler = handlers.get(m.method);
+                if (typeof handler === 'function') handler(m.params);
+                return;
+            }
             const [ok, no] = calls.get(m.id) ?? [];
             calls.delete(m.id);
             if (m.error) no?.(new Error(m.error.message)); else ok?.(m.result);

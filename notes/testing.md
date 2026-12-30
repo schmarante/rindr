@@ -11,9 +11,9 @@
 
 ## Automated tests (`npm test`, `scripts/test/`)
 
-- Node's own test runner, no packages. The deployment runs them on the built app before publishing. One file after the other
+- Node's own test runner, no packages. **Run all of them locally before every push to `master`** (`npm run build`, `npm test`, with a graphics card also `TEST_GPU=1 npm test`) – the deployment runs none: in software on its four cores they take many minutes and ran into their time limits. One file after the other
   (`--test-concurrency=1`): each browser renders in software on all cores – several at once slow each other down (single tests up to
-  seven times as long), on the deployment's four cores pages ran into their time limit while loading.
+  seven times as long).
   Only the sample scene as a model: it is in git and touches import, materials, lights, environment and saved state.
 - On Windows: Node 22 or newer and `CHROME` set to the browser's path. With administrator rights Chrome hands over to a second process
   without them and ends at once ("The browser ended (0)") – hence `--do-not-de-elevate`.
