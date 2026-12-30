@@ -39,17 +39,16 @@ function writesOf(code) {
     while ((m = decl.exec(code))) {
         seen++;
         const binding = m[1] === 'binding' ? m[2] : m[4], group = m[1] === 'group' ? m[2] : m[4];
-        const space = m[5] || '', name = m[6], type = m[7];
-        const esc = name.replace(/[$]/g, '\\$&');
+        const space = m[5] || '', name = m[6], type = m[7];   // (name: \w only – safe in the expressions below)
         let written = false;
         if (/read_write/.test(space)) {
-            written = new RegExp(`(^|[^\\w.])${esc}\\b[^;{}]*?\\]\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code)
-                || new RegExp(`&\\s*\\(?\\s*${esc}\\b`).test(code)
-                || new RegExp(`(^|[^\\w.])${esc}\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code);
+            written = new RegExp(`(^|[^\\w.])${name}\\b[^;{}]*?\\]\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code)
+                || new RegExp(`&\\s*\\(?\\s*${name}\\b`).test(code)
+                || new RegExp(`(^|[^\\w.])${name}\\s*(\\.\\w+\\s*)*([-+*/|&^%]|<<|>>)?=(?!=)`, 'm').test(code);
         } else if (/texture_storage/.test(type)) {
             // stored to (three-gpu-pathtracer 0.0.31 stores its output layers directly – no kernel hands a storage
             // texture to a function any more)
-            written = !/,\s*read\s*>/.test(type) && new RegExp(`textureStore\\s*\\(\\s*${esc}\\b`).test(code);
+            written = !/,\s*read\s*>/.test(type) && new RegExp(`textureStore\\s*\\(\\s*${name}\\b`).test(code);
             if (/,\s*write\s*>/.test(type)) writeOnly.add(`${group}:${binding}`);
         }
         if (written) writes.add(`${group}:${binding}`);

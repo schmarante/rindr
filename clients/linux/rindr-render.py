@@ -287,7 +287,7 @@ async def watch(on_nodes):
     loop = asyncio.get_running_loop()
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.bind(('0.0.0.0', 0))
+    # (no bind: the search only sends, the system gives it a free port for the answers with the first message)
     _, search = await loop.create_datagram_endpoint(lambda: NodeSearch(on_nodes), sock=s)
     await search.run()
 

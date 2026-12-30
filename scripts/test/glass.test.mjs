@@ -107,7 +107,7 @@ test('metal: a floor outside the picture is reflected too; its picture is not dr
     t.after(() => page.close());
     await page.until(() => !!globalThis.__viewer?.host && !!document.querySelector('rindr-player'));
     const r = await page.run(async (obj, mtl) => {
-        const v = __viewer, probe = v.reflections.probe, wait = ms => new Promise(done => setTimeout(done, ms));
+        const v = __viewer, probe = v.reflections.probe, wait = ms => new Promise(done => setTimeout(done, ms)), start = v.scene.environment?.image.width;
         v.openModel({ name: 'floor.obj', type: 'mesh', main: new File([obj], 'floor.obj'), files: [{ path: 'lens.mtl', file: new File([mtl], 'lens.mtl') }] });
         await wait(100);
         await v.whenLoaded();
@@ -128,8 +128,10 @@ test('metal: a floor outside the picture is reflected too; its picture is not dr
         const before = probe.runs;
         await v.host.setMaterial('**/ball', 'metal-chrome');
         for (let i = 0; i < 100 && !probe.runs; i++) { await v.exportFrame(); await wait(50); }
-        await wait(500);
+        // (the finer studio light arrives once after the start: new light, so a new picture – not to be counted below)
+        for (let i = 0; i < 100 && v.scene.environment?.image.width === start; i++) await wait(50);
         for (let i = 0; i < 3; i++) await look();
+        for (let i = 0; i < 100 && probe.dirty; i++) { await v.exportFrame(); await wait(50); }
         const seen = await look(), runs = probe.runs;
         for (let i = 0; i < 5; i++) { v.camera.position.x += 0.2; v.controls.update(); await v.exportFrame(); }
         return { before, seen, more: probe.runs - runs };
