@@ -18,7 +18,7 @@ Measured (RTX 3080, Windows Chrome, memory of the renderer process):
 
 - `deviceMemoryGB()`: `navigator.deviceMemory` (rounded; older Chrome capped it at 8, current ones report e.g. 32; Firefox/Safari: missing → 4 assumed). Test: `?deviceMemory=2`.
 - `memoryBudget()` = half the reported RAM, 0.75–6 GB (rest: system, browser, other tabs); in safe mode half of that.
-- `triangleLimits(IMPORT)`: triangle budget/limit for opening = budget ÷ `BYTES_PER_TRIANGLE` (260 B: geometry, BVH, tangents, the path tracer's copy) – the values in config.js are the upper limit, smaller devices scale down (viewer.js `importLimits()`, `?debug&triangleBudget=…` overrides). Examples: 32 GB → limit 24.7 million, 8 GB → 16.5 million, 2 GB → 4.1 million.
+- `triangleLimits(IMPORT)`: triangle budget/limit for opening = budget ÷ `BYTES_PER_TRIANGLE` (260 B: geometry, BVH, tangents, the path tracer's copy) – the values in config.js are the upper limit, smaller devices scale down (engine/import-notices.js `importLimits()`, `?debug&triangleBudget=…` overrides). Examples: 32 GB → limit 24.7 million, 8 GB → 16.5 million, 2 GB → 4.1 million.
 - `workersWithin(perWorker, shared, max)`: worker count by budget instead of only by cores.
 - `MemoryGate`: jobs only start when their estimated need, together with the running ones, fits into the limit (at least one always runs).
 
@@ -28,7 +28,7 @@ Measured (RTX 3080, Windows Chrome, memory of the renderer process):
 - **BVH build** (`buildBVH`, also for mesh import): `MemoryGate` with 30 % of the budget, need per job ≈ 70 B/triangle + 40 B/vertex. Is reset when the pool ends (aborted jobs never release).
 - **Edge rounding** (`EdgeSystem` in materials/edges.js, notes/materials.md): worker pool `workersWithin(256 MB, 0, min(4, cores / 2))`; a geometry of 400,000 triangles or more on as many workers as `workersWithin(triangles × 120 B)` allows (each holds the topology of the whole geometry); the input with isolation once as SharedArrayBuffer. The edge data of all geometries together at most `maxStorageBufferBindingSize` of the device.
 - **.fbx**: own lean reader (mesh-import.md) – JS heap 9 MB instead of > 4 GB. Large .fbx: peak 5.6 GB (budget 6 GB) or 4.4 GB with `?deviceMemory=8`.
-- **Mesh formats without tessellation levels** (glTF/.fbx/STL/PLY): after reading, the triangle count is known – above the limit `confirmLargeModel` (viewer.js, option `checkSize` of `importMeshFile`) asks before BVH and GPU upload: dialog "Very large model" with triangles, estimated need, main memory of the device; "Cancel" is preselected.
+- **Mesh formats without tessellation levels** (glTF/.fbx/STL/PLY): after reading, the triangle count is known – above the limit `confirmLargeModel` (engine/import-notices.js, option `checkSize` of `importMeshFile`) asks before BVH and GPU upload: dialog "Very large model" with triangles, estimated need, main memory of the device; "Cancel" is preselected.
 - **Very large files** (dropped file > half the budget): `confirmLargeFile` asks already before reading (only when opening, not when re-tessellating). Declined: what is shown stays, with its source (`model` changes only after the answer), its place in the scene file and its additional models; no `rindr-load`, `load()` rejects with `load-cancelled`. `confirmLargeModel` comes later: the old model is already cleared away then (the new one appears while loading), declining leaves an empty scene. `?model=` files: size only known after loading → only the triangle check.
 - STEP with no way out (even "Coarse" above the limit): notice "Model too large for this device" (`showLimitError` → notice card instead of status line), automatically lowered quality likewise as a notice.
 
@@ -38,7 +38,7 @@ Not memory, but the same principle: Windows resets the GPU when a single submiss
 
 ## Detecting a crash (`src/scripts/load-guard.js`)
 
-- During a load (viewer.js `guardedLoad` around `loadModel`/`loadExtraModel` in `runLoad`) `rindr.loading` sits in sessionStorage; removed when loading ends and on `pagehide` (reload, close = no crash).
+- During a load (engine/import-notices.js `guardedLoad` around `loadModel`/`loadExtraModel` in `runLoad`) `rindr.loading` sits in sessionStorage; removed when loading ends and on `pagehide` (reload, close = no crash).
 - Several players per page (notes/player.md, Stage 3): the marker is a list of all running loads of the page (each removes only itself at the end – `beginLoad` returns the end function) and is read once when the module loads, not per player (otherwise a player starting later took a neighbour's load for a crash); with several the largest counts as the cause, the first player shows the notice. Check: `tools/player-check/activate.js` (crash simulation).
 - Still there at start → notice "Last load was interrupted" (+ main memory of the device), the model gets `rindr.safeLoad`. A `?model=` model is then **not** reopened automatically (crash loop), the notice offers "Open sparingly"; dropped files: "Drop the file again".
 - Safe mode at the next opening of the same file (name + size): half the budget (fewer workers, smaller gate, smaller triangle limits), STEP starts at the coarsest level, notice "Safe mode"; after that normal again.

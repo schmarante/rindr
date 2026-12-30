@@ -13,6 +13,6 @@ Across areas; items that belong to one area are in its file ("Open").
 - Library updates: where feedback to the library developers is kept and how it proceeds – to be settled at the next update.
 - Real GPU / real browser: final acceptance by the user. Baselines (`notes/testing.md`) are missing for Windows, browser and program.
 - **Automated tests** (`npm test`, `notes/testing.md`): path tracing only with a graphics card (too slow in software, so not in the deployment).
-- `viewer.js`: go on splitting it (`notes/render-split.md`) – next loading a model (`loadModel`, `loadExtraModel`), one step at a time with tests.
+- `viewer.js`: what is left in one piece – render loop (`renderFrame`), Scene Graph and properties wiring, cameras and lights (panel API), skeleton/animation, distributed jobs. Split only with a test for the part first.
 - HQ accelerator for Linux (`notes/render-split.md`): AMD and Intel graphics cards untested; the Windows program with the shared service files (`kernel.cpp`, `service.cpp`, `ws.cpp`), as built by `clients/windows/build-linux.sh`, runs under Wine – once on a real Windows, then `gpu.cpp` onto `rt-scene.h`.
 - RINDR-Render.exe: caustics and light beams in the air checked only with a stand-in for the program, not yet with the exe itself.

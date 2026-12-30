@@ -6,14 +6,14 @@ import { ScreenFade } from './screen-fade.js';
 import { HdriRenderService, makeEnvTexture, LatestRender, LIVE_WIDTH } from './hdri/hdri-service.js';
 import { studioPreset, cloneHdri, hdriFromFile, normalizeHdri } from './hdri/hdri-model.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
-import { TESS_PRESETS, normalizeQuality, ImportLimitError } from './step-shared.js';
+import { TESS_PRESETS } from './step-shared.js';
 import { UvMapper } from './uv-mapping.js';
 import { Displacer } from './displacement.js';
 import { duplicateNode, removeDuplicate, linkedMembers, familyOf, isLinked, makeUnique } from './duplicate.js';
-import { IMPORT, KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON, IMAGE_EXPORT } from './config.js';
-import { EXPORT_LIMIT, FILM_GAUGE, resolveExportSize, fitFrame, frameCamera } from './export-size.js';
-import { MissingFilesError, MESH_EXTENSIONS } from './mesh-formats.js';
-import { MaterialManager, FADE_MASK, baseMaterialName } from './material-manager.js';
+import { KI, SPLATS, RASTER, SCENE, TRANSITION, LOD, SKELETON, IMAGE_EXPORT } from './config.js';
+import { EXPORT_LIMIT } from './export-size.js';
+import { MESH_EXTENSIONS } from './mesh-formats.js';
+import { MaterialManager, FADE_MASK } from './material-manager.js';
 import { BasicView } from './basic-view.js';
 import { setPlainView, forgetOverrideGroups } from './materials/override-hide.js';
 import { forgetWindows } from './float-window.js';
@@ -22,13 +22,11 @@ import { MATERIAL_PRESETS, presetName, loadLibraryPresets } from './material-pre
 import { createHostApi, parseBackground } from './player/host-api.js';
 import { requestField, clearFields } from './materials/sss-field.js';
 import { MATERIAL_MIME } from './material-mime.js';
-import { initMaterialTransfer, endMaterialTransfer, materialFromTransfer, textureBlob, textureSettings } from './material-transfer.js';
+import { initMaterialTransfer, endMaterialTransfer, materialFromTransfer } from './material-transfer.js';
 import * as libraries from './material-libraries.js';
 import { uvCheckerTexture } from './uv-checker.js';
-import { volumeBounds } from './volumes/volume-bounds.js';
-import { setupCurveMesh, updateHairLight } from './curves/curve-mesh.js';
+import { updateHairLight } from './curves/curve-mesh.js';
 import { WoolSystem } from './materials/wool.js';
-import { setSoapSceneSize } from './materials/soap.js';
 import { EdgeSystem } from './materials/edges.js';
 import { GraphApplier } from './graph-apply.js';
 import { uvLengthHistogram, UvMetric } from './uv-metric.js';
@@ -43,7 +41,7 @@ import { History } from './history.js';
 import { DepthOfField } from './dof.js';
 import { LensEffects } from './lens-effects.js';
 import { t, getLocale, getLanguage, setLanguage } from './i18n.js';
-import { imageStage, passRank } from './render-progress.js';
+import { imageStage } from './render-progress.js';
 import { createHqStatus } from './ui/hq-status.js';
 import { createBucketLabels } from './ui/bucket-labels.js';
 import { createStatusLine } from './ui/status-line.js';
@@ -56,11 +54,10 @@ import { importMaps } from './engine/import-maps.js';
 import { installKeys } from './ui/keys.js';
 import { Exploder } from './explode.js';
 import { PhysicalCamera } from 'three-gpu-pathtracer/src/objects/PhysicalCamera.js';
-import { captureState, applyState, matchesModel, sceneModels, SCENE_FORMAT } from './scene-state.js';
-import { encodePng } from './png-encode.js';
+import { captureState, matchesModel } from './scene-state.js';
 import { LightHelper, CameraMarkers } from './light-helper.js';
-import { LIGHT_KINDS, LOCAL_KINDS, IES_PROFILES, lightKind, createLight, placeLight, aimLight, refitLight, setStrength, strengthOf, prepareAreaLights, lightState, applyLightState, strengthFromIntensity, setIesProfile, setIesShape, profileValues, planesFromValues } from './scene-lights.js';
-import { setFisheye, RasterFisheye, patchRaycaster, viewAngle, setViewAngle, fisheyeEnabled, fisheyeProject, PERSPECTIVE_LIMIT, MIN_VIEW_ANGLE } from './fisheye.js';
+import { LIGHT_KINDS, LOCAL_KINDS, IES_PROFILES, lightKind, createLight, placeLight, aimLight, refitLight, setStrength, strengthOf, prepareAreaLights, lightState, applyLightState, setIesProfile, setIesShape, profileValues, planesFromValues } from './scene-lights.js';
+import { setFisheye, RasterFisheye, patchRaycaster, fisheyeEnabled, fisheyeProject } from './fisheye.js';
 import { Slicer, isClosedGeometry } from './slicer.js';
 import { RenderBatcher, BATCH_LAYER } from './render-batcher.js';
 import { compileAsync } from './shader-compile.js';
@@ -74,29 +71,39 @@ import { GroundProjection } from './ground.js';
 import { BackgroundDome } from './background-dome.js';
 import { CodeBackground, CodePass } from './code-look.js';
 import { ContactShadow } from './contact-shadow.js';
-import { ModelAnimation, createPlaybar, showPlaybar, clipFps } from './animation.js';
+import { createPlaybar, showPlaybar, clipFps } from './animation.js';
 import * as dialogs from './dialog.js';
 import { showNotice as showPageNotice } from './notice.js';
 import { gpuLabel, looksIntegrated } from './gpu-info.js';
-import { triangleLimits, deviceMemoryGB, memoryBudget, BYTES_PER_TRIANGLE, formatBytes, setSafeMode, holdMemory, forgetOwner, modelBytes, sizeFor } from './memory-budget.js';
-import { beginLoad, crashedLoad, markSafe, isSafe, clearSafe } from './load-guard.js';
-import { findOutliers, formatLength } from './outliers.js';   // patches the path tracer's background lookup – import before it is created
+import { deviceMemoryGB, holdMemory, forgetOwner, modelBytes, sizeFor } from './memory-budget.js';
+import { crashedLoad, markSafe } from './load-guard.js';
+   // patches the path tracer's background lookup – import before it is created
 import { ANALYSIS_KEYS } from './analysis-modes.js';
 import { SPLAT_EXTENSIONS } from './splat/splat-extensions.js';
 import { debugLog } from './log.js';
-import { isRemoteTexture } from './remote-textures.js';
-import { textureMaxSide } from './memory-budget.js';
 import { RasterAO } from './ambient-occlusion.js';
 import { OcclusionCuller } from './occlusion-culling.js';
-import { instancedModelMesh, localBox, lowestInstanced } from './model-instances.js';
 import { icon } from './icons.js';
 import { getRuntime, claimCanvasTarget, removePlayer, usePlayer, currentPlayer, playerCount, addPlayer, onRendererError, onDeviceLost as onRendererLost, importTurn, importRunning,
     getAccelerator, acceleratorSetting, setAcceleratorSetting } from './runtime.js';
 import { resolveFeatures } from './player/features.js';
 import { nativeHost } from './native/host.js';
-import { groupsToHide } from './hidden-groups.js';
 import { Lifetime, releaseGpu } from './lifetime.js';
 import { createImportQueue } from './engine/import-queue.js';
+import { createCameraFlight } from './engine/camera-flight.js';
+import { createRelink } from './engine/relink.js';
+import { createSceneFiles } from './engine/scene-files.js';
+import { createOpenFiles } from './engine/open-files.js';
+import { createBcfScene } from './engine/bcf-scene.js';
+import { createPictureExport } from './engine/picture-export.js';
+import { createRenderRoles } from './engine/render-roles.js';
+import { createImportNotices } from './engine/import-notices.js';
+import { createModelBounds } from './engine/model-bounds.js';
+import { createImportedScene } from './engine/imported-scene.js';
+import { createCadLoading } from './engine/cad-loading.js';
+import { createSplatScene } from './engine/splat-scene.js';
+import { createModelLoading } from './engine/model-loading.js';
+import { loadSplatLoader, loadStepImporter, stepModule } from './importers.js';
 
 // a part of the UI whose module is loaded on first use: get() → Promise of the instance (created once), now → the
 // instance if it exists already (calls that only matter for an open window)
@@ -107,14 +114,6 @@ function lazy(create) {
         get now() { return instance; },
     };
 }
-
-// STEP and mesh importers: loaded with the first file of their kind (notes/player.md "lean"); the mesh importer brings
-// the STEP importer along (shared worker pool) – both module references kept for synchronous calls (abort, release)
-let stepModule = null, meshModule = null;
-const loadStepImporter = () => import('./step-importer.js').then(m => (stepModule = m));
-const loadMeshImporter = () => Promise.all([import('./mesh-importer.js'), loadStepImporter()]).then(([m]) => (meshModule = m));
-// the splat loader (file type check, worker) with the first .ply/.sog
-const loadSplatLoader = () => import('./splat/splat-loader.js');
 
 // distributed rendering (notes/distributed.md): the app's only – its modules come with the app's start, an embedded player
 // never loads them (notes/player.md "lean")
@@ -172,10 +171,6 @@ export async function createPlayer(options = {}) {
         const res = await fetch(new URL(String(own), document.baseURI));
         if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
         return new File([await res.blob()], name);
-    }
-    async function hostAssetUrl(name, kind) {
-        const own = await hostAssetSource(name, kind);
-        return !own ? null : own instanceof Blob ? URL.createObjectURL(own) : new URL(String(own), document.baseURI).href;
     }
     // the player is the whole page (the RINDR app, app.js): it may reload the page and change its URL (language switch,
     // GPU reset, render client pairing) and offers distributed rendering – an embedded player never touches the page
@@ -870,11 +865,6 @@ export async function createPlayer(options = {}) {
     // scene, media for the path tracer's volume walk – the system comes with the first model that has volumes
     scene.add(gridSlot);
     let gridVolumes = { stub: true, active: false, set() {}, volumesOf: () => [], outline() {}, clear() {}, restyle() {}, update() {} };
-    let gridLoading = null;
-    const ensureGridVolumes = () => (gridLoading ??= import('./volumes/grid-volumes.js').then(({ GridVolumeSystem }) => {
-        gridVolumes = new GridVolumeSystem(gridSlot, renderer);
-        gridVolumes.onChange = () => { pathTracing.updateTransforms(); pathTracing.updateMaterials(); loadRender.dirty = true; };
-    }));
     // the volumes of a loaded model: each on its own Scene Graph node (volume.node – shown, hidden, selected, moved like any
     // object; counted as one part there, otherwise the tree leaves the row out), its box for pivot, size and framing
     // (userData.volumeBox – transform.js meshBox, frameFit, modelBox)
@@ -889,15 +879,6 @@ export async function createPlayer(options = {}) {
         }
         return hairMeshes.size > 0;
     };
-    const addHair = mesh => { setupCurveMesh(mesh); hairMeshes.add(mesh); };
-    function placeVolumes(volumes, root, groups, partCounts) {
-        gridVolumes.set(volumes, root, groups);
-        for (const v of volumes) {
-            const holder = groups[v.node] || root;
-            holder.userData.volumeBox = (holder.userData.volumeBox || new THREE.Box3()).union(volumeBounds([v]));
-            if (groups[v.node]) partCounts[v.node] = (partCounts[v.node] || 0) + 1;
-        }
-    }
     // their look (density, colour, anisotropy, glow – Properties panel): volume-look.js, loaded with the first volume panel
     let volumeLookApi = null;
     const loadVolumeLook = async () => (volumeLookApi ??= await import('./volumes/volume-look.js'));
@@ -1630,11 +1611,6 @@ export async function createPlayer(options = {}) {
     const sameFile = (a, b) => !!a && !!b && a.name === b.name && (a.size == null || b.size == null || a.size === b.size);
     // a drawing: the space it shows (a layout) belongs to the saved model; a scene restores it without asking
     const cadSpaceOf = src => (src?.cadSpace && src.cadSpace !== 'model' ? { space: src.cadSpace } : {});
-    function withCadSpace(src, info) {
-        if (!src || !CAD_EXTENSIONS.includes(extOf(src.name))) return src;
-        const space = info?.space || 'model';
-        return src.cadSpace === space ? src : { ...src, cadSpace: space, content: null, extras: null };
-    }
     const baseName = path => path.split(/[\\/]/).pop().toLowerCase();
     let filePool = [];   // files handed in for relinking (models, textures, HDRIs) – kept for later relinks
 
@@ -1642,33 +1618,6 @@ export async function createPlayer(options = {}) {
      * Where is the file of a saved model? 1. an already loaded model with the same file (its textures + the
      * pool are passed along), 2. a handed-in file (drop, asset window), 3. the server (public/models).
      */
-    async function resolveModelSource(info, pool) {
-        const extras = pool.filter(f => !MAIN_EXTENSIONS.includes(extOf(f.path)) || (extOf(info.name) === 'pbrt' && baseName(f.path) !== info.name.toLowerCase()));
-        const loaded = runtimeModels().find(rm => sameFile(rm.file, info))?.source;
-        if (loaded) return loaded.type === 'mesh' ? { ...loaded, files: [...(loaded.files || []), ...extras] } : loaded;
-        // incomplete model (glTF without its .bin): the dropped file itself + the new files
-        const incomplete = missingModels.find(m => m.source && m.name === info.name)?.source;
-        if (incomplete) return { ...incomplete, files: [...(incomplete.files || []), ...extras], incomplete: true };
-        const match = pool.find(f => baseName(f.path) === info.name.toLowerCase());
-        if (match) return modelFromFiles([match, ...extras]);
-        const own = await hostAsset(info.name, 'model').catch(err => { console.warn(`[Player] ${err.message}`); return null; });
-        if (own) return modelFromFiles([{ path: info.name, file: own }, ...extras]);
-        const url = `${ASSET_BASE}models/${encodeURIComponent(info.name)}`;
-        try {
-            const res = await fetch(url, { method: 'HEAD' });
-            if (!res.ok) return null;
-        } catch { return null; }
-        return sourceForUrl(info.name, url, extras);
-    }
-    // model source of a file on the server by its extension (Gaussian splats: .sog, .ply – a .ply may still turn
-    // out to be a mesh when loading)
-    function sourceForUrl(name, url, files = []) {
-        const ext = extOf(name);
-        if (SPLAT_EXTENSIONS.includes(ext)) return { name, type: 'splat', url, main: null };
-        return MESH_EXTENSIONS.includes(ext)
-            ? { name, type: 'mesh', url, main: null, files, baseUrl: url }
-            : { name, type: 'step', url, content: null };
-    }
     // a .ply without splat properties: plain mesh (mesh-importer.js)
     const meshSourceOf = src => ({ name: src.name, type: 'mesh', main: src.main || null, url: src.url, files: src.files || [], ...(src.url && !src.main ? { baseUrl: src.url } : {}) });
     async function classifyModel(src) {
@@ -1691,79 +1640,6 @@ export async function createPlayer(options = {}) {
         let opened = true;
         try { return opened = await openSceneFileNow(...args) !== false; } finally { if (!--sceneOpening && opened && errorLog.count === errorsBefore) emitLoaded(); }
     }
-    // what belongs to the opened scene besides its models – put back when the user declines the model that would replace it
-    function keepSceneInfo() {
-        const kept = { missingModels, missingHdri, openedScene, sceneChunks, mainSceneIndex, studioScene, filePool };
-        return () => {
-            ({ missingModels, missingHdri, openedScene, sceneChunks, mainSceneIndex, studioScene, filePool } = kept);
-            refreshSceneGraph();
-            assetsWindow.render();
-        };
-    }
-    // → false: declined by the user, the scene before stays
-    async function openSceneFileNow(state, files = [], { reload = false } = {}) {
-        const putBack = keepSceneInfo();
-        filePool = [...filePool, ...files];
-        // the scene's HDRI where the host page keeps it (or handed in with the scene, e.g. in a package)
-        const hdri = state?.environment?.hdri;
-        if (hdri && !environment.hdriUrls[hdri] && !environment.customName(hdri)) {
-            const given = files.find(f => baseName(f.path) === hdri.toLowerCase());
-            const url = given ? URL.createObjectURL(given.file) : await hostAssetUrl(hdri, 'hdri');
-            if (url) environment.hdriUrls[hdri] = url;
-        }
-        const chunks = sceneModels(state);
-        studioScene = !chunks.length;
-        if (!chunks.length) {
-            await restoreScene(state, { force: true });
-            // lamps and cameras of the file the studio came from belong to the studio now (lamps fixed: they stay where
-            // they stand); the next model's file does not take them along
-            for (const l of sceneLights()) if (l.userData.rindr?.fixed) l.userData.rindr.studio = true;
-            for (const v of cameraViews) delete v.fromFile;
-            rebuildPathTracing();
-            return;
-        }
-        // exactly these models are loaded already: only apply the state
-        const loaded = runtimeModels();
-        if (!reload && loaded.length === chunks.length && loaded.every((rm, i) => sameFile(rm.file, chunks[i].file))) {
-            mainSceneIndex = 0;
-            extraModels.forEach((x, i) => { x.sceneIndex = i + 1; });
-            missingModels = [];
-            await restoreScene(state, { force: true });
-            checkAssets(state);
-            return;
-        }
-        showProgress(t('status.restoringScene'));
-        sceneChunks = chunks;
-        const sources = await Promise.all(chunks.map(c => resolveModelSource(c.file || {}, filePool).then(classifyModel).then(src => withCadSpace(src, c.file))));
-        missingModels = chunks.map((chunk, sceneIndex) => ({ sceneIndex, name: chunk.file?.name || '?', chunk })).filter((m, i) => !sources[i]);
-        const first = sources.findIndex(Boolean);
-        if (first < 0) {
-            // no model file found: nothing can be loaded – show what is missing
-            hideProgress();
-            sceneGraph.select(null);
-            clearModel();
-            model = null;
-            primaryContent = null;
-            // take over everything else of the scene anyway (materials, HDRI + its options, lights, camera, path
-            // tracing, lens …): a later relink captures the state again – it would otherwise save the defaults
-            // (previously only the materials, the HDRI choice etc. were lost)
-            await restoreScene(state, { force: true });
-            refreshSceneGraph();
-            checkAssets(state);
-            return;
-        }
-        mainSceneIndex = first;
-        let declined = false;
-        openModel(sources[first], { onDeclined: () => { declined = true; putBack(); } });
-        sources.forEach((src, i) => { if (src && i !== first) addModel(src, { sceneIndex: i, placement: chunks[i].placement }); });
-        const own = imports.opened;
-        await runLoad(null);
-        if (declined) { hideProgress(); return false; }
-        if (imports.opened !== own) return;   // replaced by another model or scene meanwhile: this state is not for it
-        await restoreScene(state, { force: true });
-        refreshSceneGraph();
-        checkAssets(state);
-    }
     // Scene opened or relinked: build the path tracing scene once from scratch with the final state (camera
     // incl. depth of field, lens, environment, materials) – the incremental updates while loading/restoring
     // did not always reach it (e.g. depth of field). In Default it is rebuilt on the next switch to HQ.
@@ -1776,268 +1652,8 @@ export async function createPlayer(options = {}) {
     // gets it – lamps stay (studio lamps, not those of a model file), framed from the active camera's direction
     let studioScene = false;
     let sceneChunks = [];     // models of the scene being opened (an incomplete one keeps its saved state)   // last opened scene (relinking reopens it with the new files)
-    // status of the HDRI and missing parts → asset window (opens by itself if something is missing)
-    function checkAssets(state) {
-        openedScene = state;
-        rebuildPathTracing();
-        const hdri = state?.environment?.hdri;
-        missingHdri = hdri && !environment.hdris.includes(hdri) && !environment.customName(hdri) && !environment.hdriUrls[hdri] ? hdri : null;
-        assetsWindow.render();
-        // (a player that cannot open files – embedded without 'open' – leaves it to the host page: 'rindr-load' { missing })
-        if (has('open') && assetRows().some(r => r.status === 'missing')) assetsWindow.show();
-        updateAssetsTool();
-    }
     let missingHdri = null;
-    // missing textures on another server (absolute https addresses in the model) – the asset window and the notice offer
-    // to load them; only on that click (remote-textures.js), then relinked like dropped files
-    function remoteTextureUrls() {
-        const urls = new Set();
-        for (const rm of runtimeModels()) {
-            const textures = rm.main ? model?.missingTextures : extraModels.find(x => x.id === rm.id)?.missingTextures;
-            for (const tex of textures || []) if (isRemoteTexture(tex)) urls.add(tex);
-        }
-        return [...urls];
-    }
-    let remoteLoading = false;
-    // urls: all missing ones on other servers, or the one of a row in the asset window
-    async function loadRemoteTextures(urls = remoteTextureUrls()) {
-        if (remoteLoading || !urls.length) return;
-        remoteLoading = true;
-        remoteAbort = new AbortController();
-        const progress = ({ done, total, current }) => {
-            const label = current ? t('assets.remoteFile', { name: current, done, total }) : t('assets.remoteProgress', { done, total });
-            assetsWindow.setRemoteBusy({ label, fraction: done / total });
-            showProgress(t('assets.remoteProgress', { done, total }), done / total);
-        };
-        try {
-            for (const url of urls) assetsWindow.setRemoteFile(url, { status: 'queued' });
-            progress({ done: 0, total: urls.length, current: '' });
-            const { downloadTextures } = await import('./remote-textures.js');
-            const { files, failed, aborted } = await downloadTextures(urls, {
-                signal: remoteAbort.signal, onProgress: progress, onFile: (url, state) => assetsWindow.setRemoteFile(url, state),
-            });
-            hideProgress();
-            if (failed.length) showNotice({ id: 'remote-textures', icon: 'warning', title: t('assets.remoteFailedTitle', { count: failed.length }),
-                message: failed.slice(0, 3).map(u => u.split('/').pop()).join(', ') + (failed.length > 3 ? ` (+${failed.length - 3})` : '') });
-            // cancelled: the files finished so far are linked all the same (they are ticked)
-            if (aborted) for (const url of urls) if (!files.some(f => f.url === url) && !failed.includes(url)) assetsWindow.setRemoteFile(url, { status: 'aborted' });
-            if (files.length) {
-                // the scene is reopened with the files (relinkFiles) – the bar stays until that is done (not cancellable)
-                assetsWindow.setRemoteBusy({ label: t('assets.remoteLinking', { count: files.length }), fraction: 1, linking: true });
-                await relinkFiles(files.map(({ path, file }) => ({ path, file })));
-            }
-        } finally {
-            remoteLoading = false;
-            remoteAbort = null;
-            hideProgress();
-            assetsWindow.setRemoteBusy(null);
-            assetsWindow.clearRemoteFiles();
-        }
-    }
     let remoteAbort = null;
-    function assetRows() {
-        const rows = [];
-        for (const rm of runtimeModels()) {
-            rows.push({ kind: 'model', name: rm.file.name, status: 'ok' });
-            const textures = rm.main ? model?.missingTextures : extraModels.find(x => x.id === rm.id)?.missingTextures;
-            for (const tex of textures || []) rows.push({ kind: 'texture', name: tex.split(/[\\/]/).pop(), status: 'missing', detail: t('assets.textureOf', { model: rm.file.name }),
-                url: isRemoteTexture(tex) ? tex : undefined });
-        }
-        for (const m of missingModels) {
-            // incomplete (glTF without .bin): the model itself is there, its files are not
-            rows.push({ kind: 'model', name: m.name, status: 'missing', detail: m.files ? t('assets.incomplete') : undefined });
-            for (const f of m.files || []) rows.push({ kind: f.kind === 'image' ? 'texture' : 'file', name: f.uri.split(/[\\/]/).pop(), status: 'missing',
-                detail: t(f.kind === 'image' ? 'assets.textureOf' : 'assets.bufferOf', { model: m.name }) });
-        }
-        if (environment.hdri) rows.push({ kind: 'hdri', name: environment.customName(environment.hdri) ?? environment.hdri, status: 'ok',
-            detail: environment.customName(environment.hdri) ? t('hdriEditor.assetDetail') : undefined });
-        if (missingHdri) rows.push({ kind: 'hdri', name: missingHdri, status: 'missing' });
-        return rows;
-    }
-    // relink: HDRIs directly; models/textures → the scene is reopened with the files (state of everything kept).
-    // Serialised: a second drop while the first relink is still loading waits for it (otherwise it captured a
-    // half-loaded scene). Afterwards a short message: how many were linked, which dropped files match nothing.
-    let relinkChain = Promise.resolve();
-    function relinkFiles(files) {
-        relinkChain = relinkChain.then(() => relinkNow(files)).catch(err => console.error(err));
-        return relinkChain;
-    }
-    async function relinkNow(files) {
-        await runLoad(null);
-        const missingBefore = new Set(assetRows().filter(r => r.status === 'missing').map(r => r.name.toLowerCase()));
-        const dropped = files.map(f => baseName(f.path));
-        const unmatched = dropped.filter(n => !missingBefore.has(n));
-        await relinkApply(files);
-        const missingAfter = new Set(assetRows().filter(r => r.status === 'missing').map(r => r.name.toLowerCase()));
-        const linked = [...missingBefore].filter(n => !missingAfter.has(n)).length;
-        if (unmatched.length) showStatus(t('status.relinkUnmatched', { count: linked, files: unmatched.slice(0, 3).join(', ') + (unmatched.length > 3 ? ` (+${unmatched.length - 3})` : '') }));
-        else flashStatus(t('status.relinked', { count: linked }), 4000);
-        if (!missingAfter.size) assetsWindow.hide();   // everything linked: the window has done its job
-    }
-    async function relinkApply(files) {
-        const hdrFile = files.find(f => /\.(hdr|exr)$/i.test(f.path) && (!missingHdri || baseName(f.path) === missingHdri.toLowerCase()));
-        if (missingHdri && hdrFile) {
-            await environment.selectFile(hdrFile.file, p => showProgress(t(p.decoding ? 'status.decodingHdri' : 'status.loadingHdri'), p.total ? p.loaded / p.total : undefined));
-            hideProgress();
-            missingHdri = null;
-            assetsWindow.render();
-            updateAssetsTool();
-        }
-        const others = files.filter(f => f !== hdrFile);
-        if (!others.length) return;
-        // only textures that import materials are still waiting for: into exactly those slots – no reopening
-        if (await linkTexturesInPlace(others)) return;
-        // models (missing ones and existing ones with missing textures): reopen the current scene
-        const state = captureState(sceneStateContext);
-        // nothing loaded yet (only placeholders, e.g. a .gltf without its .bin): the current camera belongs to
-        // the empty scene – keep the camera fit of the load instead of restoring it (model was out of view)
-        if (!runtimeModels().length && !openedScene) delete state.camera;
-        // the loaded models stay the same files – reload anyway so missing textures/.bin get picked up
-        await openSceneFile(state, others, { reload: true });
-    }
-
-    // Textures handed in for slots that import materials remember as missing (render.missing – USD so far): decoded
-    // (scaled like the import, flipped while decoding – USD texture coordinates start bottom left) and set into exactly
-    // those slots; the model is not reopened (it was: a single texture loaded from the net rebuilt the whole scene –
-    // geometry, welding, every material). Only when every file belongs to such a slot and no model is missing; otherwise
-    // the scene is reopened as before. Returns whether it handled the files.
-    async function linkTexturesInPlace(files) {
-        if (missingModels.length) return false;
-        const slots = new Map();   // file name → [{ entry, key, info }]
-        for (const entry of materialManager.list) {
-            for (const [key, info] of Object.entries(entry.def.render?.missing || {})) {
-                const name = baseName(info.url);
-                if (!slots.has(name)) slots.set(name, []);
-                slots.get(name).push({ entry, key, info });
-            }
-        }
-        if (!files.every(f => slots.has(baseName(f.path)))) return false;
-        // size: like the import – all textures of the import materials together
-        const sources = new Set();
-        for (const entry of materialManager.list) for (const tex of Object.values(entry.def.render?.maps || {})) sources.add(tex.source);
-        const maxSide = textureMaxSide(sources.size + files.length);
-        const perMaterial = new Map();   // entry → { maps, color }
-        for (const { path, file } of files) {
-            // one picture per orientation the slots need: USD and .fbx/MAX count texture rows from the bottom (flipped while
-            // decoding, flipY false – previews turn it back), glTF from the top (info.flipY false: as it is)
-            const bases = new Map();
-            let full;
-            try {
-                full = await createImageBitmap(file, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-            } catch (err) {
-                console.warn('[Relink] texture not readable:', path, err?.message || err);
-                continue;
-            }
-            const s = Math.min(1, maxSide / Math.max(full.width, full.height));
-            const resize = s < 1 ? { resizeWidth: Math.max(1, Math.round(full.width * s)), resizeHeight: Math.max(1, Math.round(full.height * s)), resizeQuality: 'high' } : {};
-            const baseFor = async flip => {
-                if (!bases.has(flip)) {
-                    const base = new THREE.Texture(await createImageBitmap(full, { imageOrientation: flip ? 'flipY' : 'from-image', premultiplyAlpha: 'none', ...resize }));
-                    base.name = path.split(/[\\/]/).pop();
-                    base.flipY = false;
-                    if (flip) base.userData.flippedImage = true;
-                    bases.set(flip, base);
-                }
-                return bases.get(flip);
-            };
-            for (const { entry, key, info } of slots.get(baseName(path))) {
-                const tex = (await baseFor(info.flipY !== false)).clone();   // shares the image; tiling and colour space per slot
-                tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-                if (info.srgb) tex.colorSpace = THREE.SRGBColorSpace;
-                if (info.repeat) tex.repeat.set(info.repeat[0], info.repeat[1]);
-                if (info.offset) tex.offset.set(info.offset[0], info.offset[1]);
-                if (info.rotation) tex.rotation = info.rotation * Math.PI / 180;
-                tex.needsUpdate = true;
-                const m = perMaterial.get(entry) || perMaterial.set(entry, { maps: {}, color: null }).get(entry);
-                m.maps[key] = tex;
-                if (key === 'map' && info.color) m.color = info.color;
-            }
-            full.close();
-        }
-        for (const [entry, { maps, color }] of perMaterial) materialManager.linkImportMaps(entry.def.id, maps, { color });
-        // no longer missing; kept in the pool for a later reopening (relink, scene file)
-        const linked = new Set(files.map(f => baseName(f.path)));
-        const stillMissing = list => (list || []).filter(u => !linked.has(baseName(u)));
-        if (model) model.missingTextures = stillMissing(model.missingTextures);
-        for (const x of extraModels) { x.missingTextures = stillMissing(x.missingTextures); if (x.content) x.content.warn = x.missingTextures.length; }
-        filePool = [...filePool, ...files];
-        refreshSceneGraph();
-        assetsWindow.render();
-        updateAssetsTool();
-        pathTracing.reset();
-        return true;
-    }
-
-    // A new picture for an image from the file (dropped onto its node in the node editor): every slot of the material that
-    // used the same picture gets it, with the old texture's settings (tiling, colour space, orientation – flipped while
-    // decoding where the old one counted rows from the bottom); size like the import
-    async function replaceImportImage(materialId, key, file) {
-        const entry = materialManager.get(materialId);
-        const old = entry?.def.render?.maps?.[key];
-        if (!old) return;
-        const flip = old.flipY || !!old.userData?.flippedImage;
-        let bitmap;
-        try {
-            const full = await createImageBitmap(file, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-            const s = Math.min(1, textureMaxSide(Object.keys(entry.def.render.maps).length) / Math.max(full.width, full.height));
-            bitmap = await createImageBitmap(full, { imageOrientation: flip ? 'flipY' : 'from-image', premultiplyAlpha: 'none',
-                ...(s < 1 ? { resizeWidth: Math.max(1, Math.round(full.width * s)), resizeHeight: Math.max(1, Math.round(full.height * s)), resizeQuality: 'high' } : {}) });
-            full.close();
-        } catch (err) {
-            showError(err, { title: t('nodeEditor.imageNotReadable', { name: file.name }) });
-            return;
-        }
-        const source = new THREE.TextureSource(bitmap);
-        const maps = {};
-        for (const [k, tex] of Object.entries(entry.def.render.maps)) {
-            if (tex.source !== old.source) continue;
-            const next = tex.clone();
-            next.source = source;
-            next.name = file.name;
-            next.flipY = false;
-            next.userData.flippedImage = flip;
-            next.needsUpdate = true;
-            maps[k] = next;
-        }
-        materialManager.linkImportMaps(materialId, maps);
-    }
-
-    // A glTF could not be loaded because files are missing (.bin): it stays in the scene as an incomplete
-    // placeholder (⚠ in the Scene Graph, its files listed in the asset window) – handing in the files reloads it
-    // (also when reloading such a model fails otherwise – it must not vanish from the scene)
-    function registerIncomplete(source, err, sceneIndex) {
-        const files = err.files || source.missingFiles || [];
-        source = { ...source, files: source.files || [], missingFiles: files, incomplete: false };
-        // replace the earlier entry of the same model: same position in the scene – not the same name
-        // (the same file can be in the scene twice; previously the second one removed the first)
-        const index = Number.isFinite(sceneIndex) ? sceneIndex : Infinity;
-        missingModels = missingModels.filter(m => Number.isFinite(index) ? m.sceneIndex !== index : m.source?.main !== source.main);
-        // from a scene file: keep its saved state (placement, materials …) for the next save/relink
-        const saved = Number.isFinite(index) && sceneChunks[index]?.file?.name === source.name ? sceneChunks[index] : null;
-        missingModels.push({ sceneIndex: index, name: source.name, source, files,
-            chunk: saved || { file: { name: source.name, type: source.type, size: source.main?.size ?? null }, placement: null, transforms: {}, hidden: [], deleted: [], assignments: {} } });
-        missingModels.sort((a, b) => a.sceneIndex - b.sceneIndex);
-        if (!(err instanceof MissingFilesError)) { refreshSceneGraph(); assetsWindow.show(); updateAssetsTool(); showError(err, { name: source.name }); return; }
-        const names = files.map(f => f.uri.split(/[\\/]/).pop());
-        showStatus(t('status.modelIncomplete', { name: source.name, files: names.slice(0, 3).join(', ') + (names.length > 3 ? ` (+${names.length - 3})` : '') }));
-        refreshSceneGraph();
-        assetsWindow.show();
-        updateAssetsTool();
-    }
-
-    // remove a missing/incomplete model from the scene (placeholder only – nothing loaded to dispose)
-    async function removeMissingModel(entry) {
-        const m = missingModels[entry.index];
-        if (!m) return;
-        if (!await confirmDialog({ title: t('viewer.removeModelTitle', { count: 1 }), message: t('viewer.confirmRemoveMissing', { name: m.name }),
-            confirmLabel: t('viewer.removeModelConfirm'), danger: true })) return;
-        missingModels = missingModels.filter(x => x !== m);
-        sceneGraph.select(null);
-        refreshSceneGraph();
-        assetsWindow.refresh();
-        updateAssetsTool();
-        if (!rootGroup && !missingModels.length) { assetsWindow.hide(); showDropHint(); }   // empty again
-    }
 
     // --- Delete (Del key, quad menu) ---
     // Parts/assemblies/surface groups: invisible and out of the Scene Graph (sceneGraph.deleted, saved in the
@@ -2766,93 +2382,10 @@ export async function createPlayer(options = {}) {
         return (view.entry ??= { key: 'view-' + view.id, kind: 'view', view, children: [], get name() { return view.name; },
             get active() { return activeView === view; }, get unsaved() { return !!view.dirty; } });
     }
-    // make a camera the active one (Scene Graph click) and fly there (`to`: another state than its saved one – undo). The
-    // free camera left: its view is kept; an own camera with unsaved changes: they are dropped, as an undo step that
-    // brings it back with them (record false: called by undo/redo themselves)
-    function activateCamera(view, { to = null, record = true } = {}) {
-        if (view === activeView && !to) return;
-        const pose = captureView();
-        const left = activeView;
-        if (left.free) freePose = pose;
-        else if (left.dirty && left !== view) {
-            left.dirty = false;
-            if (record) {
-                // the Scene Graph selection follows; its onSelect finds the camera already active
-                const show = v => { if (selection?.kind === 'view' && selection.view !== v) sceneGraph.select(viewEntry(v)); };
-                history.record({ label: t('viewer.undo.leaveCamera', { name: left.name }),
-                    undo: () => { activateCamera(left, { to: pose, record: false }); show(left); },
-                    redo: () => { activateCamera(view, { record: false }); show(view); } });
-            }
-        }
-        activeView = view;
-        if (view.track && !to) setTrackPose(view, clipAnims()[0]?.anim.time ?? 0);   // an animated camera: its pose at the current time
-        trackShown = null;
-        const target = to ?? (view.free ? freePose : view);
-        if (target) flyToView(target);
-        toUi.tree();
-    }
-    // two camera states alike (position/target within 1/10 000 of the scene size, angle, roll, depth of field – the focus
-    // distance only without auto focus, which follows the camera; not for cameras saved without it, e.g. imported ones)
-    function samePose(a, b) {
-        const eps = Math.max(environment.modelSize, 1e-6) * 1e-4;
-        const near = (p, q) => p && q && Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) <= eps;
-        if (!near(a.position, b.position) || !near(a.target, b.target)) return false;
-        if (Math.abs((a.fov ?? 0) - (b.fov ?? 0)) > 0.01 || Math.abs((a.roll || 0) - (b.roll || 0)) > 0.01) return false;
-        // picture: only what the saved state has (cameras from before / imported ones: not part of them)
-        if (b.exposure != null && Math.abs((a.exposure ?? 1) - b.exposure) > 1e-4) return false;
-        if (b.toneMapping && a.toneMapping !== b.toneMapping) return false;
-        if (b.lens && JSON.stringify(a.lens) !== JSON.stringify(LensEffects.complete(b.lens))) return false;
-        if (!a.dof || !b.dof) return true;   // a camera saved without depth of field: the lens is not part of it
-        const da = a.dof, db = b.dof;
-        if (!da.enabled && !db.enabled) return true;   // both sharp (a pinhole from a file has no further lens values)
-        if (!!da.enabled !== !!db.enabled || !!da.autoFocus !== !!db.autoFocus || da.fStop !== db.fStop || da.blades !== db.blades) return false;
-        return !!da.autoFocus || Math.abs((da.focusDistance ?? 0) - (db.focusDistance ?? 0)) <= Math.max(Math.abs(db.focusDistance ?? 0) * 1e-3, eps);
-    }
     // Animated camera of a file (MAX – view.track: times in s, position / target in mm, roll per sample): while it is the active
     // camera, it follows the time of the animation (playing, scrubbing, a scene state) – its saved pose becomes the one at
     // that time, so it stays "saved"; orbiting away is free until the time changes again
     let trackShown = null;   // { view, time } applied last
-    function setTrackPose(view, time) {
-        const tr = view.track, times = tr.times, n = times.length;
-        let i = 0;
-        while (i + 2 < n && times[i + 1] <= time) i++;
-        const u = n > 1 ? Math.min(Math.max((time - times[i]) / Math.max(times[i + 1] - times[i], 1e-9), 0), 1) : 0;
-        const j = Math.min(i + 1, n - 1);
-        const lerp = (list, k) => roundMm(list[i * 3 + k] + (list[j * 3 + k] - list[i * 3 + k]) * u);
-        view.position = [0, 1, 2].map(k => lerp(tr.position, k));
-        view.target = [0, 1, 2].map(k => lerp(tr.target, k));
-        const d = ((tr.roll[j] - tr.roll[i] + 540) % 360) - 180;
-        view.roll = tr.roll[i] + d * u;
-    }
-    function followCameraTrack() {
-        const view = activeView;
-        if (!view?.track || flight) return;
-        const time = clipAnims()[0]?.anim.time ?? 0;
-        if (trackShown?.view === view && trackShown.time === time) return;
-        trackShown = { view, time };
-        setTrackPose(view, time);
-        camera.position.fromArray(view.position);
-        controls.target.fromArray(view.target);
-        camera.userData.roll = view.roll;
-        controls.update();
-        applyCameraRoll();
-        pathTracing.updateCamera();
-    }
-    // per frame: does the active camera still show its saved state? (not during a flight – it ends on the state flown to)
-    let cameraDirtyFrame = 0;
-    function updateCameraDirty() {
-        if (activeView.free || flight || ++cameraDirtyFrame % 4) return;
-        const dirty = !samePose(captureView(), activeView);
-        if (dirty === !!activeView.dirty) return;
-        activeView.dirty = dirty;
-        toUi.tree();
-        // only the hint and the Save/Reset buttons – rebuilding the panel broke a slider being dragged (focus distance)
-        if (selection?.kind === 'view' && selection.view === activeView) toUi.viewState({ dirty: !!activeView.dirty });
-    }
-    // a camera's state: pose, angle, roll, depth of field and its picture – exposure, tone curve, lens effects, colour
-    // grading, style filter (user: "DOF, bloom etc. belong to the context of each camera")
-    const captureView = () => ({ position: camera.position.toArray(), target: controls.target.toArray(), fov: viewAngle(camera), roll: camera.userData.roll || 0, dof: dof.toJSON(),
-        exposure: tone.toneMappingExposure, toneMapping: toneMappingKey(), lens: lens.toJSON() });
     // the picture settings of a camera state (cameras saved before had none: the current ones stay)
     function applyViewLook(view) {
         if (view.exposure != null) tone.toneMappingExposure = view.exposure;
@@ -2860,42 +2393,6 @@ export async function createPlayer(options = {}) {
         if (view.lens) { lens.fromJSON(view.lens); lens.apply(); }
     }
 
-    // Roll (Dutch angle): the orbit controls keep the camera level; the roll (camera.userData.roll, degrees) is applied
-    // every frame after them as a rotation about the view axis – raster, path tracer (reads the camera on its next
-    // frame), fisheye, picking and gizmo all use the camera matrix and follow. Mouse orbiting stays level-based.
-    function applyCameraRoll() {
-        const roll = camera.userData.roll || 0;
-        if (!roll) return;
-        camera.rotateZ(THREE.MathUtils.degToRad(roll));
-        camera.updateMatrixWorld();
-    }
-    function setCameraRoll(deg) {
-        const v = ((((Number(deg) || 0) + 180) % 360) + 360) % 360 - 180;
-        const roll = Math.abs(v) < 1e-6 ? 0 : v;
-        if (roll === (camera.userData.roll || 0)) return;
-        camera.userData.roll = roll;
-        controls.update();
-        applyCameraRoll();
-        pathTracing.updateCamera();
-    }
-    // roll (degrees) that turns the level camera looking along `forward` so that its up vector becomes `up` (BCF)
-    function rollFromUp(forward, up) {
-        const f = forward.clone().normalize();
-        const level = new THREE.Vector3(0, 1, 0).addScaledVector(f, -f.y);
-        const want = up.clone().addScaledVector(f, -up.dot(f));
-        if (level.lengthSq() < 1e-8 || want.lengthSq() < 1e-8) return 0;   // looking straight up/down: undefined
-        level.normalize(); want.normalize();
-        return THREE.MathUtils.radToDeg(Math.atan2(-f.dot(new THREE.Vector3().crossVectors(level, want)), level.dot(want)));
-    }
-    function setCameraViews(list, { select = null } = {}) {
-        cameraViews.splice(0, cameraViews.length, ...list);
-        sceneGraph.expanded.add('camera');
-        if (!activeView.free && !cameraViews.includes(activeView)) activeView = FREE_CAMERA;   // the active one was deleted
-        for (const v of cameraViews) if (v !== activeView) v.dirty = false;   // only the active camera can be unsaved
-        refreshSceneGraph();
-        if (select) sceneGraph.select(viewEntry(select));
-        else if (selection?.kind === 'view' && !cameraViews.includes(selection.view)) sceneGraph.select(null);
-    }
     // Cameras of an imported file (MAX, .fbx, glTF – importedCamera in mesh-importer.js; user: "recognise the cameras … and
     // create them as new cameras") → saved views, appended. They are in the model's space: through its root (centred,
     // placed) into the scene; boxCenter = centre of the model in the root's space (a camera without target orbits the point
@@ -2903,209 +2400,6 @@ export async function createPlayer(options = {}) {
     // 1 unit ahead). Field of view: the file's frame (fovAxis, aspect = its render size) fits into the
     // window – the vertical angle shows its whole height and width. Loaded twice: no second copy.
     const roundMm = v => Math.round(v * 1e3) / 1e3;
-    function addImportedViews(cameras, root, boxCenter) {
-        if (!cameras?.length) return;
-        root.updateMatrixWorld(true);
-        const m = root.matrixWorld, windowAspect = camera.aspect || 1;
-        const center = boxCenter.clone().applyMatrix4(m);
-        const added = [];
-        for (const c of cameras) {
-            const position = new THREE.Vector3().fromArray(c.position).applyMatrix4(m);
-            const dir = new THREE.Vector3().fromArray(c.direction).transformDirection(m);
-            let target = c.target ? new THREE.Vector3().fromArray(c.target).applyMatrix4(m) : null;
-            if (target && target.distanceTo(position) < 0.02 * center.distanceTo(position)) target = null;
-            if (!target) {
-                const along = center.clone().sub(position).dot(dir);
-                target = position.clone().addScaledVector(dir, along > 0 ? along : center.distanceTo(position) || 1000);
-            }
-            const tan = Math.tan(THREE.MathUtils.degToRad(c.fov) / 2), a = c.aspect || windowAspect;
-            let tv = c.fovAxis === 'v' ? tan : c.fovAxis === 'd' ? tan / Math.sqrt(1 + a * a) : tan / a;
-            if (c.aspect) tv = Math.max(tv, tv * c.aspect / windowAspect);
-            const view = {
-                name: c.name || t('cameraViews.name', { n: cameraViewSeq + 1 }), position: position.toArray(), target: target.toArray(),
-                fov: THREE.MathUtils.radToDeg(2 * Math.atan(tv)), roll: rollFromUp(target.clone().sub(position), new THREE.Vector3().fromArray(c.up).transformDirection(m)),
-                ...(c.near > 0 ? { near: c.near * new THREE.Vector3().setFromMatrixScale(m).x } : {}),
-                // the file's output aspect (its render size): the render window's "As in file" picture size (export-size.js)
-                ...(c.aspect > 0 ? { aspect: +c.aspect.toFixed(5) } : {}),
-            };
-            // the file's picture (pbrt: film ISO × shutter time; lens radius + focus distance → depth of field – f-number
-            // for the focal length this angle gives on 35 mm film, as dof.js computes the aperture)
-            if (c.exposure > 0) view.exposure = c.exposure;
-            if (c.toneMapping && TONE_MAPPINGS[c.toneMapping]) view.toneMapping = c.toneMapping;
-            if (c.aperture > 0 && c.focusDistance > 0) {
-                const scaleM = new THREE.Vector3().setFromMatrixScale(m).x;
-                const focal = 0.5 * (35 / Math.max(windowAspect, 1)) / Math.tan(THREE.MathUtils.degToRad(view.fov) / 2);
-                view.dof = { enabled: true, fStop: Math.min(Math.max(focal / (2 * c.aperture * scaleM), 0.1), 64), focusDistance: c.focusDistance * scaleM, blades: 0, autoFocus: false, showPlane: false };
-            } else view.dof = { enabled: false };   // no lens in the file = a pinhole: depth of field off when it becomes active (it stayed on from the scene before)
-            // an animated camera (MAX): its path through the root like the pose, the roll per sample; it follows the clip's
-            // time while active (followCameraTrack)
-            if (c.track) {
-                const tr = c.track, n = tr.times.length;
-                const at = (list, i) => new THREE.Vector3().fromArray(list, i * 3);
-                const track = { times: tr.times, position: [], target: [], roll: [] };
-                for (let i = 0; i < n; i++) {
-                    const p = at(tr.position, i).applyMatrix4(m), q = at(tr.target, i).applyMatrix4(m);
-                    track.position.push(...p.toArray().map(roundMm)); track.target.push(...q.toArray().map(roundMm));
-                    track.roll.push(+rollFromUp(q.clone().sub(p), at(tr.up, i).transformDirection(m)).toFixed(4));
-                }
-                view.track = track;
-                view.name = t('cameraViews.animated', { name: view.name });
-            }
-            if (cameraViews.some(v => v.name === view.name && new THREE.Vector3().fromArray(v.position).distanceTo(position) < 1e-3)) continue;
-            added.push({ id: ++cameraViewSeq, ...view, fromFile: true });   // fromFile: leaves with the next main model
-        }
-        if (!added.length) return added;
-        setCameraViews([...cameraViews, ...added]);
-        flashStatus(t('status.camerasImported', { count: added.length }), 4000);
-        return added;
-    }
-    // Lights of an imported file (glTF, .fbx, MAX, .c4d, .blend, USD – importedLight in mesh-importer.js; user: "take over the
-    // lights from gltf/fbx/max etc.") → scene lights, `fixed` (they stay at their fixtures when the scene size changes,
-    // scene-lights.js). In the model's space like the cameras: through its root into the scene.
-    // Brightness: files light for their own exposure (physical units, or relative ones without falloff), RINDR's picture is
-    // calibrated for its default lights – so the file's lights keep their ratios and are scaled together: the illuminance
-    // they give at the model's centre (unshadowed, each light from at least a tenth of the model size, spots as if aimed at
-    // it) sums to that of the default lights (main + fill). The default lights are switched off then (still in the Scene
-    // Graph); lights the user added stay. modelSize: the model's diagonal in the scene (mm).
-    async function addImportedLights(lights, root, boxCenter, modelSize) {
-        if (!lights?.length) return;
-        root.updateMatrixWorld(true);
-        const m = root.matrixWorld, unit = new THREE.Vector3().setFromMatrixScale(m).x;
-        const center = boxCenter.clone().applyMatrix4(m);
-        const size = Math.max(modelSize, 1e-6);
-        const items = lights.map(l => {
-            const position = new THREE.Vector3().fromArray(l.position).applyMatrix4(m);
-            const dir = new THREE.Vector3().fromArray(l.direction).transformDirection(m);
-            const target = l.target ? new THREE.Vector3().fromArray(l.target).applyMatrix4(m)
-                : position.clone().addScaledVector(dir, Math.max(center.clone().sub(position).dot(dir), size * 0.5));
-            const d = Math.max(position.distanceTo(center), size * 0.1);   // mm
-            const width = (l.width ?? size * 0.1) * (l.width ? unit : 1), height = (l.height ?? l.width ?? size * 0.1) * (l.height || l.width ? unit : 1);
-            const areaMm = width * height * (l.kind === 'disc' ? Math.PI / 4 : 1);
-            // illuminance at the centre in the file's own terms
-            const e = l.unit === 'candela' ? l.intensity / (d / 1000) ** 2
-                : l.unit === 'nits' ? l.intensity * (areaMm / 1e6) / (d / 1000) ** 2
-                    : l.intensity;   // lux, relative
-            return { l, position, target, d, width, height, areaMm, e: l.kind === 'directional' ? l.intensity : e };
-        });
-        debugLog(`[Lights] from the file: ${lights.map(l => `${l.name} ${l.kind} ${l.intensity.toPrecision(4)} ${l.unit}${l.width ? ` ${l.width.toFixed(0)}×${l.height?.toFixed(0)}` : ''}`).join(', ')}`);
-        const total = items.reduce((a, x) => a + x.e * Math.max(...x.l.color, 0), 0);
-        // lights in absolute units (pbrt: the scene's own exposure comes with its camera) keep their values
-        const absolute = lights.every(l => l.absolute);
-        if (!(total > 0) && !absolute) return;
-        const defaults = [dirLight1, dirLight2].filter(l => l.parent === lightsGroup && l.visible);
-        const reference = defaults.reduce((a, l) => a + l.intensity, 0) || dirLight1.intensity + dirLight2.intensity;
-        const k = absolute ? 1 : reference / total;
-        if (items.some(x => x.l.kind === 'rect' || x.l.kind === 'disc')) await prepareAreaLights();
-        const created = [];
-        for (const { l, position, target, d, width, height, areaMm } of items) {
-            if (sceneLights().some(o => o.name === l.name && lightKind(o) === l.kind && o.position.distanceTo(position) < 1e-3)) continue;   // loaded again
-            const light = createLight(l.kind, l.name || lightNameOf(l.kind));
-            const meta = light.userData.rindr;
-            meta.fixed = true;
-            if (l.opaque && light.isRectAreaLight) meta.opaque = true;   // blocks what lies behind it (path tracer)
-            light.color.setRGB(...l.color);
-            light.position.copy(position);
-            meta.target = target.toArray();
-            // three.js intensities (scene in mm): directional = illuminance, point/spot = intensity (E = I / d²), area =
-            // luminance (E ≈ L · A / d²)
-            light.intensity = l.kind === 'directional' ? k * l.intensity
-                : l.kind === 'rect' || l.kind === 'disc' ? (l.unit === 'nits' ? k * l.intensity : k * l.intensity * d * d / Math.max(areaMm, 1e-9))
-                    : l.unit === 'candela' ? k * l.intensity * 1e6 : k * l.intensity * d * d;
-            if (light.isSpotLight) {
-                light.angle = THREE.MathUtils.degToRad(Math.min(Math.max(l.angle ?? 30, 1), 89));
-                light.penumbra = Math.min(Math.max(l.penumbra ?? 0.2, 0), 1);
-                light.radius = l.radius ? l.radius * unit : size * 0.01;
-            }
-            if (light.isRectAreaLight) {
-                light.width = width; light.height = height;
-                // orientation of the rectangle about its axis: its height along `up` (long strip lights)
-                if (l.up) meta.up = new THREE.Vector3().fromArray(l.up).transformDirection(m).toArray();
-            }
-            meta.size = lightSize;
-            meta.strength = strengthFromIntensity(light, lightSize);
-            aimLight(light);
-            if (light.isDirectionalLight) { light.position.copy(center).addScaledVector(target.clone().sub(position).normalize().negate(), size); rememberLightDirection(light); }
-            else if (light.shadow) fitLocalShadow(light, lightSize);
-            if (light.shadow) light.shadow.intensity = shadowsOn ? 1 : 0;
-            created.push(light);
-        }
-        if (!created.length) return;
-        for (const l of defaults) { l.visible = false; switchedOffByFile.add(l); }
-        // a render scene's light is complete – no fill from the ambient light either (still in the Scene Graph)
-        if (absolute && ambientLight.visible) { ambientLight.visible = false; switchedOffByFile.add(ambientLight); }
-        setSceneLights([...sceneLights(), ...created]);
-        fitShadows(lightSize, lightCenter.clone());
-        flashStatus(t(defaults.length ? 'status.lightsImported' : 'status.lightsImportedKeep', { count: created.length }), 4000);
-        debugLog(`[Lights] imported ${created.length}: k ${k.toExponential(2)}, ${created.map(l => `${l.name} ${lightKind(l)} ${l.intensity.toExponential(2)}`).join(', ')}`);
-    }
-    // The main model brings its own light (glTF: lamps or glowing surfaces meant as lamps, mesh-importer.js `ownLight`): all
-    // default lights off, the ambient light too (still in the Scene Graph, can be switched on again); the HDRI stays – glTF
-    // has no environment. notice: say so (with lamps, addImportedLights' status says it already)
-    function ownLightOnly(notice) {
-        let changed = false;
-        for (const l of [dirLight1, dirLight2, ambientLight]) if (l.parent === lightsGroup && l.visible) { l.visible = false; switchedOffByFile.add(l); changed = true; }
-        if (!changed) return;
-        lightsChanged();
-        if (notice) flashStatus(t('status.ownLight'), 4000);
-    }
-    // Lights a file switched off (default lights, ambient light), the lamps it brought (`fixed`) and its cameras (`fromFile`)
-    // belong to that file: a new main model drops lamps and cameras and switches those lights on again (user: "when we drag
-    // in a gltf and replace the scene …") – lights and cameras the user made or switched stay as they are
-    const switchedOffByFile = new Set();
-    function resetFromFile() {
-        // the file's camera was looked through: the free camera's own picture back (depth of field, exposure, tone curve,
-        // lens effects – kept when that camera became active); then the file's cameras out (the active one → free camera)
-        if (activeView.fromFile && freePose) {
-            if (freePose.dof) { dof.fromJSON(freePose.dof); dof.apply(); }
-            applyViewLook(freePose);
-        }
-        if (cameraViews.some(v => v.fromFile)) setCameraViews(cameraViews.filter(v => !v.fromFile));
-        const lamps = sceneLights().filter(l => l.userData.rindr?.fixed && !l.userData.rindr.studio);
-        let changed = false;
-        for (const l of switchedOffByFile) if (!l.visible && l.parent === lightsGroup) { l.visible = true; changed = true; }
-        switchedOffByFile.clear();
-        if (lamps.length) setSceneLights(sceneLights().filter(l => !lamps.includes(l)));   // also refreshes everything
-        else if (changed) lightsChanged();
-    }
-    // A different view angle (e.g. a nearly orthographic side view ↔ perspective, user: "switching between the two jumps
-    // quite a bit" – the angle was set at once, the camera then flew straight from ~16× the distance): the angle blends like
-    // in the view cube's flight, the distance follows it (the picture at the orbit centre keeps its size, blended between
-    // the two views), the camera swings round the centre instead of flying straight (azimuth + elevation, as the cube). A saved side view at the minimum angle
-    // becomes a nearly orthographic one again (turning away brings back the angle before).
-    function flyToView(view) {
-        splatSpin.active = false;
-        cancelFlight();
-        const fromPos = camera.position.clone(), fromTarget = controls.target.clone();
-        const toPos = new THREE.Vector3().fromArray(view.position), toTarget = new THREE.Vector3().fromArray(view.target);
-        const fromFov = viewAngle(camera), toFov = view.fov ?? fromFov;
-        const userFov = orthoView?.fov ?? fromFov;
-        orthoView = null;
-        flight = {
-            t0: performance.now(), duration: 600,
-            fromPos, fromTarget, toPos, toTarget,
-            fromRoll: camera.userData.roll || 0, toRoll: view.roll || 0, clip: view.near ?? null,
-        };
-        clipNear = null;
-        if (Math.abs(lensScale(toFov) / lensScale(fromFov) - 1) > 0.01) {
-            // direction in azimuth + elevation like the view cube (azimuth the shorter way) – a slerp along the great circle
-            // reached a top view with the azimuth of the start and turned it round quickly in the last frames (user)
-            const from = new THREE.Spherical().setFromVector3(fromPos.clone().sub(fromTarget));
-            const to = new THREE.Spherical().setFromVector3(toPos.clone().sub(toTarget));
-            const dTheta = ((to.theta - from.theta) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
-            flight.zoom = { fromFov, toFov, fromTheta: from.theta, dTheta, fromPhi: from.phi, toPhi: to.phi,
-                fromSize: from.radius * lensScale(fromFov), toSize: to.radius * lensScale(toFov) };
-        } else {
-            setViewAngle(camera, toFov);
-        }
-        if (toFov <= ORTHO_FOV + 1e-6 && userFov > ORTHO_FOV + 1e-6) {
-            flight.ortho = { fov: userFov, dir: toPos.clone().sub(toTarget).normalize() };
-        }
-        streamFit.active = false;
-        if (view.dof) { dof.fromJSON(view.dof); dof.apply(); }
-        applyViewLook(view);
-        flightInteraction = true;
-        pathTracing.beginInteraction();
-    }
     const cameraViewApi = {
         get active() { return activeView; },
         // "+ Camera": the current view as a new camera, which becomes the active one
@@ -3186,28 +2480,8 @@ export async function createPlayer(options = {}) {
         onClip: index => { clipAnims()[0]?.anim.setClip(index); settleAnimation(); updatePlaybar(); },
     };
     const playbar = has('animation') ? createPlaybar(dom.getElementById('playbar'), playbarHooks, { t }) : null;
-    // shared timeline: a newly added animation jumps to the current time of the others (previously it started
-    // at 0 and ran offset from then on)
-    function addAnimation(anim, owner) {
-        const time = clipAnims()[0]?.anim.time ?? 0;
-        animations.push({ anim, owner });
-        anim.setTime(time);
-        updatePlaybar();
-        precompileLive(anim);
-    }
     // models with animation clips (the play bar); models with morph targets only are in `animations` too
     const clipAnims = () => animations.filter(a => a.anim.clips.length);
-    function removeAnimations(owner) {
-        finishPoseBlend();
-        for (let i = animations.length - 1; i >= 0; i--) {
-            if (owner !== undefined && animations[i].owner !== owner) continue;
-            if (skeletonView.anim === animations[i].anim) hideSkeleton();
-            animations[i].anim.dispose();
-            animations.splice(i, 1);
-        }
-        if (!clipAnims().length) animPlaying = false;
-        updatePlaybar();
-    }
     // the play bar's state (toUi.playbar): shown with clips, playing, time and length, the clips of the first model
     function updatePlaybar() {
         const list = clipAnims();
@@ -3254,34 +2528,6 @@ export async function createPlayer(options = {}) {
         }
     }
     const liveCompileKey = anim => `${anim.liveKey()}|${viewMode === 'hq' ? 'default' : viewMode}|${lens.active ? 1 : 0}`;
-    // After loading, in idle time: the same compile ahead, so even the first play starts at once. The puppet hangs in
-    // the scene only while three.js collects it (synchronously in the call) – no frame is drawn in between. Only models
-    // with clips (play bar): with morph targets the compile also builds three's morph texture in one synchronous step
-    // (head with 7 shapes: long tasks of 0.8 s + 3 × 0.15 s right after loading) – a morph-only model pays that at its
-    // first slider move instead (goLive), when the user expects work; a model with clips and morphs pays it here.
-    function precompileLive(anim) {
-        if (!anim.clips.length) return;
-        const run = () => {
-            if (!animations.some(a => a.anim === anim)) return;   // model replaced meanwhile
-            if (imports.loading || preparing() || anim.isLive) { setTimeout(() => whenIdle(run, 2000), 500); return; }
-            anim.startLive();
-            try {
-                if (!anim.isLive) return;
-                const key = liveCompileKey(anim);
-                if (anim.compiledKey === key) return;
-                anim.compiledKey = key;
-                const t0 = performance.now();
-                anim.compiling = compileLive([anim])
-                    .then(() => debugLog(`[Animation] live shaders compiled in ${(performance.now() - t0).toFixed(0)} ms`))
-                    .catch(err => { anim.compiledKey = null; console.warn('[Animation] shader precompile failed:', err); })
-                    .finally(() => { anim.compiling = null; });
-            } finally {
-                anim.stopLive();
-            }
-        };
-        whenIdle(run, 3000);
-    }
-    const whenIdle = (fn, timeout) => window.requestIdleCallback ? requestIdleCallback(fn, { timeout }) : setTimeout(fn, 500);
 
     // paused: the path tracer renders the current frame (deformed meshes: new BVHs + scene)
     function settleAnimation(list = clipAnims(), options) {
@@ -3554,29 +2800,6 @@ export async function createPlayer(options = {}) {
         if (now - animUiLast > 100) { animUiLast = now; updatePlaybar(); contactShadow.markDirty(); }
     }
 
-    // Extent of the whole scene (main + additional models, unmoved placement): the environment (projected floor,
-    // dome, ground shadow), the lights' shadow cameras and the section plane are sized and centred on it.
-    // Previously only on the main model – a much bigger second model next to a small STEP part stood outside
-    // the dome, the camera zoomed out beyond the sphere and the floor appeared far too low.
-    function updateSceneExtent() {
-        const box = new THREE.Box3();
-        for (const b of [rootGroup?.userData.unmovedBox, ...extraModels.map(x => x.unmovedBox)]) if (b) box.union(b);
-        if (box.isEmpty()) return;
-        const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
-        const sceneSize = Math.max(size.x, size.y, size.z);
-        environment.modelSize = sceneSize;
-        pathTracing.setSceneSize(sceneSize, center);   // glass shadow fringe fades relative to it; firefly clamp: lamps at the centre
-        if (setSoapSceneSize(sceneSize)) pathTracing.updateMaterials();   // soap film swirls (cell size in the stand-ins)
-        box.getBoundingSphere(shaftBounds);
-        lens.volume.markDirty();
-        environment.centerX = center.x;
-        environment.centerZ = center.z;
-        slicer.setModelSize(sceneSize);
-        fitShadows(sceneSize, new THREE.Vector3(center.x, environment.groundY, center.z));
-        environment.apply({ geometry: true });
-        pathTracing.updateLights();
-    }
-
     // Scene Graph content: main model (primaryContent) + additionally loaded models (extraModels)
     let primaryContent = null;
     let missingModels = [];     // models of an opened scene whose files were not found: [{ sceneIndex, name, chunk }]
@@ -3584,7 +2807,6 @@ export async function createPlayer(options = {}) {
     let updateAssetsTool = null;
     let mainSceneIndex = 0;     // position of the main model in the opened scene file
     const extraModels = [];   // [{ id, name, root, meshes, nodeGroups, content }]
-    let extraSeq = 0;
     // BCF button visibility (set once the toolbar button exists – refreshSceneGraph already runs at startup)
     const bcfUi = { update: () => {} };
     let splatMesh = null;   // Gaussian splat scene (SplatMesh) – the main model; PBR models can be added (declared before the first refreshSceneGraph)
@@ -3860,199 +3082,12 @@ export async function createPlayer(options = {}) {
     }
     // --- Double click: centre the camera on an object and zoom in ---
     let flight = null;
-    // A camera flight (double click, saved view) pauses path tracing (beginInteraction). It must be ended exactly
-    // once – also when the flight is cancelled or replaced (scene restore, panel input, load fit). Previously
-    // cancelling left the path tracer in "motion" for good: status "Bewegung – Pathtracing pausiert", HQ black.
-    let flightInteraction = false;
-    function endFlightInteraction() {
-        if (!flightInteraction) return;
-        flightInteraction = false;
-        pathTracing.endInteraction();
-    }
-    function cancelFlight() {
-        splatSpin.active = false;
-        flight = null;
-        endFlightInteraction();
-    }
     /**
      * Camera that frames an object (multi-selection: its members) from the current view direction at a vertical view
      * angle (degrees, default the camera's): { position, target, dist } – null without visible meshes
      */
-    function frameFit(object, fovDeg = camera.fov) {
-        const box = new THREE.Box3();
-        for (const o of object.isMeshSet ? object.members : [object]) {   // multi-selection
-            o.updateMatrixWorld(true);
-            o.traverseVisible(c => {
-                if (c.userData.volumeBox) box.union(new THREE.Box3().copy(c.userData.volumeBox).applyMatrix4(c.matrixWorld));   // grid volumes
-                if (!c.isMesh) return;
-                box.union(new THREE.Box3().copy(localBox(c)).applyMatrix4(c.matrixWorld));
-            });
-        }
-        if (box.isEmpty()) return null;
-        const sphere = box.getBoundingSphere(new THREE.Sphere());
-        const vFov = THREE.MathUtils.degToRad(fovDeg / 2);
-        const fov = Math.min(vFov, Math.atan(Math.tan(vFov) * camera.aspect));
-        const dist = Math.max(sphere.radius, 1e-3) / Math.sin(fov) * 1.15;
-        const dir = camera.position.clone().sub(controls.target).normalize();
-        return { position: sphere.center.clone().addScaledVector(dir, dist), target: sphere.center.clone(), dist };
-    }
-    // clipping planes for a camera at `position`, `dist` from what it frames: near matching the object (small parts are not
-    // cut), far covering the whole scene from there – previously far stayed at the first model (small STEP part + building
-    // added → everything clipped) and near only ever shrank (poor depth precision for large scenes)
-    function fitClipping(dist, position) {
-        const sceneBox = modelBox(slicer.group);
-        const reach = sceneBox.isEmpty() ? 0 : position.distanceTo(sceneBox.getCenter(new THREE.Vector3())) + sceneBox.getSize(new THREE.Vector3()).length() / 2;
-        camera.near = dist * 0.001;
-        camera.far = Math.max(dist * 100, reach * 2);
-        camera.updateProjectionMatrix();
-    }
-    function frameObject(object) {
-        streamFit.active = false;
-        splatSpin.active = false;
-        const fit = frameFit(object);
-        if (!fit) return;
-        flight = {
-            t0: performance.now(), duration: 450,
-            fromPos: camera.position.clone(), fromTarget: controls.target.clone(),
-            toPos: fit.position, toTarget: fit.target,
-        };
-        fitClipping(fit.dist, fit.position);
-        flightInteraction = true;
-        pathTracing.beginInteraction();
-    }
-    function updateFlight() {
-        if (!flight) return;
-        const u = Math.min((performance.now() - flight.t0) / flight.duration, 1);
-        const k = u * u * (3 - 2 * u);
-        if (flight.orbit) {   // view cube: azimuth and elevation around the orbit centre, the distance stays
-            const o = flight.orbit;
-            // view angle towards/away from nearly orthographic: the distance follows it (dolly zoom – the orbit centre's
-            // plane keeps its size)
-            let dist = o.dist;
-            if (o.toFov !== o.fromFov) {
-                const fov = blendFov(o.fromFov, o.toFov, k);
-                dist *= lensScale(o.fromFov) / lensScale(fov);
-                setViewAngle(camera, fov);
-            }
-            _flightDir.setFromSphericalCoords(dist, o.fromPhi + (o.toPhi - o.fromPhi) * k, o.fromTheta + o.dTheta * k);
-            camera.position.copy(o.center).add(_flightDir);
-        } else if (flight.zoom) {   // saved view with another view angle: angle blended, distance following it (flyToView)
-            const z = flight.zoom;
-            controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
-            const fov = blendFov(z.fromFov, z.toFov, k);
-            const size = Math.exp(Math.log(z.fromSize) * (1 - k) + Math.log(z.toSize) * k);
-            _flightDir.setFromSphericalCoords(size / lensScale(fov), z.fromPhi + (z.toPhi - z.fromPhi) * k, z.fromTheta + z.dTheta * k);
-            camera.position.copy(controls.target).add(_flightDir);
-            setViewAngle(camera, fov);
-        } else {
-            camera.position.lerpVectors(flight.fromPos, flight.toPos, k);
-            controls.target.lerpVectors(flight.fromTarget, flight.toTarget, k);
-        }
-        if (flight.toRoll !== undefined) {   // views with roll: the shorter way round
-            const d = ((flight.toRoll - flight.fromRoll + 540) % 360) - 180;
-            camera.userData.roll = flight.fromRoll + d * k;
-        }
-        controls.update();   // fires 'change' -> path tracing pauses during the flight
-        if (u === 1) {
-            // a camera of the file with a clip start (one behind a wall that clips it away): the near plane there until the
-            // user moves the camera – raster and path tracer (its rays start on the near plane)
-            if (flight.clip > 0) { clipNear = flight.clip; camera.near = clipNear; camera.updateProjectionMatrix(); }
-            if (flight.fit) fitClipping(flight.fit.dist, flight.fit.position);
-            if (flight.ortho) {
-                orthoView = flight.ortho;
-                // ~18× further away: near plane along (depth precision – far grows by itself, syncViewDependents)
-                camera.near = Math.max(camera.near, camera.position.distanceTo(controls.target) * 0.001);
-                camera.updateProjectionMatrix();
-            }
-            flight = null;   // (following during loading is "quiet": without begin/endInteraction)
-            endFlightInteraction();
-        }
-    }
-    const _flightDir = new THREE.Vector3();
-
-    // --- Nearly orthographic side views (user: "too much perspective in top, left, right … it should be orthogonal, to move
-    // objects sensibly"): a face of the view cube narrows the view angle to ORTHO_FOV and moves the camera back by the same
-    // factor (dolly zoom, ~18× at 50°) – the plane of the orbit centre keeps its size, the perspective is practically gone.
-    // No orthographic camera: path tracer, fisheye, depth of field, picking, LOD all work with the perspective one. Panning
-    // and zooming keep the view; turning away (mouse, view cube drag, an edge/corner view) brings the user's view angle back
-    // the same way (ORTHO_RESTORE_MS, also while still dragging) – a fisheye too. A view angle set elsewhere (camera panel, a
-    // scene) ends it.
-    const ORTHO_FOV = MIN_VIEW_ANGLE;
-    const ORTHO_RESTORE_MS = 350;
-    const ORTHO_LEAVE = Math.cos(THREE.MathUtils.degToRad(0.5));   // turned further than this: back to perspective
-    let orthoView = null;   // { fov: the user's view angle, dir: view direction (target → camera), restore: { t0, from } }
-    // how much a view angle shrinks the picture's centre (screen radius per angle there): perspective tan(angle / 2); the
-    // fisheye beyond PERSPECTIVE_LIMIT (fisheye.js: θ = k·atan(ρ·tan(limit / 2)), k = angle / limit) k·tan(limit / 2) – the
-    // same at the limit, so the camera distance follows any view angle (also out of the fisheye, user: "steer the transition
-    // by the view angle") and the orbit centre keeps its size
-    const TAN_LIMIT_HALF = Math.tan(THREE.MathUtils.degToRad(PERSPECTIVE_LIMIT) / 2);
-    const lensScale = deg => (deg <= PERSPECTIVE_LIMIT ? Math.tan(THREE.MathUtils.degToRad(deg) / 2) : deg / PERSPECTIVE_LIMIT * TAN_LIMIT_HALF);
-    const lensAngle = scale => (scale <= TAN_LIMIT_HALF ? THREE.MathUtils.radToDeg(2 * Math.atan(scale)) : scale / TAN_LIMIT_HALF * PERSPECTIVE_LIMIT);
-    // view angle between two, even in lensScale on a log scale – the distance changes evenly (linear in degrees it raced away
-    // near the narrow end)
-    const blendFov = (a, b, k) => lensAngle(Math.exp(Math.log(lensScale(a)) * (1 - k) + Math.log(lensScale(b)) * k));
-    const _orthoDir = new THREE.Vector3();
-    function updateOrthoView() {
-        const o = orthoView;
-        if (!o || flight) return;
-        const now = performance.now();
-        if (!o.restore) {
-            if (Math.abs(viewAngle(camera) - ORTHO_FOV) > 1e-6) { orthoView = null; return; }
-            _orthoDir.subVectors(camera.position, controls.target).normalize();
-            if (_orthoDir.dot(o.dir) > ORTHO_LEAVE) return;
-            o.restore = { t0: now, from: ORTHO_FOV };
-        }
-        const u = Math.min((now - o.restore.t0) / ORTHO_RESTORE_MS, 1);
-        const fov = blendFov(o.restore.from, o.fov, u * u * (3 - 2 * u));
-        const before = viewAngle(camera);
-        // the live offset (the user may be turning): only its length changes
-        _orthoDir.subVectors(camera.position, controls.target).multiplyScalar(lensScale(before) / lensScale(fov));
-        camera.position.copy(controls.target).add(_orthoDir);
-        setViewAngle(camera, fov);
-        if (u === 1) orthoView = null;
-    }
 
     // --- View cube (view-cube.js): click = fly to the view, drag = orbit like the mouse in the viewport ---
-    // The camera turns around the current orbit centre (a straight flight to the opposite side would pass through
-    // the centre), distance kept, roll back to 0. Interpolated in azimuth + elevation (OrbitControls' coordinates):
-    // a rotation along the great circle (slerp) reached top/bottom with the azimuth of the start and swung it
-    // around to the top view's in the last frames (right → top: a 90° jump). Top/bottom: OrbitControls needs an
-    // azimuth → tilted minimally towards the front, so the front is at the bottom of the top view (at the top of
-    // the bottom view), the usual convention.
-    function flyToDirection(dir) {
-        streamFit.active = false;
-        cancelFlight();
-        const center = controls.target.clone();
-        const from = new THREE.Spherical().setFromVector3(camera.position.clone().sub(center));
-        const to = new THREE.Spherical().setFromVector3(Math.abs(dir.y) > 0.999 ? new THREE.Vector3(0, Math.sign(dir.y), 1e-3) : dir);
-        // shorter way round in azimuth; from top/bottom (azimuth undefined there) it simply turns into the new one
-        const dTheta = ((to.theta - from.theta) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
-        // a face (top, front, left …): nearly orthographic (orthoView); an edge/corner view: the user's view angle again
-        const n = dir.clone().normalize();
-        const face = Math.max(Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)) > 0.999;
-        const angle = viewAngle(camera);
-        const userFov = orthoView?.fov ?? angle;
-        const ortho = face;   // also from the fisheye: the view angle blends through it (lensScale)
-        orthoView = null;
-        flight = {
-            t0: performance.now(), duration: 500,
-            orbit: { center, dist: from.radius, fromTheta: from.theta, dTheta, fromPhi: from.phi, toPhi: to.phi,
-                fromFov: angle, toFov: ortho ? ORTHO_FOV : userFov },
-            fromRoll: camera.userData.roll || 0, toRoll: 0,
-            ortho: ortho && { fov: userFov, dir: new THREE.Vector3().setFromSpherical(to).normalize() },
-        };
-        flightInteraction = true;
-        pathTracing.beginInteraction();
-    }
-    const _orbit = new THREE.Spherical();
-    function orbitCamera(dx, dy) {
-        const offset = camera.position.clone().sub(controls.target);
-        _orbit.setFromVector3(offset);
-        _orbit.theta -= dx * 0.012;
-        _orbit.phi = THREE.MathUtils.clamp(_orbit.phi - dy * 0.012, 1e-4, Math.PI - 1e-4);
-        camera.position.copy(controls.target).add(offset.setFromSpherical(_orbit));
-        controls.update();   // 'change' → path tracing reduced like orbiting with the mouse
-    }
     // view cube (feature 'view-cube'); the view keys T/F/B/D/L/R work without it
     // what the view cube asks for (also from a remote UI)
     const cubeCommands = {
@@ -4063,23 +3098,6 @@ export async function createPlayer(options = {}) {
     };
     const viewCube = uiModules.viewCubeModule && new uiModules.viewCubeModule.ViewCube(dom.getElementById('view-cube'), cubeCommands);
 
-    // Gaussian splats: one cloud without parts – double click flies towards the point hit instead (it becomes the
-    // orbit centre, the camera keeps its direction and covers 60 % of the way; again = closer)
-    function flyToPoint(point) {
-        streamFit.active = false;
-        cancelFlight();
-        const dist = camera.position.distanceTo(point) * 0.4;
-        const dir = camera.position.clone().sub(point).normalize();
-        flight = {
-            t0: performance.now(), duration: 600,
-            fromPos: camera.position.clone(), fromTarget: controls.target.clone(),
-            toPos: point.clone().addScaledVector(dir, dist), toTarget: point.clone(),
-        };
-        camera.near = Math.min(camera.near, dist * 0.01);
-        camera.updateProjectionMatrix();
-        flightInteraction = true;
-        pathTracing.beginInteraction();
-    }
     canvasEl.addEventListener('dblclick', e => {
         if (splatMesh) {
             const hit = pickHit(e);
@@ -4132,32 +3150,6 @@ export async function createPlayer(options = {}) {
 
     // Current model: { name, type: 'step', url|file, content? } or { name, type: 'mesh', main, files, baseUrl? }
     let model = null;
-    // UI for a splat scene alone: hidden what has no effect on splats – the explosion. View modes (HQ traces them as a
-    // volume), lights and the material list stay (relit splats, override material by drag & drop). Called when a splat
-    // scene is shown or removed and when models are added/removed (updateSplatMix).
-    function splatsOnly() { return !!splatMesh && !extraModels.length; }
-    function applySplatUi() {
-        const on = splatsOnly();
-        viewModeBar?.setHidden({ modes: !has('view-modes'), groups: on ? ['start'] : [] });   // 'start' = explosion
-        refreshSceneGraph();
-        showProperties();
-    }
-    let toneMappingBeforeSplats = null;   // splats switch tone mapping off; restored when they are removed
-    let splatToneSet = null;              // the curve the splat scene set (restored only if still that one)
-    // Splat scene + PBR models: the models get their tone curve back – the splats bypass it in a pass of their own
-    // (splatComposite in the render loop); alone again: no curve.
-    function updateSplatMix() {
-        if (!splatMesh) return;
-        const mixed = extraModels.length > 0;
-        if (mixed && tone.toneMapping === THREE.NoToneMapping && splatToneSet === THREE.NoToneMapping) {
-            tone.toneMapping = splatToneSet = toneMappingBeforeSplats ?? DEFAULT_TONE_MAPPING;
-        } else if (!mixed && tone.toneMapping === splatToneSet && splatToneSet !== THREE.NoToneMapping) {
-            tone.toneMapping = splatToneSet = THREE.NoToneMapping;
-        }
-        markShadowsDirty();   // splat shadow maps, environment, models' bounds
-        if (!mixed) splatEnv.reset();
-        applySplatUi();
-    }
     // The splats: the frame without them into an HDR target, the splats composited per pixel in display space (like the
     // reference implementation – blending linear light looked paler) and, with models, turned back through the inverse
     // tone curve – the scan keeps its trained colours, the models their curve (splat-composite.js). Not with the fisheye
@@ -4173,30 +3165,6 @@ export async function createPlayer(options = {}) {
     // linear light and tone-mapped
     const fisheyeSplats = new SplatComposite(renderer, { size: 256 });
     lens.volume.attachSplats({ transmittance: world => shaftOpacity.transmittance(world), depth: splatComposite.splats.textures[1] });
-    // where a model of bounds `box` goes into the scan: x/z in front of the first scanned point along camera → orbit centre
-    // beyond the first 40 % of the way (a camera standing in tall grass hit the blades right in front of the lens – the
-    // model landed at the scan's rim), backed off towards the camera by half the model's footprint, y = scanned floor below
-    // (rays against the splats' pick sample; nothing hit: orbit centre / robust bottom)
-    function scanSpotFor(box) {
-        splatMesh.updateWorldMatrix(true, false);
-        const ray = (origin, dir, far = Infinity) => {
-            const hits = [];
-            splatMesh.raycast(new THREE.Raycaster(origin, dir, 0, far), hits);
-            return hits[0]?.point ?? null;
-        };
-        const toTarget = controls.target.clone().sub(camera.position);
-        const distance = toTarget.length();
-        const dir = toTarget.normalize();
-        const skip = distance * 0.4;
-        const hit = ray(camera.position.clone().addScaledVector(dir, skip), dir.clone(), distance * 1.1);
-        const along = hit ? hit.distanceTo(camera.position) : distance;
-        const size = box.getSize(new THREE.Vector3());
-        const back = Math.min(Math.hypot(size.x, size.z) * 0.55, along * 0.8);
-        const spot = camera.position.clone().addScaledVector(dir, along - back);
-        const floor = ray(spot.clone(), new THREE.Vector3(0, -1, 0));
-        spot.y = floor ? floor.y : environment.groundY;
-        return spot;
-    }
     let rootGroup = null;
     let currentMeshes = [];       // meshes in import order (for re-tessellation)
     let currentNodeGroups = [];   // groups per import node
@@ -4217,7 +3185,8 @@ export async function createPlayer(options = {}) {
     // (identical parts share one geometry). If only the level of single parts changes,
     // only their solids are re-tessellated and the geometries swapped (retessellateParts).
     let currentPlan = null;        // STEP structure (nodes, solids, instances) of the loaded model
-    let solidQualityUsed = [];     // level each solid is currently tessellated with
+    // what is shown is tessellated with: the model's level, the levels of single parts, the level of each solid
+    const tessellated = { quality: null, parts: {}, solids: [] };
 
     // own or inherited level of a node (null = global quality)
     function nodeQuality(nodes, i) {
@@ -4226,29 +3195,7 @@ export async function createPlayer(options = {}) {
         }
         return null;
     }
-    function solidQualities(plan, quality = settings.meshQuality) {
-        const out = plan.solids.map(() => quality);
-        const seen = plan.solids.map(() => false);
-        for (const inst of plan.instances) {
-            const q = nodeQuality(plan.nodes, inst.node) || quality;
-            if (!seen[inst.solid] || TESS_PRESETS[q].rel < TESS_PRESETS[out[inst.solid]].rel) out[inst.solid] = q;
-            seen[inst.solid] = true;
-        }
-        return out;
-    }
 
-    // Memory protection (IMPORT in config.js): the tessellation would exceed the triangle limit.
-    // kind 'open': nothing loaded. 'reload' (quality changed) / 'parts': the old model stays, the setting
-    // returns to the level the model has.
-    // ?debug&triangleBudget=…&triangleLimit=… (testing): override the limits from config.js
-    // triangle budget/limit of this device (memory-budget.js: config values are the upper end, smaller devices and the
-    // safe mode scale down); ?debug&triangleBudget=…&triangleLimit=… override
-    const importLimits = () => {
-        const params = new URLSearchParams(location.search), debug = params.has('debug');
-        const get = (name, fallback) => (debug && Number(params.get(name)) > 0 ? Number(params.get(name)) : fallback);
-        const device = triangleLimits({ budget: IMPORT.triangleBudget, limit: IMPORT.triangleLimit });
-        return { budget: get('triangleBudget', device.budget), limit: get('triangleLimit', device.limit) };
-    };
     const displayName = name => (name || '').replace(/\.[^.]+$/, '');
     // RAM the browser reports (rounded; ?deviceMemory=… for tests)
     function deviceMemoryText() {
@@ -4277,165 +3224,6 @@ export async function createPlayer(options = {}) {
         });
         if (now) reload();
     }
-    async function confirmLargeModel({ name, triangles }) {
-        if (triangles <= importLimits().limit) return true;
-        const ok = await choiceDialog({
-            icon: 'warning', title: t('memory.large.title'),
-            message: t('memory.large.message', { name: displayName(name), triangles: formatCount(triangles) }),
-            facts: [
-                [t('memory.large.triangles'), formatCount(triangles)],
-                [t('memory.large.needed'), formatBytes(triangles * BYTES_PER_TRIANGLE, getLocale())],
-                [t('memory.device'), deviceMemoryText()],
-            ],
-            buttons: [
-                { label: t('memory.large.load'), value: true, kind: 'secondary' },
-                { label: t('dialog.cancel'), value: false, kind: 'primary', cancel: true },
-            ],
-        });
-        if (!ok) flashStatus(t('memory.cancelled'), 3000);
-        return ok;
-    }
-    async function confirmLargeFile({ name, size }) {
-        const ok = await choiceDialog({
-            icon: 'warning', title: t('memory.file.title'),
-            message: t('memory.file.message', { name: displayName(name) }),
-            facts: [[t('memory.file.size'), formatBytes(size, getLocale())], [t('memory.device'), deviceMemoryText()]],
-            buttons: [
-                { label: t('memory.large.load'), value: true, kind: 'secondary' },
-                { label: t('dialog.cancel'), value: false, kind: 'primary', cancel: true },
-            ],
-        });
-        if (!ok) flashStatus(t('memory.cancelled'), 3000);
-        return ok;
-    }
-    // Crash guard around a model load (load-guard.js): marker while loading; the model that ended the tab last time is
-    // opened in safe mode (half the memory budget: coarser tessellation, fewer workers in parallel)
-    // false: the user declined the file – nothing was loaded, what is shown stays
-    async function guardedLoad(source, run, { opening = true } = {}) {
-        const info = { name: source.name, size: source.file?.size ?? source.main?.size ?? source.content?.byteLength ?? source.size ?? null, url: source.url ?? null };
-        // a file that alone takes a large share of the budget (reading it needs its size, parsing about as much again):
-        // ask before reading – the triangle check comes only after it
-        if (opening && info.size && info.size * 2 > memoryBudget() && !await confirmLargeFile(info)) return false;
-        const safe = isSafe(info);
-        setSafeMode(safe);
-        if (safe) showNotice({ id: 'safe-mode', icon: 'info', title: t('memory.safe.title'), message: t('memory.safe.message', { name: displayName(info.name) }), timeout: 15000 });
-        const loadEnded = beginLoad(info);
-        try {
-            await run(safe);
-            return true;
-        } finally {
-            loadEnded();
-            if (safe) clearSafe();
-            setSafeMode(false);
-        }
-    }
-    let loadedQuality = null;   // level the current model is tessellated with
-    let appliedPartQuality = {};   // part levels the current model is tessellated with
-    const formatCount = n => new Intl.NumberFormat(getLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(n);
-    function showLimitError(err, kind) {
-        console.warn('[Load]', err.message);
-        const params = { triangles: formatCount(err.triangles), limit: formatCount(err.limit), quality: t(`tessellation.quality.${err.quality}`) };
-        const notice = message => showNotice({ id: 'limit', icon: 'warning', title: t('memory.limit.title'), message: `${message}\n${t('memory.device')}: ${deviceMemoryText()}` });
-        if (kind === 'parts') notice(t('status.partsTooFine', params));
-        else if (kind === 'reload' && loadedQuality) {
-            settings.meshQuality = loadedQuality;
-            qualityController?.refresh();
-            notice(t('status.qualityTooFine', { ...params, previous: t(`tessellation.quality.${loadedQuality}`) }));
-        } else notice(t('status.modelTooLarge', params));
-    }
-
-    // Release large STEP files after import (content on the main thread + index/file in the workers):
-    // saves the full file size. Re-tessellation reads it again (dropped file from disk, otherwise
-    // again from the URL) and rebuilds the index (~2 s for 400 MB).
-    const RELEASE_STEP_BYTES = 64 * 1024 * 1024;
-    async function ensureStepContent() {
-        if (model.content) return;
-        showProgress(t('status.loadingFile'));
-        model.content = await readCadContent(model, imports.signal);
-    }
-    // STEP text of a CAD model: a STEP file as read; IGES converted to STEP in a worker first (iges/, loaded on demand); a
-    // drawing (cad/): the STEP text of its bodies (empty without) – its lines, fills, texts and 3D surfaces go to
-    // source.extras, the space it shows (model space or a layout, asked when it has layouts) to source.cadSpace
-    async function readCadContent(source, signal) {
-        const step = stepModule ?? await loadStepImporter();
-        const bytes = source.file ? await step.readStepFile(source.file, signal) : await step.fetchStepFile(source.url, signal);
-        if (CAD_EXTENSIONS.includes(extOf(source.name))) {
-            source.size ??= bytes.byteLength;   // the drawing's size (scene states) – its STEP text may be empty
-            const { convertCad } = await import('./cad/cad-import.js');
-            const res = await convertCad(bytes, { name: source.name, format: extOf(source.name), space: source.cadSpace ?? null, signal, onStatus: showProgress,
-                chooseSpace: spaces => chooseCadSpace(spaces, source.name), limits: cadLimits() });
-            source.cadSpace = res.space;
-            source.extras = res.extras;
-            return res.content;
-        }
-        if (SAT_EXTENSIONS.includes(extOf(source.name))) {
-            source.size ??= bytes.byteLength;
-            const { convertSat } = await import('./sat/sat-import.js');
-            const res = await convertSat(bytes, { name: source.name, onStatus: showProgress, signal });
-            satNotice(res.stats, source.name);
-            return res.bytes;
-        }
-        if (!IGES_EXTENSIONS.includes(extOf(source.name))) return bytes;
-        const { convertIges } = await import('./iges/iges-import.js');
-        return convertIges(bytes, { name: source.name, onStatus: showProgress, signal });
-    }
-    // faces or curves of an SAT model the conversion could not take (procedural surfaces without approximation …)
-    function satNotice(stats, name) {
-        const what = Object.entries(stats?.skipped || {}).map(([k, n]) => `${n} × ${k}`);
-        if (what.length) showNotice({ id: 'sat-skipped', icon: 'info', title: t('import.cad.skipped.title'), timeout: 15000,
-            message: t('import.cad.skipped.message', { name: displayName(name), what: what.join(', ') }) });
-    }
-    // a drawing with layouts: model space or which layout (model.cadSpace keeps the choice – re-reading, scene states)
-    function chooseCadSpace(spaces, name) {
-        const list = spaces.slice(0, 12);
-        return choiceDialog({
-            icon: 'info', title: t('import.cad.choose.title'), message: t('import.cad.choose.message', { name: displayName(name), count: spaces.length - 1 }), list: true,
-            buttons: [...list.map((s, i) => ({ label: s.name ?? t('import.cad.modelSpace'), value: s.id, kind: i ? 'secondary' : 'primary' })),
-                { label: t('dialog.cancel'), value: null, kind: 'cancel', cancel: true }],
-        });
-    }
-    // how much of a drawing this device holds: line segments (~120 B with GPU copy), glyphs (~160 B), 3D triangles
-    const cadLimits = () => ({ maxSegments: Math.max(1e6, Math.floor(memoryBudget() * 0.3 / 120)), maxGlyphs: Math.max(2e5, Math.floor(memoryBudget() * 0.08 / 160)),
-        maxTriangles: importLimits().limit });
-    // the STEP part of a model – a drawing without bodies has none (its extras are all there is)
-    async function tessellateCad(content, quality, onStatus, options) {
-        if (!content?.byteLength) return { geometries: [], meshes: [], nodes: [], stats: {}, quality, estimates: {} };
-        return (stepModule ?? await loadStepImporter()).tessellateStep(content, quality, onStatus, options);
-    }
-    // a drawing's extras (cad/drawing-build.js) into the import result: nodes by key onto those of its STEP part (new ones
-    // appended), its 3D surfaces as meshes (BVHs built here); lines, fills and texts follow once the groups exist
-    async function mergeCadExtras(result, extras) {
-        const byKey = new Map();
-        result.nodes.forEach((n, i) => { if (n.key) byKey.set(n.key, i); });
-        // layers without bodies: beside those with (below the STEP part's root, named like the drawing)
-        const roots = result.nodes.flatMap((n, i) => (n.parent < 0 ? [i] : []));
-        const parent = roots.length === 1 ? roots[0] : -1;
-        const map = extras.nodes.map(n => {
-            let i = byKey.get(n.key);
-            if (i === undefined) { i = result.nodes.length; result.nodes.push({ name: n.name, parent, key: n.key }); }
-            return i;
-        });
-        if (extras.geometries.length && pathTracing.supported) await (stepModule ?? await loadStepImporter()).buildGeometryBVHs(extras.geometries, showProgress);
-        const g0 = result.geometries.length;
-        result.geometries.push(...extras.geometries);
-        extras.meshes.forEach((m, k) => result.meshes.push({ ...m, geometry: m.geometry + g0, node: map[m.node], instance: -1, countId: `cad${k}` }));
-        if (extras.lights?.length) result.lights = [...(result.lights || []), ...extras.lights];   // scene lights (addImportedLights)
-        result.cad = { extras, map };
-    }
-    // lines, fills and texts of a drawing into the groups of their nodes; counted as parts (Scene Graph rows)
-    async function addCadAnnotations(cad, groups, root, partCounts) {
-        const module = await import('./cad/annotations.js');
-        annotationPass ??= new module.AnnotationPass(renderer, scene, camera, { roots: () => [rootGroup, ...extraModels.map(x => x.root)], hide: () => [ground.mesh] });
-        const objects = module.createAnnotations(cad.extras, n => groups[cad.map[n]] || root);
-        for (const o of objects) { const n = groups.indexOf(o.parent); if (n >= 0) partCounts[n] = (partCounts[n] || 0) + 1; }
-        return objects;
-    }
-    async function releaseLargeStep() {
-        if (model?.type !== 'step' || !model.content || model.content.byteLength < RELEASE_STEP_BYTES) return;
-        if (!model.file && !model.url) return;   // cannot be read again
-        model.content = null;
-        stepModule?.releaseStepFile();
-    }
 
     /** Set the level of a part ('' = as parent) and re-tessellate only the affected solids */
     function setPartQuality(node, quality, { record = true } = {}) {
@@ -4448,79 +3236,6 @@ export async function createPlayer(options = {}) {
         };
         apply(quality);
         if (record) history.record({ label: t('viewer.undo.partQuality'), undo: () => apply(before), redo: () => apply(quality) });
-    }
-
-    // Re-tessellate only solids with a changed level; meshes keep material, placement and selection
-    async function retessellateParts() {
-        const plan = currentPlan;
-        if (model?.type !== 'step' || !plan || !rootGroup) return;
-        const target = solidQualities(plan);
-        const changed = new Set(target.flatMap((q, si) => (q !== solidQualityUsed[si] ? [si] : [])));
-        if (!changed.size) return;
-        try {
-            await ensureStepContent();
-            showProgress(t('status.tessellatingParts'));
-            const result = await tessellateCad(model.content, settings.meshQuality, showProgress, {
-                bvh: pathTracing.supported, instancing: IMPORT.instancing, solidQualities: () => target, onlySolids: () => changed,
-                limits: { auto: false, ...importLimits() },
-            });
-            // same meshes (instance + face colour) expected – otherwise re-tessellate completely
-            const byKey = new Map(currentMeshes.map(m => [m.userData.key, m]));
-            const oldKeys = currentMeshes.filter(m => !m.userData.dupOf && changed.has(plan.instances[m.userData.instance]?.solid)).map(m => m.userData.key);
-            if (oldKeys.length !== result.meshes.length || result.meshes.some(m => !byKey.has(m.key))) {
-                debugLog('[STEP] part quality: face groups changed – re-tessellating completely');
-                hideProgress();
-                runLoad('reload');
-                return;
-            }
-            invalidatePathTracing();
-            const geometries = [];
-            const old = new Set();
-            const swapped = [];
-            for (const m of result.meshes) {
-                const mesh = byKey.get(m.key);
-                old.add(mesh.geometry);
-                // own UV mapping: its import geometry goes too, the new one is the base from now on
-                if (mesh.userData.uvBase) old.add(mesh.userData.uvBase);
-                delete mesh.userData.uvBase;
-                mesh.geometry = geometries[m.geometry] ??= makeGeometry(result.geometries[m.geometry]);
-                mesh.matrix.fromArray(m.matrix);   // instancing: alignment to the shared geometry may change
-                mesh.updateMatrixWorld();
-                swapped.push(mesh);
-            }
-            // instances (duplicate.js): take their source's new import geometry
-            const swappedSet = new Set(swapped);
-            for (const mesh of currentMeshes) {
-                const src = mesh.userData.dupOf;
-                if (!src || !swappedSet.has(src)) continue;
-                old.add(mesh.geometry);
-                if (mesh.userData.uvBase) old.add(mesh.userData.uvBase);
-                delete mesh.userData.uvBase;
-                mesh.geometry = src.geometry;
-                swapped.push(mesh);
-            }
-            // instancing: unchanged solids may still use an old geometry of a changed one
-            for (const mesh of currentMeshes) { old.delete(mesh.geometry); old.delete(mesh.userData.uvBase); }
-            old.forEach(g => { g.boundsTree = null; g.dispose(); });
-            uvMapper.rebased(swapped);
-            changed.forEach(si => { solidQualityUsed[si] = target[si]; });
-            appliedPartQuality = { ...settings.partQuality };
-            await releaseLargeStep();
-            finishProgress();
-            updateHighlight();
-            updatePathTracingScene();
-        } catch (err) {
-            hideProgress();
-            if (err.name === 'AbortError') return;   // new model dropped
-            if (err instanceof ImportLimitError) {
-                // too fine: back to the part levels the model actually has
-                settings.partQuality = { ...appliedPartQuality };
-                showProperties();
-                showLimitError(err, 'parts');
-                return;
-            }
-            showError(err);
-        }
     }
 
     // --- Light shafts (lens effect): centre = brightest point of the HDRI, projected into the image ---
@@ -4745,14 +3460,6 @@ export async function createPlayer(options = {}) {
     }
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
 
-    // Transparent PNG by "triangulation matting": the same view twice – in front of a black and a grey background
-    // (only the visible background; HDRI light, reflections and the ground shadow catcher stay). Per pixel the
-    // background shines through by (I_grey − I_black) / background → alpha; the black image is the colour
-    // premultiplied with it (stored as is). Works for everything that blends with the background: soft depth of
-    // field edges, glass, the ground shadow, bloom/glare/colour fringes (additive). The path
-    // tracer's noise is the same in both passes (stable noise), so solid parts stay exactly opaque.
-    // Computed before tone mapping: the 8-bit values are turned back through sRGB and the ACES curve per channel.
-    const MATTE_GREY_Y = 0.6;   // grey background before the ACES fit (display ≈ 0.44 linear) – well below the bloom threshold
     // The picture's size (export-size.js – presets, own sizes; a number = × the view's pixels for older callers): the
     // canvas' drawing buffer is set to exactly that many pixels (CSS size stays; the screen shows the picture scaled down,
     // letterboxed in the view – object-fit), raster and path tracer render at that size (the path tracer restarts by itself on
@@ -4767,10 +3474,6 @@ export async function createPlayer(options = {}) {
     // camera's, else the first file camera's
     const fileAspect = () => (!activeView.free && activeView.aspect) || cameraViews.find(v => v.aspect)?.aspect || null;
     /** the picture's pixels for a size spec – measured on the view (call after releaseExportScale) */
-    function exportTarget(size) {
-        return resolveExportSize(size, { view: { width: canvasEl.width, height: canvasEl.height }, max: maxExportSize(), fileAspect: fileAspect() });
-    }
-    const sameAsView = target => target.width === canvasEl.width && target.height === canvasEl.height;
     // Render window (teapot): always path traced – switches to HQ; samples = the window's choice for this image
     // (0 = as in the settings), restored afterwards
     // A render job of the render window (local): progress in the status bottom left with ✕ (the window is closed); cancelled
@@ -4788,234 +3491,24 @@ export async function createPlayer(options = {}) {
         const release = pathTracing.hold();
         try { return await job(); } finally { release(); }
     }
-    async function exportImageNow(transparent, onProgress, isOpen, size = 1, samples = 0) {
-        releaseExportScale();   // the screen size again before measuring it
-        const target = exportTarget(size);
-        // the picture of an earlier render still in the view (holdRenderView): this one starts from the same mode – and its
-        // restarts must not end the hold, they would switch HQ off in the middle of it
-        const mode = renderedFrom ?? viewMode;
-        renderedFrom = null;
-        const job = renderJob = { cancelled: false, text: '' };
-        const keep = transparent && sameAsView(target) && viewMode === 'hq' && pathTracing.getStatus().phase === 'done'
-            ? await pathTracing.snapshotImage() : null;
-        if (viewMode !== 'hq') setViewMode('hq');
-        const before = pathTracing.maxSamples;
-        // set in any case: the picture in the view may be an earlier render's with its own count (setMaxSamplesLater – `before`
-        // is then only what comes next); one with fewer samples than wanted starts over
-        const shown = pathTracing.activeSamples, wanted = samples || before;
-        pathTracing.maxSamples = wanted;
-        if (shown > 0 && wanted > shown) pathTracing.reset();
-        let done = false;
-        try {
-            const result = await exportScaled(transparent, (text, p, pass) => {
-                job.text = text;
-                // per pass only forward (loading the denoiser reports 0 for a moment)
-                if (pass && job.pass?.pass === pass.pass && passRank(job.pass) > passRank(pass)) pass = job.pass;
-                job.pass = pass || null;
-                onProgress?.(text, p);
-            },
-                () => !job.cancelled && (isOpen?.() ?? true), target);
-            done = true;
-            return result;
-        } catch (err) {
-            if (!job.cancelled) throw err;
-            if (mode !== 'hq') setViewMode(mode);
-            throw new DOMException('Render cancelled', 'AbortError');
-        } finally {
-            // the settings' samples from the next restart on – the image shown keeps the render's (no accumulating on)
-            if (pathTracing.maxSamples !== before) pathTracing.setMaxSamplesLater(before);
-            renderJob = null;
-            toUi.hq.invalidate();
-            if (done && transparent) {
-                if (keep) {
-                    await nextFrame(); await nextFrame();   // the background is back in the path tracer (it restarted)
-                    await pathTracing.injectImage(keep.data, keep.w, keep.h, keep.samples);
-                    holdRenderView(mode);
-                } else if (mode !== 'hq') setViewMode(mode);
-            } else if (done) holdRenderView(mode);
-        }
-    }
-    async function exportScaled(transparent, onProgress, isOpen, target) {
-        applyExportScale(target);
-        loadRender.force = true;
-        await nextFrame(); await nextFrame();   // path tracer noticed the new size and restarted
-        let done = false;
-        try {
-            const result = await exportPasses(transparent, onProgress, isOpen);
-            done = true;
-            return result;
-        } finally {
-            // the picture stays at the export size (holdExportScale); the transparent passes leave no picture of the view
-            if (done && !transparent) holdExportScale();
-            else restoreExportScale();
-        }
-    }
     // Render at another size than the view's: afterwards the canvas keeps that size until the view changes (camera, view
     // mode, window, a path tracer restart) – the browser shows it scaled down. Restoring at once resized the path tracer:
     // the finished picture was gone, rendered and denoised a second time right after the file was saved (user: "the image
     // is done, the download triggered, but it denoises again").
     let exportSizing = null;     // { width, height, ratio, camera } – the view's canvas and camera while a picture's size is set
-    let exportHeld = false;
     /** the view's canvas pixels – also while a picture's size is held */
     const viewBuffer = () => (exportSizing ? { width: Math.floor(exportSizing.width * exportSizing.ratio), height: Math.floor(exportSizing.height * exportSizing.ratio) }
         : { width: canvasEl.width, height: canvasEl.height });
     /** the picture's frame for the render clients ({ zoom, gauge } of the camera – null: the view's aspect) */
-    const exportFrameInfo = () => (exportSizing?.camera ? { zoom: camera.zoom, gauge: camera.filmGauge } : null);
-    // exports always at every device pixel – also at the view's size on a HiDPI screen, whose view is traced smaller
-    // (pathtracer.js sizeFactor); held like the size until the view changes
-    function applyExportScale(target) {
-        pathTracing.fullResolution = true;
-        if (sameAsView(target)) return;
-        usePlayer(player);
-        pathTracing.exportPicture = true;   // no image filter/fade at the picture's size, its denoise holds the frames
-        const logical = canvasTarget.getSize(new THREE.Vector2()), ratio = canvasTarget.getPixelRatio();
-        const viewAspect = logical.x / logical.y, aspect = target.width / target.height;
-        const frame = fitFrame(logical.x, logical.y, aspect);
-        const pr = target.height / frame.h;   // picture pixels per CSS pixel of the frame
-        exportSizing = { width: logical.x, height: logical.y, ratio, camera: null };
-        // (+ half a pixel: the drawing buffer is floor(size × ratio))
-        renderer.setDrawingBufferSize((target.width + 0.5) / pr, (target.height + 0.5) / pr, pr);
-        lens.setPixelScale(pr / ratio);
-        if (Math.abs(aspect / viewAspect - 1) > 1e-3) {
-            exportSizing.camera = { aspect: camera.aspect, zoom: camera.zoom, gauge: camera.filmGauge };
-            const f = frameCamera(aspect, viewAspect, camera.filmGauge);
-            camera.aspect = f.aspect;
-            camera.zoom = f.zoom;
-            camera.filmGauge = f.gauge;
-            camera.updateProjectionMatrix();
-            pathTracing.updateCamera();
-            canvasEl.style.objectFit = 'contain';   // the picture in its frame, letterboxed
-        }
-    }
-    function restoreExportScale() {
-        usePlayer(player);
-        const sizing = exportSizing;
-        exportSizing = null;
-        exportHeld = false;
-        if (sizing) {
-            renderer.setDrawingBufferSize(sizing.width, sizing.height, sizing.ratio);
-            if (sizing.camera) {
-                camera.aspect = sizing.camera.aspect;
-                camera.zoom = sizing.camera.zoom;
-                camera.filmGauge = sizing.camera.gauge;
-                camera.updateProjectionMatrix();
-                pathTracing.updateCamera();
-                canvasEl.style.objectFit = '';
-            }
-        }
-        lens.setPixelScale(1);
-        pathTracing.fullResolution = false;
-        pathTracing.exportPicture = false;
-        loadRender.force = true;
-    }
-    function holdExportScale() {
-        exportHeld = true;
-    }
-    function releaseExportScale() {
-        if (!exportHeld) return;
-        restoreExportScale();
-    }
     // A render started from another mode (Standard …) switches to HQ: its picture stays to look at, the next change of the view
     // (camera, a path tracer restart – material, light, window …) goes back to that mode instead of path tracing on (user:
     // "after rendering it jumps to HQ although I clicked render in Standard"); choosing a mode ends it as well
     let renderedFrom = null;
-    function holdRenderView(mode) {
-        renderedFrom = mode !== 'hq' ? mode : null;
-    }
     function releaseRenderView() {
         if (renderedFrom === null) return;
         const mode = renderedFrom;
         renderedFrom = null;
         if (viewMode === 'hq') setViewMode(mode);
-    }
-    // alpha of the transparent export is computed back through the ACES curve without the image look: those
-    // captures are taken with ACES + neutral look (only the output changes – the path traced image stays)
-    async function captureNeutral() {
-        const curve = tone.toneMapping;
-        tone.toneMapping = THREE.ACESFilmicToneMapping;
-        lens.neutralLook = true;
-        lens.apply();
-        try {
-            return await exportFrame();
-        } finally {
-            tone.toneMapping = curve;
-            lens.neutralLook = false;
-            lens.apply();
-        }
-    }
-    // grey background of the second matte pass in scene units: the ACES input is colour · exposure / 0.6 (rounded to 8 bit –
-    // the path tracer stores colour backgrounds as 8-bit texture); greyY = its value before the ACES fit (composeMatte)
-    function matteGrey() {
-        const grey = Math.round(MATTE_GREY_Y * 0.6 / tone.toneMappingExposure * 255) / 255;
-        return { grey, greyY: grey * tone.toneMappingExposure / 0.6 };
-    }
-    // plain background for the matte passes (grey value) or null = the view's own – also per bucket on a render client
-    // (job.matte); true if it changed (the path tracer restarted with it)
-    function setMatte(value) {
-        if ((environment.matte?.r ?? null) === value) return false;
-        environment.matte = value === null ? null : new THREE.Color(value, value, value);
-        environment.apply();
-        contactShadow.markDirty();
-        return true;
-    }
-    async function exportPasses(transparent, onProgress, isOpen) {
-        if (!transparent) {
-            await waitForImage((text, p) => onProgress(text, p), isOpen);   // one pass: no pass segments
-            return exportFrame();
-        }
-        const { grey, greyY } = matteGrey();
-        const passes = [['black', 0], ['grey', grey]];
-        const shots = [];
-        let color = null;   // image in front of black with the image look (colour of the PNG)
-        try {
-            for (let n = 0; n < passes.length; n++) {
-                // plain colour: the path tracer has its own path for colour backgrounds (an own float/half-float
-                // texture produced a shader variant with an unresolved sampler)
-                environment.matte = new THREE.Color(passes[n][1], passes[n][1], passes[n][1]);
-                environment.apply();
-                contactShadow.markDirty();
-                await nextFrame(); await nextFrame();   // path tracer restarted with the new background
-                const text = `${t(`imageExport.passBackground.${passes[n][0]}`)} · `;
-                await waitForImage((detail, p, stage) => onProgress(text + detail, (n + p) / passes.length, { pass: n, total: passes.length, ...stage }), isOpen);
-                onProgress(text + t('pathtracing.phases.done'), (n + 1) / passes.length, { pass: n, total: passes.length, stage: 'done', p: 1 });
-                shots.push(await captureNeutral());
-                if (n === 0) color = await exportFrame();
-            }
-        } finally {
-            environment.matte = null;
-            environment.apply();
-        }
-        return composeMatte(shots[0], shots[1], greyY, color);
-    }
-    // ACES fit (three.js RRTAndODTFit) inverted: display-linear value → value before the fit
-    function acesFitInverse(L) {
-        const A = 1 - 0.983729 * L, B = 0.0245786 - 0.983729 * 0.432951 * L, C = -0.000090537 - 0.238081 * L;
-        if (A < 1e-6) return 1e6;
-        return (-B + Math.sqrt(Math.max(B * B - 4 * A * C, 0))) / (2 * A);
-    }
-    // Output premultiplied with black: colour = image in front of black, alpha = coverage – light without
-    // coverage (bloom, glare) stays additive (compositing software: interpret as premultiplied)
-    function composeMatte(black, grey, greyY, color) {
-        const w = black.width, h = black.height;
-        const K = black.getContext('2d').getImageData(0, 0, w, h).data;
-        const G = grey.getContext('2d').getImageData(0, 0, w, h).data;
-        const C = color.getContext('2d').getImageData(0, 0, w, h).data;   // colour with the image look
-        // 8-bit sRGB → value before the ACES fit
-        const LUT = new Float32Array(256);
-        for (let i = 0; i < 256; i++) {
-            const v = i / 255, lin = v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-            LUT[i] = acesFitInverse(Math.min(lin, 0.9999));
-        }
-        for (let i = 0; i < K.length; i += 4) {
-            let alpha = 0;
-            for (let c = 0; c < 3; c++) alpha += 1 - (LUT[G[i + c]] - LUT[K[i + c]]) / greyY;
-            // 8-bit rounding: background never exactly 0, solid parts never exactly 1 – small tolerance at both ends
-            alpha = Math.min(Math.max((alpha / 3 - 0.015) / 0.97, 0), 1);
-            C[i + 3] = Math.round(alpha * 255);
-        }
-        // written as PNG directly: a canvas keeps colours premultiplied itself and would lose the colour of
-        // glow pixels with alpha 0 (and round the others)
-        return encodePng(C, w, h);
     }
     // light beams of the picture (light-beams.js) not finished: their kernel compiling, frames missing in the average
     const beamsBusy = () => pathTracing.beamsWanted && (!lens.beams.source || lens.beams.busy);
@@ -5272,7 +3765,6 @@ export async function createPlayer(options = {}) {
         const missing = assetRows().filter(r => r.status === 'missing').length;
         toUi.tool('assets', false, missing ? t('toolbar.assetsMissing', { count: missing }) : t('toolbar.assets'), missing);
     };
-    updateAssetsTool();
 
     // --- BCF issues (bcf/): window right, .bcfzip open/save; viewpoints in IFC world coordinates (metres, z up) are
     // mapped through the first IFC model: web-ifc output = shift + (x, z, −y), × 1000 mm, then its root ---
@@ -5317,31 +3809,6 @@ export async function createPlayer(options = {}) {
      * topic headers adds those IFC models (or lists them as missing). files: dropped along (asset pool).
      * @returns {Promise<boolean>} models were taken care of (the drop handler must not load the files itself)
      */
-    async function openBcfFile(file, files = []) {
-        try {
-            const { format, panel } = await loadBcf();
-            if (panel.dirty && !(await confirmDialog({ title: t('bcf.replaceTitle'), message: t('bcf.replaceMessage'), confirmLabel: t('bcf.replaceConfirm'), danger: true }))) return true;
-            const doc = await format.readBcf(await file.arrayBuffer());
-            doc.name = file.name;
-            const scene = doc.scene ? JSON.parse(doc.scene) : null;
-            delete doc.scene;
-            panel.setDocument(doc);
-            updateBcfTool();
-            flashStatus(t('status.bcfLoaded', { count: doc.topics.length, name: file.name }), 4000);
-            if (scene) {
-                sceneFileName = file.name;
-                await openSceneFile(scene, files);
-                return true;
-            }
-            const names = [...new Map(doc.topics.flatMap(x => x.header || []).filter(f => f.filename).map(f => [f.filename.toLowerCase(), f])).values()];
-            if (!names.length) return false;
-            await addBcfModels(names, files);
-            return true;
-        } catch (err) {
-            showError(err);
-            return true;
-        }
-    }
     // The issues belong to the scene: replacing it (splats, "replace models", opening a plain scene file) closes them –
     // saving is a .scene.json again unless IFC models remain (adding a model keeps them)
     function closeBcf() {
@@ -5349,155 +3816,6 @@ export async function createPlayer(options = {}) {
         bcfPanel.clear();   // also an open window without issues
         updateBcfTool();
     }
-    // IFC files named in the topic headers that are not loaded yet: load (dropped along / server) or list as missing.
-    // Added to what is loaded – a BCF never removes models.
-    async function addBcfModels(files, pool) {
-        filePool = [...filePool, ...pool];
-        const loaded = runtimeModels();
-        const loadedNames = new Set([...loaded.map(m => m.file.name.toLowerCase()), ...missingModels.map(m => m.name.toLowerCase())]);
-        const loadedProjects = new Set(loaded.map(m => m.root.userData.bim?.project?.guid).filter(Boolean));
-        const wanted = files.filter(f => !loadedNames.has(f.filename.split(/[\\/]/).pop().toLowerCase()) && !(f.ifcProject && loadedProjects.has(f.ifcProject)));
-        let index = loaded.length + missingModels.length;
-        for (const f of wanted) {
-            const name = f.filename.split(/[\\/]/).pop();
-            const src = await resolveModelSource({ name }, filePool).then(classifyModel);
-            if (src && !rootGroup && !imports.loading) openModel(src);
-            else if (src) addModel(src, { sceneIndex: index });
-            else missingModels.push({ sceneIndex: index, name, chunk: { file: { name, type: 'mesh' }, placement: null, count: 1, transforms: {}, hidden: [], deleted: [], assignments: {} } });
-            index++;
-        }
-        refreshSceneGraph();
-        if (missingModels.length) checkAssets(openedScene);
-    }
-
-    const ifcToWorld = (ref, p, direction = false) => {
-        const v = new THREE.Vector3(p[0], p[2], -p[1]);
-        ref.root.updateWorldMatrix(true, false);
-        if (direction) return v.transformDirection(ref.root.matrixWorld);
-        return ref.root.localToWorld(v.add(new THREE.Vector3(...ref.origin)).multiplyScalar(1000));
-    };
-    const worldToIfc = (ref, v, direction = false) => {
-        ref.root.updateWorldMatrix(true, false);
-        const q = direction ? v.clone().transformDirection(ref.root.matrixWorld.clone().invert())
-            : ref.root.worldToLocal(v.clone()).multiplyScalar(0.001).sub(new THREE.Vector3(...ref.origin));
-        return [q.x, -q.z, q.y].map(x => +x.toFixed(6));
-    };
-    // IFC elements of all loaded IFC models by GlobalId (element groups – not storeys or class groups)
-    function ifcElements() {
-        const map = new Map();
-        for (const root of [rootGroup, ...extraModels.map(x => x.root)]) {
-            root?.traverse(o => { const ifc = o.userData.ifc; if (ifc?.guid && !ifc.spatial && !ifc.group) map.set(ifc.guid, o); });
-        }
-        return map;
-    }
-
-    function applyBcfViewpoint(vp, topic) {
-        const ref = ifcReference();
-        if (vp.camera && ref) {
-            const c = vp.camera;
-            const position = ifcToWorld(ref, c.position);
-            const direction = ifcToWorld(ref, c.direction, true).normalize();
-            const box = modelBox(slicer.group);
-            const center = box.isEmpty() ? position.clone().addScaledVector(direction, 10000) : box.getCenter(new THREE.Vector3());
-            let fov = Math.min(Math.max(c.fov ?? 60, 10), 100), eye = position, target;
-            if (c.type === 'orthogonal') {
-                // no orthographic camera: perspective with a narrow angle at a distance showing the same height
-                fov = 30;
-                target = position.clone().addScaledVector(direction, Math.max(direction.dot(center.clone().sub(position)), 0));
-                eye = target.clone().addScaledVector(direction, -(c.scale * 1000) / (2 * Math.tan(THREE.MathUtils.degToRad(fov / 2))));
-            } else {
-                target = position.clone().addScaledVector(direction, Math.max(direction.dot(center.clone().sub(position)), 2000));
-            }
-            camera.near = Math.min(camera.near, 10);
-            camera.updateProjectionMatrix();
-            const roll = c.up ? rollFromUp(direction, ifcToWorld(ref, c.up, true)) : 0;
-            flyToView({ position: eye.toArray(), target: target.toArray(), fov, roll: Math.abs(roll) < 0.05 ? 0 : roll });
-        }
-        // visibility: BCF default + exceptions for the IFC elements; selection
-        const elements = ifcElements();
-        if (!elements.size) return;
-        const exceptions = new Set(vp.visibility.exceptions);
-        const show = [], hide = [];
-        for (const [guid, group] of elements) {
-            const want = vp.visibility.defaultVisible !== exceptions.has(guid);
-            const entry = sceneGraph.entryForObject(group);
-            if (!entry || entry.object !== group) continue;
-            if (want && !shownInScene(group)) show.push(entry);
-            else if (!want && group.visible) hide.push(entry);
-        }
-        if (show.length) sceneGraph.setVisible(show, true);
-        if (hide.length) sceneGraph.setVisible(hide, false);
-        const selected = vp.selection.map(g => elements.get(g)).filter(Boolean);
-        if (selected.length) sceneGraph.selectObjects(selected, topic.title || t('bcf.untitled'));
-        else sceneGraph.select(null);
-        const referenced = new Set([...vp.selection, ...vp.visibility.exceptions]);
-        const missing = [...referenced].filter(g => !elements.has(g)).length;
-        if (missing && missing === referenced.size) flashStatus(t('status.bcfNoElements', { count: missing }), 5000);
-    }
-
-    async function captureBcfViewpoint(uuid) {
-        const ref = ifcReference();
-        const direction = controls.target.clone().sub(camera.position).normalize();
-        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
-        const cameraInfo = ref ? {
-            type: 'perspective', position: worldToIfc(ref, camera.position), direction: worldToIfc(ref, direction, true),
-            up: worldToIfc(ref, up, true), fov: Math.min(Math.round(viewAngle(camera) * 100) / 100, 100),
-        } : null;
-        // selected IFC elements (also all elements inside a selected storey/class group) and hidden ones
-        const elements = ifcElements();
-        const guidOf = new Map([...elements].map(([g, o]) => [o, g]));
-        const selected = new Set();
-        const sel = selection?.kind === 'selection' ? selection.object.members : selection && isModelEntry(selection) ? [selection.object] : [];
-        for (const o of sel) o.traverse?.(c => { if (guidOf.has(c)) selected.add(guidOf.get(c)); });
-        const hidden = [...elements].filter(([, o]) => !shownInScene(o)).map(([g]) => g);
-        // snapshot without gizmo/highlight, at most 1600 px wide
-        const frame = await exportFrame();
-        const k = Math.min(1, 1600 / frame.width);
-        const c = document.createElement('canvas');
-        c.width = Math.round(frame.width * k); c.height = Math.round(frame.height * k);
-        c.getContext('2d').drawImage(frame, 0, 0, c.width, c.height);
-        const snapshot = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
-        return { guid: uuid(), index: null, camera: cameraInfo, selection: [...selected], visibility: { defaultVisible: true, exceptions: hidden }, coloring: [], clipping: [], snapshot };
-    }
-
-    async function saveBcf(doc, format) {
-        // header: the loaded IFC files (project GlobalId + file name) for topics without one
-        const files = [rootGroup, ...extraModels.map(x => x.root)].map(r => r?.userData.bim).filter(Boolean)
-            .map(b => ({ ifcProject: b.project?.guid || '', ifcSpatial: '', filename: b.fileName, date: '', reference: '' }));
-        for (const topic of doc.topics) if (!topic.header?.length) topic.header = files;
-        if (!doc.project) {
-            const p = [rootGroup, ...extraModels.map(x => x.root)].map(r => r?.userData.bim?.project).find(Boolean);
-            doc.project = { id: format.uuid(), name: p?.name || model?.name || '' };
-        }
-        // the scene (materials, light, camera, models …) goes along – RINDR opens the .bcfzip like a scene file
-        const scene = rootGroup || missingModels.length ? JSON.stringify(captureState(sceneStateContext), null, 1) : null;
-        const blob = await format.writeBcf(doc, { scene });
-        const suggested = doc.name || (sceneFileName && /\.bcfzip$/i.test(sceneFileName) ? sceneFileName : `${(model?.name || 'issues').replace(/\.[^.]+$/, '')}.bcfzip`);
-        if (window.showSaveFilePicker) {
-            try {
-                const handle = await window.showSaveFilePicker({ suggestedName: suggested, types: [{ description: 'BCF', accept: { 'application/zip': ['.bcfzip'] } }] });
-                const writable = await handle.createWritable();
-                await writable.write(blob);
-                await writable.close();
-                bcfPanel.markSaved(handle.name);
-                sceneFileName = handle.name;
-                flashStatus(t('status.bcfSaved', { name: handle.name }), 3000);
-                return;
-            } catch (err) {
-                if (err.name === 'AbortError') throw err;
-                console.warn('[BCF] save dialog not available, downloading instead:', err);
-            }
-        }
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = suggested;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-        bcfPanel.markSaved(suggested);
-        sceneFileName = suggested;
-    }
-    // BIM context: an IFC model is loaded or BCF issues are open → saving writes a .bcfzip
-    const bimActive = () => [rootGroup, ...extraModels.map(x => x.root)].some(r => r?.userData.bim) || !!bcfPanel?.doc?.topics.length;
 
     // Setup menu: gear left of the UI button, panel centred in the window
     const ICON_GEAR = icon('settings', 'size-4');
@@ -5762,53 +4080,6 @@ export async function createPlayer(options = {}) {
         pathTracing.invalidate();
     }
 
-    // Remove the model group (release geometries)
-    function disposeRoot(root) {
-        root.userData.bim?.dispose();   // IFC: close the web-ifc worker
-        root.userData.bim = null;
-        root.traverse(c => {
-            if (!c.isMesh) return;
-            if (c.isSplat) c.sorter.dispose();   // Gaussian splats: sort workers
-            if (c.userData.dispBase) displacer.release(c);   // displaced: its moved geometry is freed with the last user
-            if (c.userData.cadAnnotation) { c.material.userData.atlas?.dispose(); c.material.dispose(); }   // drawings: own materials
-            c.geometry.boundsTree = null;
-            c.geometry.dispose();
-            const base = c.userData.uvBase;   // import geometry of a mesh with its own UV mapping (uv-mapping.js)
-            if (base) { base.boundsTree = null; base.dispose(); }
-            // three.js (WebGPU) keeps every render object in renderer._objects._renderObjects (Set) until
-            // 'dispose' is fired on the object itself – geometry.dispose() is not enough. Without this the
-            // whole old model stayed in memory on every re-tessellation/model change (+450 MB per pass).
-            c.dispatchEvent({ type: 'dispose' });
-        });
-        root.removeFromParent();
-    }
-    function clearModel() {
-        wake('clear');   // a frozen player draws the emptied view (several players – stage 3)
-        clearFields([rootGroup, ...extraModels.map(x => x.root)]);   // SSS distance fields of the old geometries (the atlas is the page's)
-        if (gridVolumes.active) gridVolumes.clear();
-        splatSpin.active = false;
-        fading.clear();
-        removeAnimations();
-        removeExtraModels();
-        if (splatMesh) {
-            splatMesh = null;
-            splatVolume.attach(null);
-            // tone mapping switched off for the splats: back to the previous curve (unless changed meanwhile)
-            if (toneMappingBeforeSplats !== null && tone.toneMapping === splatToneSet) tone.toneMapping = toneMappingBeforeSplats;
-            toneMappingBeforeSplats = splatToneSet = null;
-            applySplatUi();
-            toUi.mode(viewMode, { unavailable: pathTracing.supported ? [] : ['hq'] });   // HQ possible again
-        }
-        if (!rootGroup) return;
-        invalidatePathTracing();
-        disposeRoot(rootGroup);
-        rootGroup = null;
-        currentMeshes = [];
-        currentNodeGroups = [];
-        currentPlan = null;
-        solidQualityUsed = [];
-    }
-
     // Import geometry -> BufferGeometry (geometries are shared by all instances of a solid)
     function makeGeometry(g) {
         const geometry = new THREE.BufferGeometry();
@@ -5827,74 +4098,9 @@ export async function createPlayer(options = {}) {
         return geometry;
     }
 
-    // A mesh of an import: one part, or one InstancedMesh for all copies of a part the file places very often
-    // (`instances`, model-instances.js)
-    function importMesh(m, geometry, material) {
-        return m.instances ? instancedModelMesh(geometry, material, m.instances, !!renderer.backend?.isWebGPUBackend) : new THREE.Mesh(geometry, material);
-    }
-
-    // Lowest y of all vertices (mesh.matrix = position in the model root), fallback if there are none
-    function lowestPoint(meshes, fallback) {
-        let min = Infinity;
-        for (const mesh of meshes) {
-            const p = mesh.geometry.getAttribute('position'), e = mesh.matrix.elements;
-            if (!p) continue;
-            if (mesh.isInstancedMesh) { min = Math.min(min, lowestInstanced(mesh, e)); continue; }   // all its copies
-            const a = p.array;
-            // fast path for plain float positions, otherwise getX/Y/Z (normalised/interleaved)
-            if (!p.isInterleavedBufferAttribute && !p.normalized && a instanceof Float32Array) {
-                for (let i = 0; i < a.length; i += 3) {
-                    const y = e[1] * a[i] + e[5] * a[i + 1] + e[9] * a[i + 2] + e[13];
-                    if (y < min) min = y;
-                }
-            } else {
-                for (let i = 0; i < p.count; i++) {
-                    const y = e[1] * p.getX(i) + e[5] * p.getY(i) + e[9] * p.getZ(i) + e[13];
-                    if (y < min) min = y;
-                }
-            }
-        }
-        return Number.isFinite(min) ? min : fallback;
-    }
-
-    // Place the camera so that box (world) fits the view; animated, view direction is kept
-    function fitCamera(box, { animate = true, direction = null } = {}) {
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const radius = Math.max(size.length() / 2, 1e-6);
-        const vFovHalf = THREE.MathUtils.degToRad(camera.fov / 2);
-        const hFovHalf = Math.atan(Math.tan(vFovHalf) * camera.aspect);
-        const dist = (radius / Math.tan(Math.min(vFovHalf, hFovHalf))) * 1.2;
-        const dir = direction || camera.position.clone().sub(controls.target).normalize();
-        const toPos = center.clone().addScaledVector(dir, dist);
-        camera.near = dist * 0.001;
-        camera.far = dist * 100;
-        camera.updateProjectionMatrix();
-        if (!animate) {
-            cancelFlight();
-            camera.position.copy(toPos);
-            controls.target.copy(center);
-            controls.update();
-            return;
-        }
-        flight = {
-            t0: performance.now(), duration: 350, quiet: true,
-            fromPos: camera.position.clone(), fromTarget: controls.target.clone(), toPos, toTarget: center,
-        };
-    }
-
     // Fade in new parts during import (mask in material-manager.js, userData.fade 0..1)
     const FADE_MS = 400;
-    // meshes of one import that fade in at most – a scene of 400 000 instance parts (vegetation) hung for over ten minutes
-    // in three.js' render-object churn (removing each mesh's material listener walks one long list: quadratic)
-    const FADE_MAX_MESHES = 5000;
-    // an import with more meshes than this is not drawn mesh by mesh before its first grouping (render-batcher.js holdUngrouped)
-    const HOLD_MESHES = 20000;
     const fading = new Map();   // mesh -> start time
-    function startFade(mesh) {
-        mesh.userData.fade = 0;
-        fading.set(mesh, performance.now());
-    }
     function updateFades(now) {
         for (const [mesh, t0] of fading) {
             const f = Math.min((now - t0) / FADE_MS, 1);
@@ -5931,609 +4137,6 @@ export async function createPlayer(options = {}) {
     controls.addEventListener('change', () => { if (!flight) loadRender.force = true; else loadRender.dirty = true; });
     onViewSizeChange(() => { loadRender.force = true; });
     window.addEventListener('pointermove', () => { if (loadRender.active) loadRender.dirty = true; }, { signal: life.signal });
-
-    // --- Load and process the model (STEP: tessellate; glTF/.fbx: take over meshes) ---
-    // reload = re-tessellate the same STEP model (materials + transforms are kept). The old model stays
-    // visible until the new one is done; when opening, the model builds up part by part.
-    // What an import could not show completely (main and added models): .fbx without animation, MAX objects whose
-    // modifier stack we cannot rebuild (left out) or only approximate (Noise: own noise function), .c4d objects the reader
-    // does not build (generators, splines …) – named in a notice
-    // a drawing loaded: its layers that are off or frozen hidden (Scene Graph, like the file), a notice for what is not shown
-    function cadLoaded(cad, prefix, name) {
-        const { extras, map } = cad;
-        const hide = extras.nodes.flatMap((n, i) => (n.hidden ? [`${prefix}n${map[i]}`] : []));
-        if (hide.length) {
-            sceneGraph.setHiddenModel([...sceneGraph.hiddenModel, ...hide]);
-            updateTransformsAfterVisibility();
-        }
-        const c = extras.counts, skipped = [...Object.entries(extras.skipped || {}), ...Object.entries(c.solidStats?.skipped || {})];
-        const what = [
-            ...skipped.map(([type, n]) => `${n} × ${type}`),
-            ...(c.solidStats?.wire ? [t('import.cad.solidsInViewports', { count: c.solidStats.wire })] : []),
-            ...(c.xrefs ? [t('import.cad.xrefs', { count: c.xrefs })] : []),
-            ...(c.denseHatches ? [t('import.cad.denseHatches', { count: c.denseHatches })] : []),
-            ...(c.noFont ? [t('import.cad.noText', { count: c.noFont })] : []),
-        ];
-        if (c.truncated) showNotice({ id: 'cad-truncated', icon: 'warning', title: t('import.cad.truncated.title'), timeout: 15000, message: t('import.cad.truncated.message', { name: displayName(name) }) });
-        if (what.length) showNotice({ id: 'cad-skipped', icon: 'info', title: t('import.cad.skipped.title'), timeout: 15000,
-            message: t('import.cad.skipped.message', { name: displayName(name), what: what.join(', ') }) });
-    }
-
-    function importNotices(result, name) {
-        if (result.warnings?.includes('fbxStatic')) showNotice({ id: 'fbx-static', icon: 'info', title: t('memory.fbxStatic.title'), message: t('memory.fbxStatic.message', { name: displayName(name) }) });
-        const skipped = result.maxSkipped;
-        if (skipped?.count) showNotice({
-            id: 'max-skipped', icon: 'info', title: t('import.max.skipped.title', { count: skipped.count }),
-            message: t('import.max.skipped.message', { name: displayName(name), what: [...new Set(skipped.what)].join(', ') }),
-        });
-        if (result.blendModifiers?.length) showNotice({
-            id: 'blend-modifiers', icon: 'info', title: t('import.blend.modifiers.title'),
-            message: t('import.blend.modifiers.message', { name: displayName(name), what: result.blendModifiers.join(', ') }),
-        });
-        const c4d = result.c4dSkipped;
-        if (c4d?.count) showNotice({
-            id: 'c4d-skipped', icon: 'info', title: t('import.c4d.skipped.title', { count: c4d.count }),
-            message: t('import.c4d.skipped.message', { name: displayName(name), what: [...new Set(c4d.what)].join(', ') }),
-        });
-        if (result.pbrtSkipped?.what.length) showNotice({
-            id: 'pbrt-skipped', icon: 'info', title: t('import.pbrt.skipped.title'), timeout: 15000,
-            message: t('import.pbrt.skipped.message', { name: displayName(name), what: result.pbrtSkipped.what.join(', ') }),
-        });
-        // hair over this device's budget: every k-th hair kept, thicker (curves/curve-mesh.js curvePieceBudget)
-        if (result.curvesThinned) showNotice({
-            id: 'curves-thinned', icon: 'info', title: t('import.curves.thinned.title'), timeout: 15000,
-            message: t('import.curves.thinned.message', { name: displayName(name), share: Math.round(100 / result.curvesThinned.stride) }),
-        });
-        const approx = result.maxApprox;
-        if (approx?.count) showNotice({
-            id: 'max-approx', icon: 'info', title: t('import.max.approx.title', { count: approx.count }), timeout: 15000,
-            message: t('import.max.approx.message', { name: displayName(name), what: [...new Set(approx.what)].join(', ') }),
-        });
-    }
-    // Stray objects of a model (outliers.js: far outside or far larger than the model – helper geometry, export errors):
-    // box of the others, and the stray meshes hidden through the Scene Graph (checkbox off, can be shown again).
-    // skip: indices of meshes the file hides (MAX: hidden layer) – they count neither for the box nor for finding stray ones
-    // (unless all are hidden); `skipped` = them when left out
-    function boundsWithoutStray(meshes, skip = null) {
-        const boxes = meshes.map(m => new THREE.Box3().copy(localBox(m)).applyMatrix4(m.matrix));
-        const left = skip?.size && skip.size < meshes.length ? meshes.map((_, i) => i).filter(i => !skip.has(i)) : null;
-        const found = findOutliers(left ? left.map(i => boxes[i]) : boxes).outliers;
-        const stray = left ? new Set([...found].map(j => left[j])) : found;
-        // marked for everything else sized on the model (explode centres, contact shadow, clipping – modelBox)
-        meshes.forEach((m, i) => { if (stray.has(i)) m.userData.stray = true; else delete m.userData.stray; });
-        const box = new THREE.Box3();
-        boxes.forEach((b, i) => { if (!stray.has(i) && !(left && skip.has(i))) box.union(b); });
-        const size = Math.max(0, ...[...stray].map(i => boxes[i].getSize(new THREE.Vector3()).length()));
-        return { box, stray, size, skipped: left ? skip : null };
-    }
-    // indices of the import result's meshes that the file hides (MAX: objects on a hidden layer)
-    const hiddenByFile = meshes => new Set(meshes.flatMap((m, i) => (m.hidden ? [i] : [])));
-    // World box of the meshes below object without stray objects (Box3.setFromObject counts them, hidden or not)
-    function modelBox(object) {
-        const box = new THREE.Box3();
-        object.updateMatrixWorld(true);
-        object.traverse(c => {
-            if (c.userData.volumeBox) box.union(new THREE.Box3().copy(c.userData.volumeBox).applyMatrix4(c.matrixWorld));   // grid volumes
-            if (!c.isMesh || c.userData.stray) return;
-            box.union(new THREE.Box3().copy(localBox(c)).applyMatrix4(c.matrixWorld));
-        });
-        return box;
-    }
-    // meshes hidden through the Scene Graph: nodes holding nothing but them as nodes (checkbox off, can be shown again),
-    // the others on their own → { keys, single }
-    function hideMeshes(set) {
-        const { keys, single } = groupsToHide(sceneGraph.byKey, set);
-        single.forEach(m => { m.visible = false; });
-        sceneGraph.setHiddenModel([...sceneGraph.hiddenModel, ...keys]);
-        updateTransformsAfterVisibility();
-        return { keys, single };
-    }
-    // objects the file itself hides (MAX: hidden layer): hidden as in the file, shown again in the Scene Graph
-    function hideFromFile(meshes, hidden) {
-        hideMeshes(new Set([...hidden].map(i => meshes[i])));
-    }
-    function hideStray(meshes, stray, { name, size }) {
-        // nodes holding nothing but stray meshes: hidden as nodes; other stray meshes on their own
-        const { keys, single } = hideMeshes(new Set([...stray].map(i => meshes[i])));
-        showNotice({
-            id: 'stray', icon: 'info', title: t('outliers.title', { count: stray.size }),
-            message: t('outliers.message', { name: displayName(name), size: formatLength(size, getLocale()) }),
-            actions: [{ label: t('outliers.show'), onClick: () => {
-                sceneGraph.setHiddenModel([...sceneGraph.hiddenModel].filter(k => !keys.includes(k)));
-                single.forEach(m => { m.visible = true; });
-                updateTransformsAfterVisibility();
-            } }],
-        });
-    }
-    const updateTransformsAfterVisibility = () => { pathTracing.updateTransforms(); updateHighlight(); loadRender.dirty = true; };
-
-    async function loadModel(reload = false, safe = false) {
-        if (model.type === 'splat') {
-            // a .ply can also be a plain mesh: then the mesh import
-            if (await (await loadSplatLoader()).isSplatSource(model, imports.signal)) return loadSplatScene();
-            model = meshSourceOf(model);
-        }
-        const root = new THREE.Group();
-        try {
-            hideStatus();
-            stopAnimation();   // the live puppet must not be in the scene while loading
-            if (model.type === 'step') await ensureStepContent();
-            if (model.type === 'mesh' && !model.main) {
-                showProgress(t('status.loadingFile'));
-                const res = await fetch(model.url, { signal: imports.signal });
-                if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                model.main = await res.blob();
-            }
-            model.size ??= model.content?.byteLength ?? model.main?.size ?? null;   // matching of scene states
-
-            // On re-tessellation remember material assignments and transforms
-            // (structure and mesh order stay the same)
-            let keep = null;
-            if (reload && rootGroup) {
-                keep = { materials: currentMeshes.map(m => m.material.userData.materialId), transforms: currentNodeGroups.map(g => g.userData.xf || null),
-                    duplicates: rootGroup.userData.duplicates || [], unique: uniqueNodes(currentNodeGroups),
-                    mappings: currentNodeGroups.map(g => g.userData.mapping || null), rootMapping: rootGroup.userData.mapping || null };
-            }
-            invalidatePathTracing();
-            loadRender.active = true;
-            if (!reload) {
-                sceneGraph.select(null);
-                clearModel();
-                resetFromFile();   // the previous file's lamps and cameras out, the lights it switched off on again
-                history.clear();   // steps refer to the old model
-                exploder.reset();
-                // show the new model immediately (grows while loading)
-                rootGroup = root;
-                root.userData.modelRoot = true;   // explosion per model
-                slicer.group.add(root);
-                streamFit.active = true;
-            }
-
-            // STEP: dummy material per colour (replaceable by library materials), otherwise material from the file
-            const materialFor = m => (m.materialId ? materialManager.get(m.materialId) : materialManager.forStepColor(m.color));
-            const threeGeometries = [];
-            const meshByKey = new Map();   // mesh key (instance/colour) -> mesh (from streaming)
-            let nodeGroups = [];
-            const bbox = new THREE.Box3();
-            const meshBox = new THREE.Box3();
-            const streamed = [];   // meshes so far (robust camera fit while streaming, without stray objects)
-
-            // One group per assembly/part (object tree). Groups have no transformation
-            // of their own – the mesh matrices are already absolute.
-            const setupNodes = nodes => {
-                nodeGroups = nodes.map(n => { const g = new THREE.Group(); g.name = n.name; if (n.ifc) g.userData.ifc = n.ifc; return g; });
-                nodes.forEach((n, i) => (n.parent >= 0 ? nodeGroups[n.parent] : root).add(nodeGroups[i]));
-            };
-            const addMesh = (m, geometries) => {
-                const geometry = threeGeometries[m.geometry] ??= makeGeometry(geometries[m.geometry]);
-                const entry = materialFor(m);
-                const mesh = importMesh(m, geometry, entry.material);
-                mesh.userData.key = m.key;                        // stable across reloads (scene state)
-                mesh.userData.instance = m.instance;              // STEP: instance in the plan (part quality)
-                mesh.userData.defaultMaterialId = entry.def.id;   // default from the file
-                mesh.matrixAutoUpdate = false;
-                mesh.matrix.fromArray(m.matrix);
-                mesh.castShadow = true;
-                // fade in softly when opening (re-tessellation swaps invisibly) – not beyond FADE_MAX_MESHES: a fading mesh is
-                // drawn on its own (render-batcher.js), three.js builds and drops a render object per mesh and frame
-                if (!reload && streamed.length < FADE_MAX_MESHES) startFade(mesh);
-                mesh.receiveShadow = true;
-                if (m.name) mesh.name = m.name;
-                if (m.curves) addHair(mesh);   // hair/fur: path tracer pieces + raster lines (curves/curve-mesh.js)
-                (nodeGroups[m.node] || root).add(mesh);
-                mesh.updateMatrixWorld();
-                bbox.union(meshBox.copy(localBox(mesh)).applyMatrix4(mesh.matrix));
-                streamed.push(mesh);
-                meshByKey.set(m.key, mesh);
-                return mesh;
-            };
-
-            // Streaming: attach finished solids immediately, update camera + shadows now and then
-            let lastFit = 0, first = true;
-            const onSolid = (meshes, geometries) => {
-                for (const m of meshes) addMesh(m, geometries);
-                loadRender.dirty = true;
-                const now = performance.now();
-                if (reload || bbox.isEmpty() || now - lastFit < 250) return;
-                lastFit = now;
-                const fit = boundsWithoutStray(streamed).box;
-                const size = fit.getSize(meshBox.min).length();
-                fitShadows(size);
-                // first view: default view without animation, then follow smoothly
-                if (streamFit.active) fitCamera(fit, first ? { animate: false, direction: firstViewDirection() } : {});
-                first = false;
-            };
-
-            // STEP with memory protection (IMPORT in config.js): opening chooses a coarser level by itself if
-            // the estimate exceeds the budget; if the hard limit is hit while tessellating, the parts streamed
-            // so far are discarded and it starts again one level coarser. A quality change by the user beyond
-            // the limit is refused (ImportLimitError → catch below, old model stays).
-            const tessellateWithLimits = async () => {
-                const levels = Object.keys(TESS_PRESETS);
-                // safe mode (the last load of this file ended the tab): start at the coarsest level
-                if (safe && !reload) { settings.meshQuality = levels[0]; qualityController?.refresh(); basicForSize(); }
-                const requested = settings.meshQuality;
-                let quality = requested;
-                const counted = {};   // level -> triangles counted until the limit stopped it
-                for (;;) {
-                    try {
-                        const res = await tessellateCad(model.content, quality, showProgress, {
-                            bvh: pathTracing.supported, instancing: IMPORT.instancing, onPlan: p => { plan = p; setupNodes(p.nodes); }, onSolid, onQuality: basicForSize,
-                            // only part levels (null = global level – it may still become coarser)
-                            solidQualities: p => solidQualities(p, quality).map(q => (q === quality ? null : q)),
-                            limits: { auto: !reload, ...importLimits() },
-                        });
-                        usedQualities = plan ? solidQualities(plan, res.quality) : [];   // a drawing without bodies: no plan
-                        if (res.quality !== requested) {
-                            settings.meshQuality = res.quality;
-                            qualityController?.refresh();
-                            reducedQuality = { from: requested, to: res.quality, triangles: res.estimates[requested] ?? counted[requested] };
-                        }
-                        return res;
-                    } catch (err) {
-                        const coarser = levels[levels.indexOf(err.quality) - 1];
-                        if (!(err instanceof ImportLimitError) || !err.during || reload || !coarser) throw err;
-                        console.warn(`[Load] triangle limit reached at "${err.quality}" – retrying with "${coarser}"`);
-                        basicForSize();
-                        counted[err.quality] = err.triangles;
-                        // discard what was streamed so far
-                        for (const c of [...root.children]) disposeRoot(c);
-                        fading.clear();
-                        threeGeometries.length = 0;
-                        meshByKey.clear();
-                        streamed.length = 0;
-                        bbox.makeEmpty();
-                        first = true;
-                        quality = coarser;
-                    }
-                }
-            };
-            let reducedQuality = null;
-            if (!reload) settings.partQuality = {};
-            // so large that a coarser level is taken (or safe mode): straight into Basic while it streams in – the slimmed-down
-            // raster view (basic-view.js); from Default only, a restored scene's view mode comes after and wins
-            let toBasic = false;
-            function basicForSize() {
-                if (reload || toBasic || viewMode !== 'default') return;
-                toBasic = true;
-                setViewMode('basic');
-            }
-            let plan = null, usedQualities = [];
-            const result = model.type === 'step'
-                ? await tessellateWithLimits()
-                : await (meshModule ?? await loadMeshImporter()).importMeshFile(model, { renderer, materialManager, onStatus: showProgress, bvh: pathTracing.supported, checkSize: confirmLargeModel,
-                    onLarge: basicForSize, largeAbove: importLimits().budget, limit: importLimits().limit, onNodes: setupNodes, onSolid });
-            if (model.type === 'step' && model.extras) await mergeCadExtras(result, model.extras);   // a drawing (cad/)
-            const { geometries, meshes, nodes, missing } = result;
-            if (result.volumes?.length) await ensureGridVolumes();   // smoke, clouds, fire: the volume system with its first volume
-            root.userData.bim = result.bim || null;   // IFC: property lookups (worker stays open, closed in disposeRoot)
-            root.userData.ifcOrigin = result.bim?.origin || null;   // IFC: shift to the origin (metres) – alignment, BCF
-            if (!nodeGroups.length) setupNodes(nodes);
-            else if (nodeGroups.length < nodes.length) {
-                // nodes a drawing's extras added to those of its STEP part (streamed already)
-                for (let i = nodeGroups.length; i < nodes.length; i++) { const g = new THREE.Group(); g.name = nodes[i].name; nodeGroups.push(g); }
-                for (let i = 0; i < nodes.length; i++) if (!nodeGroups[i].parent) (nodes[i].parent >= 0 ? nodeGroups[nodes[i].parent] : root).add(nodeGroups[i]);
-            }
-            // very many meshes (instanced vegetation): the raster draws the model only once the batcher has grouped it
-            // (not after streaming – those parts are on screen already)
-            if (!reload && meshes.length > HOLD_MESHES && !streamed.length) batcher.holdUngrouped = true;
-            showProgress(t('status.buildingScene', { count: meshes.length }));
-            await afterPaint();
-
-            // Final mesh list in import order (reuse streamed meshes)
-            const partCounts = new Array(nodes.length).fill(0);
-            const countedInstances = new Set();
-            const meshList = [];
-            for (const [mi, m] of meshes.entries()) {
-                const mesh = meshByKey.get(m.key) || addMesh(m, geometries);
-                const kept = keep && materialManager.get(keep.materials[mi]);
-                if (kept) mesh.material = kept.material;
-                meshList.push(mesh);
-                // counted per instance (STEP solid); IFC: per element (its geometries are separate instances)
-                if (m.node >= 0 && !countedInstances.has(m.countId ?? m.instance)) {
-                    countedInstances.add(m.countId ?? m.instance);
-                    partCounts[m.node] += m.copies || 1;   // an instanced object: all its copies
-                }
-            }
-            if (result.volumes?.length) bbox.union(volumeBounds(result.volumes));   // smoke, clouds, fire (a VDB file: only that)
-            // a drawing: its lines, fills and texts (on the layer groups, counted as parts) and their extent
-            const cad = result.cad;
-            if (cad) {
-                await addCadAnnotations(cad, nodeGroups, root, partCounts);
-                const b = cad.extras.bounds;
-                if (b) bbox.union(new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
-            }
-            if (bbox.isEmpty()) throw new Error(t('status.noFaces'));
-            // stray objects: out of the bounds (centre, camera, ground, shadows, scene size); hidden after the Scene Graph
-            const fileHidden = hiddenByFile(meshes);
-            const stray = boundsWithoutStray(meshList, fileHidden);
-            if (stray.stray.size || stray.skipped) bbox.copy(stray.box).union(volumeBounds(result.volumes));
-            if (stray.stray.size) console.warn(`[Load] ${stray.stray.size} stray object(s) left out (up to ${Math.round(stray.size)} mm)`);
-            const shownMeshes = meshList.filter((_, i) => !stray.stray.has(i) && !stray.skipped?.has(i));
-            // animated glTF/.fbx: play bar
-            if (result.animation) addAnimation(new ModelAnimation(result.animation, meshList, root), 'main');
-
-            // On re-tessellation, swap the old model for the new one now
-            if (reload) {
-                if (rootGroup) disposeRoot(rootGroup);
-                rootGroup = root;
-                root.userData.modelRoot = true;
-                slicer.group.add(root);
-            }
-            currentMeshes = meshList;
-            currentNodeGroups = nodeGroups;
-            currentPlan = plan;
-            solidQualityUsed = usedQualities;
-
-            // --- centre (move the camera along so nothing jumps) ---
-            const center = bbox.getCenter(new THREE.Vector3());
-            root.position.copy(center).negate();
-            root.userData.centerOffset = root.position.clone();
-            root.userData.unmovedBox = bbox.clone().translate(root.position);   // placement of further models
-            root.updateMatrixWorld(true);
-            const importedViews = reload ? [] : addImportedViews(result.cameras, root, center) || [];
-            if (!reload) {
-                addImportedLights(result.lights, root, center, bbox.getSize(new THREE.Vector3()).length() * new THREE.Vector3().setFromMatrixScale(root.matrixWorld).x)
-                    .catch(err => console.warn('[Lights] import failed', err))
-                    .then(() => { if (result.ownLight) ownLightOnly(!result.lights?.length); });
-            }
-            if (!reload) {
-                camera.position.sub(center);
-                controls.target.sub(center);
-                if (flight) { flight.fromPos.sub(center); flight.fromTarget.sub(center); flight.toPos.sub(center); flight.toTarget.sub(center); }
-                controls.update();
-            }
-            // instances first (their groups and meshes have to exist), with the materials they had
-            root.userData.base = { nodes: nodes.length, meshes: meshList.length };
-            if (keep?.duplicates.length) {
-                replayInstances({ main: true, root, nodeGroups, meshes: meshList }, keep.duplicates, keep.unique, { nodes, partCounts });
-                for (let i = root.userData.base.meshes; i < meshList.length; i++) {
-                    const kept = materialManager.get(keep.materials[i]);
-                    if (kept) meshList[i].material = kept.material;
-                }
-            }
-            // reapply remembered moves/rotations
-            keep?.transforms.forEach((xf, i) => {
-                if (xf && nodeGroups[i]) { nodeGroups[i].userData.xf = xf; applyTransform(nodeGroups[i]); }
-            });
-            // and the UV mappings (uv-mapping.js)
-            if (keep && (keep.rootMapping || keep.mappings.some(Boolean))) {
-                if (keep.rootMapping) root.userData.mapping = keep.rootMapping;
-                keep.mappings.forEach((mapping, i) => { if (mapping && nodeGroups[i]) nodeGroups[i].userData.mapping = mapping; });
-                uvMapper.apply(root);
-            }
-            if (reload) exploder.refresh();   // new groups: recompute explode directions
-            materialManager.pruneUnused();
-            // ground = lowest vertex. Not bbox.min.y: the boxes of rotated meshes (glTF nodes, rotated STEP
-            // instances) are rotated local boxes, i.e. larger than the mesh – a glTF car floated 127 mm.
-            // Centre and size stay with bbox (scene states/camera positions relate to them).
-            // a file with its own floor (MAX: the render plugin's infinite plane) – there, also while parts move
-            environment.groundY = (result.environment?.floor ? result.environment.floor.y : lowestPoint(shownMeshes, bbox.min.y)) - center.y;
-            // floor, dome, ground shadow, light shadows, section: sized for all models
-            updateSceneExtent();
-
-            if (!reload && streamFit.active) {
-                const centered = bbox.clone().translate(center.clone().negate());
-                // nothing streamed (glTF/.fbx, very small model) -> default view directly; a flat drawing from the top
-                fitCamera(centered, first ? { animate: false, direction: cad?.extras.is2D ? TOP_VIEW : firstViewDirection() } : {});
-            }
-            streamFit.active = false;
-            if (!reload) takeStudioFraming();
-            if (!reload && cad?.extras.is2D) flyToDirection(new THREE.Vector3(0, 1, 0));   // nearly orthographic top view
-            loadRender.active = false;
-            // a render scene (pbrt): its environment (or none) and its camera with the film's exposure
-            if (!reload && result.environment) await applyImportedEnvironment(result.environment);
-            if (!reload && result.render) applyImportedRender(result.render);
-            if (!reload && result.volumes?.length) placeVolumes(result.volumes, root, nodeGroups, partCounts);   // smoke, clouds, fire
-            if (!reload && result.activateCamera && importedViews.length) activateCamera(importedViews[0], { record: false });
-
-            // before the Scene Graph: its model row shows ⚠ for missing textures
-            model.missingTextures = missing || [];
-            primaryContent = { name: model.name.replace(/\.[^.]+$/, ''), importNodes: nodes, groups: nodeGroups, partCounts, root };
-            refreshSceneGraph();
-            if (fileHidden.size && !reload) hideFromFile(meshList, fileHidden);
-            if (stray.stray.size && !reload) hideStray(meshList, stray.stray, { name: model.name, size: stray.size });
-            if (cad && !reload) cadLoaded(cad, '', model.name);
-            finishProgress();
-            loadedQuality = settings.meshQuality;
-            appliedPartQuality = { ...settings.partQuality };
-            const toDefault = toBasic && viewMode === 'basic' ? [{ label: t('viewMode.default.label'), primary: true, onClick: () => setViewMode('default') }] : [];
-            if (reducedQuality) {
-                const q = reducedQuality;
-                showNotice({ id: 'quality', icon: 'info', title: t('memory.reduced.title'), timeout: 12000, actions: toDefault,
-                    message: t('status.qualityReduced', { triangles: formatCount(q.triangles), from: t(`tessellation.quality.${q.from}`), to: t(`tessellation.quality.${q.to}`) })
-                        + (toDefault.length ? ` ${t('status.basicForSize')}` : '') });
-            } else if (toDefault.length) {
-                showNotice({ id: 'quality', icon: 'info', title: t('memory.reduced.title'), timeout: 12000, actions: toDefault, message: t('status.basicForSize') });
-            }
-            importNotices(result, model.name);
-            assetsWindow.refresh();
-            // missing textures: a notice with the way to the asset window (relink there or drop them into the window) –
-            // not while that window is open (relinking some of them reloads the scene)
-            if (missing?.length && !assetsWindow.isOpen) showNotice({ id: 'missing-textures', icon: 'warning', title: t('status.missingTexturesTitle', { count: missing.length }),
-                message: t('status.missingTextures', { files: missing.slice(0, 3).map(u => u.split(/[\\/]/).pop()).join(', ') + (missing.length > 3 ? ` (+${missing.length - 3})` : '') }),
-                actions: [{ label: t('status.openAssets'), primary: true, onClick: () => assetsWindow.show() },
-                    ...(remoteTextureUrls().length ? [{ label: t('assets.loadRemote'), onClick: () => { assetsWindow.show(); loadRemoteTextures(); } }] : [])] });
-            updatePathTracingScene();
-
-            setupGUI();
-            qualityController?.enable(model.type === 'step' && !!currentPlan);   // a drawing without bodies: nothing to tessellate
-            await releaseLargeStep();
-        } catch (err) {
-            hideProgress();
-            streamFit.active = false;
-            loadRender.active = false;
-            // aborted (new model dropped): clean up silently, the new one loads right away
-            if (err.name === 'AbortError') debugLog('[Load] aborted:', model.name);
-            else if (err instanceof MissingFilesError || model.incomplete) registerIncomplete(model, err, mainSceneIndex);
-            else if (err instanceof ImportLimitError) showLimitError(err, reload ? 'reload' : 'open');
-            else showError(err, { name: model.name });
-            // discard the half-built model; on re-tessellation the old one stays
-            if (root === rootGroup) clearModel(); else disposeRoot(root);
-            // materials of the previous model (replaced) must not stay behind – a relinked model would otherwise
-            // take over their settings
-            if (!reload) materialManager.pruneUnused();
-            if (rootGroup) updatePathTracingScene();
-            else { primaryContent = null; refreshSceneGraph(); }
-        }
-    }
-    const DEFAULT_VIEW = new THREE.Vector3(1, 0.6, 1).normalize();
-    // first view of a new model: the default direction – in a studio scene the active camera's (null = the camera's own)
-    const firstViewDirection = () => (studioScene ? null : DEFAULT_VIEW);
-    // a model dropped into a studio scene: the active studio camera keeps its direction and view angle, framed to the new
-    // model, and becomes that pose (its animation belonged to the studio's former product) – once
-    function takeStudioFraming() {
-        if (!studioScene) return;
-        studioScene = false;
-        if (activeView.free) return;
-        activeView.position = camera.position.toArray();
-        activeView.target = controls.target.toArray();
-        delete activeView.track;
-        trackShown = null;
-        activeView.dirty = false;
-        toUi.tree();
-    }
-    const TOP_VIEW = new THREE.Vector3(0, 1, 1e-3).normalize();   // a flat drawing (front at the bottom)
-
-    // --- Gaussian splats (PLY / SOG, splat/) ---
-    async function loadSplatScene() {
-        const root = new THREE.Group();
-        let buildError = null;   // building in onBegin failed (e.g. too many splats) – shown instead of "aborted"
-        try {
-            // splat mesh and scan analysis: only loaded with the first Gaussian splat file
-            const [{ SplatMesh }, { analyzeSplatScene }] = await Promise.all([import('./splat/splat-mesh.js'), import('./splat/splat-camera.js')]);
-            hideStatus();
-            stopAnimation();
-            invalidatePathTracing();
-            sceneGraph.select(null);
-            clearModel();
-            history.clear();
-            exploder.reset();
-            materialManager.pruneUnused();
-            model.size ??= model.main?.size ?? null;   // matching of scene states
-            showProgress(t('status.loadingSplats'), 0);
-            const maxBinding = renderer.backend?.device?.limits?.maxStorageBufferBindingSize;
-            const name = model.name.replace(/\.[^.]+$/, '');
-            // Built as soon as the first splats are read (shared buffers, `begin`) – the scene appears while
-            // loading, the reveal circle grows with the progress. Without SharedArrayBuffer only at the end.
-            let splat = null;
-            const center = new THREE.Vector3();
-            const build = data => {
-                if (maxBinding && data.count * 16 > maxBinding) throw new Error(t('status.splatsTooMany', { count: formatCount(data.count) }));
-                splat = new SplatMesh(data, { onSorted: () => { loadRender.force = true; } });
-                splat.name = name;
-                splat.setOpacity(splatOpacity);
-                splat.scale.setScalar(SPLATS.unitScale);
-                splat.rotation.x = Math.PI;   // y down → y up
-                splat.updateMatrix();
-                const group = new THREE.Group();
-                group.name = name;
-                group.add(splat);
-                root.add(group);
-                root.userData.modelRoot = true;
-                rootGroup = root;
-                slicer.group.add(root);
-                splatMesh = splat;
-                // centre on the robust bounds (far floaters ignored)
-                const bbox = splat.geometry.boundingBox.clone().applyMatrix4(splat.matrix);
-                bbox.getCenter(center);
-                root.position.copy(center).negate();
-                root.updateMatrixWorld(true);
-                root.userData.centerOffset = root.position.clone();
-                root.userData.unmovedBox = bbox.clone().translate(root.position);
-                environment.groundY = bbox.min.y + root.position.y;
-                updateSceneExtent();
-                currentMeshes = [];   // no material slots
-                currentNodeGroups = [group];
-                currentPlan = null;
-                solidQualityUsed = [];
-                fitCamera(bbox.clone().translate(root.position), { animate: false, direction: DEFAULT_VIEW });
-                streamFit.active = true;   // refit to the final bounds unless the user moves the camera meanwhile
-                if (tone.toneMapping !== THREE.NoToneMapping) {
-                    toneMappingBeforeSplats = tone.toneMapping;
-                    tone.toneMapping = THREE.NoToneMapping;
-                }
-                splatToneSet = THREE.NoToneMapping;
-                splatVolume.attach(splat);
-                setViewMode(viewMode);
-                model.missingTextures = [];
-                primaryContent = { name, importNodes: [{ name, parent: -1 }], groups: [group], partCounts: [1], root };
-                applySplatUi();   // includes refreshSceneGraph
-            };
-            const data = await (await loadSplatLoader()).loadSplats(model, {
-                signal: imports.signal, onProgress: f => showProgress(t('status.loadingSplats'), f),
-                onBegin: d => { try { build(d); } catch (err) { buildError = err; imports.abort(); } },
-                onLoaded: (count, sh) => splat?.setLoaded(count, sh),
-                maxShDegree: SPLATS.shDegree, shBudget: SPLATS.shBudgetMB * 2 ** 20, maxBinding, shared: true,
-            });
-            if (!data.count) throw new Error(t('status.noSplats'));
-            if (!splat) build(data);
-            splat.finish(data);
-            // final bounds: centre again on the robust box – the camera moves along, nothing jumps
-            const bbox = splat.geometry.boundingBox.clone().applyMatrix4(splat.matrix);
-            const delta = bbox.getCenter(new THREE.Vector3()).sub(center);
-            root.position.sub(delta);
-            root.updateMatrixWorld(true);
-            camera.position.sub(delta);
-            controls.target.sub(delta);
-            if (flight) { flight.fromPos.sub(delta); flight.fromTarget.sub(delta); flight.toPos.sub(delta); flight.toTarget.sub(delta); }
-            controls.update();
-            root.userData.centerOffset = root.position.clone();
-            root.userData.unmovedBox = bbox.clone().translate(root.position);
-            environment.groundY = bbox.min.y + root.position.y;
-            updateSceneExtent();
-            // camera: inside a room → on the free spot in it, otherwise fit (bounds were an estimate while
-            // loading) – only if the user did not take the camera meanwhile; then circle slowly.
-            // A scan around the camera (room, outdoor capture) is the environment: not selected by clicks, added models
-            // are placed into it (scanSpotFor)
-            const analysis = analyzeSplatScene(splat);
-            splat.userData.environment = !!(analysis.indoor || splat.data.unbounded);
-            // object splats (smoke, a figure) relit as a volume from the start – lights and HDRI act on them (user, Oct. 2026);
-            // scans of rooms / outdoor captures keep their captured light
-            if (!splat.userData.environment) {
-                splat.setLook({ mode: 'volume' });
-                splatOpacity.markDirty();
-                // the ground where the splats start from below: the robust box leaves out the lowest 0.5 % – a smoke splat's
-                // thin funnel reached 60 cm through the floor (a scanned room keeps its own floor)
-                const lowest = splat.lowestVisible();
-                if (lowest !== null) {
-                    environment.groundY = lowest;
-                    updateSceneExtent();
-                }
-            }
-            const room = streamFit.active ? analysis : null;
-            if (room?.indoor) {
-                const lookAt = room.eye.clone().addScaledVector(room.direction, Math.max(room.clearance * 0.3, room.size * 0.002));
-                if (viewAngle(camera) < 70) setViewAngle(camera, 70);   // inside a room: wider view
-                camera.near = room.size * 0.0002;
-                camera.far = room.size * 20;
-                camera.updateProjectionMatrix();
-                cancelFlight();
-                flight = { t0: performance.now(), duration: 1200, quiet: true, fromPos: camera.position.clone(), fromTarget: controls.target.clone(), toPos: room.eye, toTarget: lookAt };
-            } else if (room) fitCamera(root.userData.unmovedBox);
-            if (room) debugLog(`[Splats] camera ${room.indoor ? 'inside (room)' : splat.data.unbounded ? 'around the core (outdoor capture)' : 'outside (object)'}`);
-            const period = room && SPLATS.autoRotate?.[room.indoor ? 'indoor' : 'object'];
-            if (period > 0) Object.assign(splatSpin, { active: true, period, last: 0 });
-            streamFit.active = false;
-            hideProgress();
-            // opened while in HQ: the volume could not be baked during the streaming load (setViewMode came too early) –
-            // without it the path traced image had no splats and the raster overlay stopped once the image was done
-            if (viewMode === 'hq') prepareSplatVolume();
-            setupGUI();
-            qualityController?.enable(false);
-            assetsWindow.refresh();
-            debugLog(`[Splats] ${model.name}: ${data.count} splats (${data.format}), SH coefficients ${data.shCoeffs}/${data.fileShCoeffs}`);
-            flashProgress(t('status.splatsLoaded', { count: formatCount(data.count) }), 4000);   // progress display bottom left
-        } catch (err) {
-            streamFit.active = false;
-            hideProgress();
-            if (buildError) err = buildError;
-            if (err.name === 'AbortError') debugLog('[Load] aborted:', model.name);
-            else showError(err, { name: model.name });
-            if (root === rootGroup) clearModel(); else disposeRoot(root);
-            if (!rootGroup) { primaryContent = null; refreshSceneGraph(); setViewMode(viewMode); }
-        }
-    }
 
     // --- GUI (set up once) ---
     // the path tracer's settings by name – the settings window binds to these (ui/setup-gui.js); the same names would go
@@ -6587,6 +4190,59 @@ export async function createPlayer(options = {}) {
         }
     }
     let qualityController = null;
+
+    // what an import asks and tells (engine/import-notices.js)
+    const {
+        satNotice, importLimits, showLimitError, confirmLargeModel, formatCount, importNotices, guardedLoad,
+    } = createImportNotices({
+        choiceDialog, displayName, deviceMemoryText, flashStatus, showNotice, tessellated, settings,
+        get qualityController() { return qualityController; },
+    });
+
+    // extent of a model, first view, objects hidden with it (engine/model-bounds.js)
+    const {
+        modelBox, boundsWithoutStray, fitCamera, firstViewDirection, hiddenByFile, lowestPoint, TOP_VIEW, hideFromFile,
+        hideStray, cadLoaded, DEFAULT_VIEW,
+    } = createModelBounds({
+        camera, controls, cancelFlight: (...args) => cancelFlight(...args), sceneGraph, showNotice, displayName, pathTracing, updateHighlight, loadRender,
+        get flight() { return flight; }, set flight(value) { flight = value; },
+        get studioScene() { return studioScene; },
+    });
+
+    // moving the camera: saved views, flights, framing (engine/camera-flight.js)
+    const {
+        cancelFlight, setCameraRoll, frameFit, flyToView, flyToDirection, frameObject, activateCamera, captureView,
+        setCameraViews, samePose, orbitCamera, flyToPoint, rollFromUp, followCameraTrack, updateFlight, updateOrthoView,
+        applyCameraRoll, updateCameraDirty,
+    } = createCameraFlight({
+        sceneGraph, viewEntry, history, clipAnims, toUi, environment, roundMm, camera, controls, pathTracing, dof, tone,
+        toneMappingKey, lens, cameraViews, FREE_CAMERA, refreshSceneGraph, splatSpin, streamFit, applyViewLook, modelBox,
+        slicer,
+        get activeView() { return activeView; }, set activeView(value) { activeView = value; },
+        get freePose() { return freePose; }, set freePose(value) { freePose = value; },
+        get selection() { return selection; },
+        get trackShown() { return trackShown; }, set trackShown(value) { trackShown = value; },
+        get flight() { return flight; }, set flight(value) { flight = value; },
+        get clipNear() { return clipNear; }, set clipNear(value) { clipNear = value; },
+    });
+
+    // lamps, cameras, environment a file brings along (engine/imported-scene.js)
+    const {
+        resetFromFile, addImportedViews, addImportedLights, ownLightOnly, applyImportedEnvironment, applyImportedRender,
+    } = createImportedScene({
+        camera, rollFromUp, TONE_MAPPINGS, roundMm, cameraViews, setCameraViews, flashStatus, dirLight1, dirLight2,
+        lightsGroup, sceneLights, lightNameOf, rememberLightDirection, fitLocalShadow, ambientLight, setSceneLights,
+        fitShadows, lightCenter, lightsChanged, dof, applyViewLook, environment, scene, showStatus, toUi, showProperties,
+        pathTracing,
+        get cameraViewSeq() { return cameraViewSeq; }, set cameraViewSeq(value) { cameraViewSeq = value; },
+        get lightSize() { return lightSize; },
+        get shadowsOn() { return shadowsOn; },
+        get activeView() { return activeView; },
+        get freePose() { return freePose; },
+        get selection() { return selection; },
+        get assetsWindow() { return assetsWindow; },
+        get updateAssetsTool() { return updateAssetsTool; },
+    });
     function setupGUI() {
         if (!setup || qualityController) return;
         const { buildAbout, kiSettings, buildSetupSections } = uiModules.setupModules;
@@ -6634,10 +4290,10 @@ export async function createPlayer(options = {}) {
         setModel: source => { model = source; },
         getRoot: () => rootGroup,
         openingScene: () => !!sceneOpening,
-        guarded: guardedLoad,
-        loadModel,
-        retessellateParts,
-        loadExtra: loadExtraModel,
+        guarded: (...args) => guardedLoad(...args),
+        loadModel: (...args) => loadModel(...args),
+        retessellateParts: () => retessellateParts(),
+        loadExtra: (...args) => loadExtraModel(...args),
         turn: withImportTurn,
         abortImport: () => { if (importRunning(player)) stepModule?.abortStepImport(); },   // the page's workers – only for this player's import
         onStart: () => wake('load'),
@@ -6680,146 +4336,6 @@ export async function createPlayer(options = {}) {
         if (source.type === 'splat') return openModel(source);
         return imports.add(source, options);
     }
-    async function loadExtraModel(source, { sceneIndex, placement: savedPlacement } = {}) {
-        const id = ++extraSeq, prefix = `x${id}:`;
-        // unique name in the Scene Graph: the same file twice → "name (2)", "name (3)" …
-        const base = source.name.replace(/\.[^.]+$/, '');
-        const taken = new Set([primaryContent?.name, ...extraModels.map(x => x.name)]);
-        let name = base;
-        for (let n = 2; taken.has(name); n++) name = `${base} (${n})`;
-        const root = new THREE.Group();
-        root.name = name;
-        root.userData.modelRoot = true;   // explosion per model
-        try {
-            stopAnimation();   // live puppet out of the scene (placement, material counts)
-            showProgress(t('status.loadingFile'));
-            const signal = imports.signal;
-            let result, plan = null;
-            if (source.type === 'step') {
-                const content = await readCadContent(source, signal);
-                result = await tessellateCad(content, settings.meshQuality, showProgress, {
-                    bvh: pathTracing.supported, instancing: IMPORT.instancing, onPlan: p => { plan = p; }, limits: { auto: true, ...importLimits() },
-                });
-                if (source.extras) await mergeCadExtras(result, source.extras);   // a drawing (cad/)
-            } else {
-                if (!source.main) {
-                    const res = await fetch(source.url, { signal });
-                    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                    source.main = await res.blob();
-                }
-                result = await (meshModule ?? await loadMeshImporter()).importMeshFile(source, { renderer, materialManager, onStatus: showProgress, bvh: pathTracing.supported, checkSize: confirmLargeModel });
-                importNotices(result, name);
-            }
-            const { geometries, meshes, nodes } = result;
-            if (result.volumes?.length) await ensureGridVolumes();
-            const groups = nodes.map(n => { const g = new THREE.Group(); g.name = n.name; if (n.ifc) g.userData.ifc = n.ifc; return g; });
-            root.userData.bim = result.bim || null;   // IFC: property lookups (worker stays open)
-            root.userData.ifcOrigin = result.bim?.origin || null;
-            nodes.forEach((n, i) => (n.parent >= 0 ? groups[n.parent] : root).add(groups[i]));
-            const threeGeometries = [], meshList = [], partCounts = new Array(nodes.length).fill(0), counted = new Set();
-            const bbox = new THREE.Box3(), box = new THREE.Box3();
-            for (const m of meshes) {
-                const geometry = threeGeometries[m.geometry] ??= makeGeometry(geometries[m.geometry]);
-                const entry = m.materialId ? materialManager.get(m.materialId) : materialManager.forStepColor(m.color);
-                const mesh = importMesh(m, geometry, entry.material);
-                mesh.userData.key = prefix + m.key;
-                mesh.userData.defaultMaterialId = entry.def.id;
-                mesh.userData.extra = id;
-                if (plan) mesh.userData.closedSolid = !plan.solids[plan.instances[m.instance]?.solid]?.surface;
-                mesh.matrixAutoUpdate = false;
-                mesh.matrix.fromArray(m.matrix);
-                mesh.castShadow = mesh.receiveShadow = true;
-                if (m.name) mesh.name = m.name;
-                if (m.curves) addHair(mesh);
-                (groups[m.node] || root).add(mesh);
-                bbox.union(box.copy(localBox(mesh)).applyMatrix4(mesh.matrix));
-                meshList.push(mesh);
-                if (m.node >= 0 && !counted.has(m.countId ?? m.instance)) { counted.add(m.countId ?? m.instance); partCounts[m.node] += m.copies || 1; }
-                startFade(mesh);
-            }
-            if (result.volumes?.length) bbox.union(volumeBounds(result.volumes));
-            if (result.cad) {
-                await addCadAnnotations(result.cad, groups, root, partCounts);
-                const b = result.cad.extras.bounds;
-                if (b) bbox.union(new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
-            }
-            if (bbox.isEmpty()) throw new Error(t('status.noFaces'));
-            const fileHidden = hiddenByFile(meshes);
-            const stray = boundsWithoutStray(meshList, fileHidden);   // stray objects: out of the bounds, hidden (see loadModel)
-            if (stray.stray.size || stray.skipped) bbox.copy(stray.box).union(volumeBounds(result.volumes));
-            const shown = (_, i) => !stray.stray.has(i) && !stray.skipped?.has(i);
-            if (result.animation) addAnimation(new ModelAnimation(result.animation, meshList, root), id);
-            // the model itself is centred on its own bounding box like the main model (as if loaded alone – its
-            // zero point and position fields stay untouched); a placement group around it puts it to the right of
-            // the existing models (as seen from the camera) on the ground – computed from their unmoved
-            // layout, so later moves of other models do not shift it
-            root.position.copy(bbox.getCenter(new THREE.Vector3())).negate();
-            root.userData.centerOffset = root.position.clone();
-            const centred = bbox.clone().translate(root.position);
-            const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).setY(0);
-            if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
-            right.normalize();
-            const along = (box, dir) => {   // min/max of a box along a horizontal direction
-                const d = [box.min.x, box.max.x].flatMap(x => [box.min.z, box.max.z].map(z => x * dir.x + z * dir.z));
-                return [Math.min(...d), Math.max(...d)];
-            };
-            const placed = [rootGroup?.userData.unmovedBox, ...extraModels.map(x => x.unmovedBox)].filter(Boolean);
-            const placement = new THREE.Vector3();
-            if (placed.length) {
-                const [, oldMax] = placed.map(b => along(b, right)).reduce((a, b) => [Math.min(a[0], b[0]), Math.max(a[1], b[1])]);
-                const [newMin, newMax] = along(centred, right);
-                const gap = Math.max(...placed.map(b => { const [lo, hi] = along(b, right); return hi - lo; }), newMax - newMin) * 0.15;
-                placement.copy(right).multiplyScalar(oldMax + gap - newMin);
-            }
-            placement.y = environment.groundY - (lowestPoint(meshList.filter(shown), bbox.min.y) + root.position.y);   // on the ground
-            // IFC next to IFC: several files of one project (architecture, structure, MEP) share their coordinates →
-            // placed exactly where they belong relative to the first IFC model instead of beside it
-            const ref = root.userData.ifcOrigin && ifcReference();
-            if (ref) placement.copy(ref.position).add(new THREE.Vector3(...ref.origin).sub(new THREE.Vector3(...root.userData.ifcOrigin)).multiplyScalar(1000)).sub(root.position);
-            // into a splat scene: in front of what the camera looks at – the first scanned point on the line camera → orbit
-            // centre, moved towards the camera by the model's size (the orbit centre often lies inside an object), on the
-            // scanned floor below (ray down against the splats)
-            if (splatMesh?.userData.environment && !ref) {
-                const spot = scanSpotFor(centred);
-                placement.set(spot.x, spot.y - (lowestPoint(meshList.filter(shown), bbox.min.y) + root.position.y), spot.z);
-            }
-            if (savedPlacement) placement.fromArray(savedPlacement);   // from the scene file
-            root.userData.base = { nodes: nodes.length, meshes: meshList.length };   // instances are appended after (duplicate.js)
-            const holder = new THREE.Group();
-            holder.name = 'Placement';
-            holder.position.copy(placement);
-            holder.add(root);
-            const unmovedBox = centred.clone().translate(placement);
-            slicer.group.add(holder);
-            holder.updateMatrixWorld(true);
-            addImportedViews(result.cameras, root, bbox.getCenter(new THREE.Vector3()));
-            addImportedLights(result.lights, root, bbox.getCenter(new THREE.Vector3()), bbox.getSize(new THREE.Vector3()).length() * new THREE.Vector3().setFromMatrixScale(root.matrixWorld).x).catch(err => console.warn('[Lights] import failed', err));
-            if (result.volumes?.length) placeVolumes(result.volumes, root, groups, partCounts);   // smoke, clouds, fire of the model
-            const size = source.file?.size ?? source.main?.size ?? null;
-            extraModels.push({ id, name, source, size, sceneIndex, missingTextures: result.missing || [], root, holder, unmovedBox, meshes: meshList, nodeGroups: groups,
-                content: { name, importNodes: nodes, groups, partCounts, root, id, warn: (result.missing || []).length } });
-            updateSceneExtent();   // floor/dome/shadows for all models
-            refreshSceneGraph();
-            if (fileHidden.size) hideFromFile(meshList, fileHidden);
-            if (stray.stray.size) hideStray(meshList, stray.stray, { name, size: stray.size });
-            if (result.cad) cadLoaded(result.cad, prefix, name);
-            exploder.refresh();   // exploded: the new model explodes too
-            invalidatePathTracing();
-            updatePathTracingScene();
-            contactShadow.markDirty();
-            updateSplatMix();
-            frameObject(splatMesh?.userData.environment ? holder : slicer.group);   // in a scan: the new model (framing the scan left the room)
-            finishProgress();
-            flashStatus(t('status.modelAdded', { name }), 3000);
-        } catch (err) {
-            hideProgress();
-            disposeRoot(root);
-            if (err.name === 'AbortError') return;
-            if (err instanceof MissingFilesError || source.incomplete) { registerIncomplete(source, err, sceneIndex); return; }
-            if (err instanceof ImportLimitError) { console.error(err); showStatus(t('status.modelTooLarge', { triangles: formatCount(err.triangles), limit: formatCount(err.limit), quality: t(`tessellation.quality.${err.quality}`) })); }
-            else showError(err, { name });
-        }
-    }
     // first loaded IFC model (main model first): its root position (in the models' space) + its shift to the origin
     function ifcReference() {
         if (rootGroup?.userData.ifcOrigin) return { root: rootGroup, position: rootGroup.position.clone(), origin: rootGroup.userData.ifcOrigin };
@@ -6827,28 +4343,6 @@ export async function createPlayer(options = {}) {
         return x ? { root: x.root, position: x.holder.position.clone().add(x.root.position), origin: x.root.userData.ifcOrigin } : null;
     }
     /** Remove one additional model (id) or all (no id) */
-    function removeExtraModels(id) {
-        const remove = extraModels.filter(x => id === undefined || x.id === id);
-        if (!remove.length) return;
-        for (const x of remove) {
-            removeAnimations(x.id);
-            if (gridVolumes.volumesOf(x.root).length) gridVolumes.set([], x.root);
-            disposeRoot(x.root);
-            x.holder?.removeFromParent();
-            extraModels.splice(extraModels.indexOf(x), 1);
-        }
-        if (id === undefined) return;   // part of clearing the whole model
-        updateSplatMix();
-        updateSceneExtent();
-        // undo steps refer to meshes by index – after removing they would hit the wrong ones
-        history.clear();
-        if (selection && extraOf(selection) === id) sceneGraph.select(null);
-        refreshSceneGraph();
-        exploder.refresh();
-        invalidatePathTracing();
-        updatePathTracingScene();
-        contactShadow.markDirty();
-    }
     /**
      * Remove the main model. Additional models: the first one becomes the new main model, the others are
      * added again – reloaded from their files (their changes in the viewer are lost).
@@ -6944,184 +4438,10 @@ export async function createPlayer(options = {}) {
     // "Save as": the browser's save dialog (File System Access API – Chrome/Edge) with the name of the last
     // opened/saved scene file as suggestion; other browsers (Firefox, Safari) download the file as before.
     let sceneFileName = null;   // last opened/saved scene file (suggestion in the dialog)
-    async function saveScene({ event = true } = {}) {
-        // BIM (IFC loaded or issues open): one .bcfzip with the issues and the scene
-        if (bimActive()) {
-            const { format } = await loadBcf();
-            try { await saveBcf(bcfPanel.doc ?? { version: '2.1', project: null, topics: [], name: null }, format); } catch (err) { if (err?.name !== 'AbortError') console.error(err); }
-            return;
-        }
-        // without any model: a studio (environment, lights, cameras, picture) – saved if it has something of its own
-        const studio = (!model || !rootGroup) && !missingModels.length;
-        if (studio && !cameraViews.length && !sceneLights().some(l => l.userData.rindr?.fixed) && !environment.hdri) { showStatus(t('status.loadModelFirst')); return; }
-        const state = captureState(sceneStateContext);
-        const json = JSON.stringify(state, null, 1);
-        const firstName = state.models[0]?.file?.name || model?.name || (studio ? 'studio' : 'scene');
-        const suggested = sceneFileName || firstName.replace(/\.[^.]+$/, '') + '.scene.json';
-        // the host page keeps the scene itself (PIM – notes/player.md stage 4): 'rindr-save' cancelled = taken over, no file
-        if (event && !emit('save', { scene: state, json, name: suggested, package: () => scenePackage(state, suggested) }, { cancelable: true })) return;
-        if (window.showSaveFilePicker) {
-            let handle;
-            try {
-                handle = await window.showSaveFilePicker({
-                    suggestedName: suggested,
-                    types: [{ description: t('viewer.sceneFileType'), accept: { 'application/json': ['.json'] } }],
-                });
-            } catch (err) {
-                if (err.name === 'AbortError') return;   // dialog cancelled
-                console.warn('[Scene] save dialog not available, downloading instead:', err);
-            }
-            if (handle) {
-                try {
-                    const writable = await handle.createWritable();
-                    await writable.write(json);
-                    await writable.close();
-                    sceneFileName = handle.name;
-                    flashStatus(t('status.sceneSaved', { name: handle.name }), 3000);
-                } catch (err) {
-                    showError(err, { title: t('status.sceneSaveErrorTitle') });
-                }
-                return;
-            }
-        }
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-        a.download = suggested;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    }
 
     // the name of exports (image, GLB): the scene file's or the main model's
     function exportName() {
         return sceneFileName?.replace(/\.scene\.json$|\.json$/i, '') || model?.name.replace(/\.[^.]+$/, '') || 'rindr';
-    }
-
-    // GLB export (glb-export.js – notes/mesh-import.md "GLB export"): the visible models with their materials as one glTF
-    // binary, in metres; the code is loaded with the first export. → { file: File, warnings }
-    async function buildGlb({ camera: withCamera = false } = {}) {
-        const models = runtimeModels();
-        if (!models.length) throw Object.assign(new Error(t('status.loadModelFirst')), { code: 'no-model' });
-        const { exportGlb } = await import('./glb-export.js');
-        const name = exportName();
-        const { file, warnings } = await exportGlb({
-            models: models.map(rm => ({ root: rm.root, name: displayName(rm.file?.name) || rm.root.name, volumes: gridVolumes.volumesOf(rm.root).length, splats: rm.main && !!splatMesh,
-                animated: !!animations.find(a => a.owner === (rm.main ? 'main' : rm.id))?.anim.clips?.length })),
-            camera: withCamera ? camera : null,
-        });
-        return { file: new File([file], `${name}.glb`, { type: 'model/gltf-binary' }), warnings };
-    }
-    // the toolbar's export: 'rindr-export' (cancelled = the host page takes the file), otherwise a download; what glTF could
-    // not hold as a notice
-    let glbBusy = false;
-    async function exportGlbFile() {
-        if (!rootGroup && !extraModels.length) { showStatus(t('status.loadModelFirst')); return; }
-        if (imports.loading) { flashStatus(t('status.busyLoading')); return; }
-        if (glbBusy) return;
-        glbBusy = true;
-        showStatus(t('status.exportingGlb'));
-        try {
-            const { file, warnings } = await buildGlb();
-            if (emit('export', { file, name: file.name, format: 'glb', warnings }, { cancelable: true })) toUi.download(file);
-            const size = file.size >= 2 ** 20 ? formatBytes(file.size, getLocale()) : `${Math.max(1, Math.round(file.size / 1024)).toLocaleString(getLocale())} KB`;
-            flashStatus(t('status.glbExported', { name: file.name, size }), 3000);
-            if (warnings.length) showNotice({ id: 'glb-export', icon: 'info', title: t('glb.warnings.title'), message: glbWarningText(warnings), timeout: 20000 });
-        } catch (err) {
-            showError(err, { title: t('glb.errorTitle') });
-        } finally {
-            glbBusy = false;
-        }
-    }
-    // the warnings as lines: what – which materials/parts (a few names)
-    function glbWarningText(warnings) {
-        return warnings.map(w => {
-            const names = w.names?.length ? `: ${w.names.slice(0, 4).join(', ')}${w.names.length > 4 ? ` (+${w.names.length - 4})` : ''}` : '';
-            return `• ${t(`glb.warnings.${w.code}`)}${names}`;
-        }).join('\n');
-    }
-
-    // The scene with its files in one zip (stage 4 – the host page's 'rindr-save' / getPackage(), load({ package })): the scene
-    // JSON, every model's file (with the files handed in with it; a .gltf fetched by URL: its buffers and images) and the
-    // HDRI when it is a file
-    async function scenePackage(state = captureState(sceneStateContext), name = null) {
-        const files = await sceneFileBlobs(state);
-        const sceneName = name || `${(state.models[0]?.file?.name || 'scene').replace(/\.[^.]+$/, '')}.scene.json`;
-        const entries = [{ name: sceneName, data: new TextEncoder().encode(JSON.stringify(state, null, 1)) }];
-        for (const [path, blob] of files) entries.push({ name: path, data: new Uint8Array(await blob.arrayBuffer()) });
-        const { zipStore } = await import('./zip.js');
-        return new Blob([zipStore(entries)], { type: 'application/zip' });
-    }
-    // every file the scene needs, by path: each model's file (with the files handed in with it; one loaded from an
-    // address fetched – a .gltf with its buffers and images) and the HDRI when it is a file
-    async function sceneFileBlobs(state, signal = undefined) {
-        const fetchBlob = async url => { const res = await fetch(url, { signal }); if (!res.ok) throw new Error(`${url.split('/').pop()}: HTTP ${res.status}`); return res.blob(); };
-        const files = new Map();
-        const add = (path, blob) => { if (blob && !files.has(path)) files.set(path, blob); };
-        for (const rm of runtimeModels()) {
-            const src = rm.source || {};
-            const main = src.file ?? src.main ?? (src.content != null ? new Blob([src.content]) : null) ?? (src.url ? await fetchBlob(src.url) : null);
-            add(src.name, main);
-            for (const f of src.files || []) add(f.path, f.file);
-            if (main && src.url && !src.main && /\.gltf$/i.test(src.name)) {
-                const json = JSON.parse(await main.text());
-                for (const uri of [...(json.buffers || []), ...(json.images || [])].map(x => x.uri).filter(u => u && !u.startsWith('data:'))) {
-                    add(decodeURIComponent(uri), await fetchBlob(new URL(uri, src.url).href));
-                }
-            }
-        }
-        const hdri = state.environment?.hdri;
-        if (hdri && !environment.customName(hdri)) add(hdri, await fetchBlob(environment.hdriUrls[hdri] || `${ASSET_BASE}hdr/${encodeURIComponent(hdri)}`).catch(() => null));
-        return files;
-    }
-    // a package (scenePackage) → the scene and its files
-    async function unpackScene(blob) {
-        const { readZip } = await import('./splat/splat-formats.js');
-        const entries = readZip(await blob.arrayBuffer(), { paths: true });
-        let state = null;
-        const files = [];
-        for (const [path, read] of entries) {
-            const data = await read();
-            if (!state && /\.json$/i.test(path)) {
-                try { const json = JSON.parse(new TextDecoder().decode(data)); if (json?.format === SCENE_FORMAT) { state = json; continue; } } catch { /* another JSON file */ }
-            }
-            files.push({ path, file: new File([data], path.split('/').pop()) });
-        }
-        if (!state) throw new Error('No RINDR scene in the package');
-        return { state, files };
-    }
-
-    async function restoreScene(state, { force = false } = {}) {
-        try {
-            if (imports.loading) await imports.done;
-            if (!force && (!matchesModel(state, model) || !rootGroup)) {
-                pendingState = state;
-                showStatus(t('status.sceneBelongsTo', { name: state.model?.name }));
-                return;
-            }
-            showProgress(t('status.restoringScene'));
-            const warnings = await applyState(sceneStateContext, state);
-            history.clear();   // scene completely replaced
-            hideProgress();
-            if (warnings.length) { console.warn('[Scene]', warnings); showStatus(warnings.join(' · ')); }
-            else hideStatus();
-        } catch (err) {
-            hideProgress();
-            showError(err, { title: t('status.sceneErrorTitle') });
-        }
-    }
-
-    // JSON file (scene or materials) from drop/file picker
-    async function openJsonFile(file) {
-        let json;
-        try { json = JSON.parse(await file.text()); }
-        catch { showStatus(t('status.invalidJson', { name: file.name })); return null; }
-        if (json?.format === SCENE_FORMAT) { sceneFileName = file.name; return json; }   // suggestion for "save as"
-        if (json?.format === 'step-viewer-materials') {
-            const entries = materialManager.fromJSON(json);
-            if (entries[0]) toUi.openMaterial(entries[0].def.id, 'scene');
-            return null;
-        }
-        showStatus(t('status.notSceneOrMaterials', { name: file.name }));
-        return null;
     }
 
     // --- Open files via drag & drop into the window ---
@@ -7134,73 +4454,193 @@ export async function createPlayer(options = {}) {
     const MAIN_EXTENSIONS = [...STEP_EXTENSIONS, ...MESH_EXTENSIONS, ...SPLAT_EXTENSIONS];
     const extOf = name => name.split('.').pop().toLowerCase();
 
-    // Several model files at once: one model per main file (STEP/glTF/GLB/.fbx); textures/.bin go with every
-    // glTF/.fbx (resolved by path/name). Sorted by name.
-    function modelsFromFiles(files) {
-        // USD layers (.usd/.usda/.usdc): a scene is usually a folder of layers referencing each other – one root layer is
-        // the model, the others go with it (usd-importer.js loads the referenced ones)
-        const usdRoot = usdRootLayer(files);
-        const isMain = f => MAIN_EXTENSIONS.includes(extOf(f.path)) && (!USD_LAYER_EXTENSIONS.includes(extOf(f.path)) || f === usdRoot);
-        const mains = files.filter(isMain).sort((a, b) => a.path.localeCompare(b.path));
-        const rest = files.filter(f => !isMain(f));
-        return mains.map(main => modelFromFiles([main, ...rest])).filter(Boolean);
-    }
-    const USD_LAYER_EXTENSIONS = ['usd', 'usda', 'usdc'];
-    // pbrt (pbrt/): a scene folder holds the scene files (with WorldBegin – often several, one per camera), the files they
-    // include, PLY meshes, textures. One scene file is the model (several: the user picks one), the rest are its files – the
-    // PLY meshes are no models of their own then. null = no pbrt scene, false = cancelled.
-    async function pbrtSceneOf(files) {
-        const scenes = files.filter(f => extOf(f.path) === 'pbrt');
-        if (!scenes.length) return null;
-        const isScene = async f => {
-            const head = await f.file.slice(0, 4 << 20).text().catch(() => '');
-            return /(^|\s)WorldBegin(\s|$)/m.test(head.replace(/#[^\n]*/g, ''));
-        };
-        const roots = [];
-        for (const f of scenes) if (await isScene(f)) roots.push(f);
-        const depth = f => f.path.split('/').length;
-        const pool = (roots.length ? roots : scenes).sort((a, b) => depth(a) - depth(b) || a.path.localeCompare(b.path));
-        let main = pool[0];
-        if (roots.length > 1) {
-            const choices = pool.slice(0, 12);
-            main = await choiceDialog({
-                icon: 'info', title: t('import.pbrt.choose.title'), message: t('import.pbrt.choose.message', { count: roots.length }), list: true,
-                buttons: [...choices.map((f, i) => ({ label: f.path.split('/').pop().replace(/\.pbrt$/i, ''), value: f, kind: i ? 'secondary' : 'primary' })),
-                    { label: t('dialog.cancel'), value: null, kind: 'cancel', cancel: true }],
-            });
-            if (!main) return false;
-        }
-        return { main, files };
-    }
-    // root layer of dropped USD files: the one highest up in the folders; then the one named like its folder; then the
-    // largest (a stage file next to component layers)
-    function usdRootLayer(files) {
-        const layers = files.filter(f => USD_LAYER_EXTENSIONS.includes(extOf(f.path)));
-        if (!layers.length) return null;
-        const depth = f => f.path.split('/').length;
-        const stem = p => p.split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
-        const folderNamed = f => { const parts = f.path.split('/'); return parts.length > 1 && stem(f.path) === parts[parts.length - 2].toLowerCase(); };
-        return layers.sort((a, b) => depth(a) - depth(b) || Number(folderNamed(b)) - Number(folderNamed(a)) || (b.file.size || 0) - (a.file.size || 0))[0];
-    }
-    function modelFromFiles(files) {
-        // main file: STEP before glTF/GLB before .fbx; the rest (textures, .bin) is passed along
-        const main = MAIN_EXTENSIONS.map(ext => files.find(f => extOf(f.path) === ext)).find(Boolean);
-        // USD: the root layer chosen above (modelsFromFiles passes it first), not just any layer of the folder
-        if (main && USD_LAYER_EXTENSIONS.includes(extOf(main.path)) && USD_LAYER_EXTENSIONS.includes(extOf(files[0].path))) return modelFromFilesWith(files[0], files);
-        if (!main) return null;
-        return modelFromFilesWith(main, files);
-    }
-    function modelFromFilesWith(main, files) {
-        const name = main.path.split('/').pop();
-        if (STEP_EXTENSIONS.includes(extOf(name))) return { name, type: 'step', url: null, content: null, file: main.file };
-        if (SPLAT_EXTENSIONS.includes(extOf(name))) return { name, type: 'splat', main: main.file, files: [] };
-        // paths relative to the main file's folder (glTF references .bin/textures relatively)
-        const dir = main.path.includes('/') ? main.path.slice(0, main.path.lastIndexOf('/') + 1) : '';
-        return {
-            name, type: 'mesh', main: main.file,
-            files: files.filter(f => f !== main).map(f => ({ path: f.path.startsWith(dir) ? f.path.slice(dir.length) : f.path, file: f.file })),
-        };
-    }
+    // where models and textures come from, relinking (engine/relink.js)
+    const {
+        removeMissingModel, checkAssets, resolveModelSource, loadRemoteTextures, relinkFiles, replaceImportImage, assetRows,
+        remoteTextureUrls, sourceForUrl,
+    } = createRelink({
+        MAIN_EXTENSIONS, extOf, baseName, runtimeModels, sameFile, modelFromFiles: (...args) => modelFromFiles(...args),
+        hostAsset, ASSET_BASE, rebuildPathTracing, environment, has, extraModels, showProgress, hideProgress, showNotice,
+        runLoad, showStatus, flashStatus, sceneStateContext, openSceneFile, materialManager, refreshSceneGraph, pathTracing,
+        showError, confirmDialog, sceneGraph, showDropHint,
+        get missingModels() { return missingModels; }, set missingModels(value) { missingModels = value; },
+        get openedScene() { return openedScene; }, set openedScene(value) { openedScene = value; },
+        get missingHdri() { return missingHdri; }, set missingHdri(value) { missingHdri = value; },
+        get assetsWindow() { return assetsWindow; },
+        get updateAssetsTool() { return updateAssetsTool; },
+        get model() { return model; },
+        get remoteAbort() { return remoteAbort; }, set remoteAbort(value) { remoteAbort = value; },
+        get filePool() { return filePool; }, set filePool(value) { filePool = value; },
+        get rootGroup() { return rootGroup; },
+    });
+    updateAssetsTool();
+
+    // STEP, drawings, solids: tessellating, quality per part (engine/cad-loading.js)
+    const {
+        ensureStepContent, tessellateCad, solidQualities, mergeCadExtras, addCadAnnotations, releaseLargeStep,
+        retessellateParts, readCadContent,
+    } = createCadLoading({
+        settings, nodeQuality, showProgress, imports, CAD_EXTENSIONS, extOf, SAT_EXTENSIONS, satNotice, IGES_EXTENSIONS,
+        choiceDialog, displayName, importLimits, pathTracing, renderer, scene, camera, extraModels, ground, tessellated,
+        hideProgress, runLoad, invalidatePathTracing, makeGeometry, uvMapper, finishProgress, updateHighlight,
+        updatePathTracingScene, showProperties, showLimitError, showError,
+        get model() { return model; },
+        get annotationPass() { return annotationPass; }, set annotationPass(value) { annotationPass = value; },
+        get rootGroup() { return rootGroup; },
+        get currentPlan() { return currentPlan; },
+        get currentMeshes() { return currentMeshes; },
+    });
+
+    // Gaussian splats as the scene (engine/splat-scene.js)
+    const {
+        forgetSplats, loadSplatScene, scanSpotFor, updateSplatMix,
+    } = createSplatScene({
+        extraModels, viewModeBar, has, refreshSceneGraph, showProperties, splatVolume, tone, toUi, pathTracing,
+        DEFAULT_TONE_MAPPING, markShadowsDirty, splatEnv, controls, camera, environment, hideStatus, stopAnimation,
+        invalidatePathTracing, sceneGraph, clearModel: (...args) => clearModel(...args), history, exploder, materialManager,
+        showProgress, renderer, formatCount, loadRender, splatOpacity, slicer,
+        updateSceneExtent: (...args) => updateSceneExtent(...args), tessellated, fitCamera, DEFAULT_VIEW, streamFit,
+        setViewMode, imports, cancelFlight, splatSpin, hideProgress, prepareSplatVolume, setupGUI, flashProgress, showError,
+        disposeRoot: (...args) => disposeRoot(...args),
+        get splatMesh() { return splatMesh; }, set splatMesh(value) { splatMesh = value; },
+        get viewMode() { return viewMode; },
+        get model() { return model; },
+        get rootGroup() { return rootGroup; }, set rootGroup(value) { rootGroup = value; },
+        get currentMeshes() { return currentMeshes; }, set currentMeshes(value) { currentMeshes = value; },
+        get currentNodeGroups() { return currentNodeGroups; }, set currentNodeGroups(value) { currentNodeGroups = value; },
+        get currentPlan() { return currentPlan; }, set currentPlan(value) { currentPlan = value; },
+        get primaryContent() { return primaryContent; }, set primaryContent(value) { primaryContent = value; },
+        get flight() { return flight; }, set flight(value) { flight = value; },
+        get qualityController() { return qualityController; },
+        get assetsWindow() { return assetsWindow; },
+    });
+
+    // loading a model (engine/model-loading.js); in which order: engine/import-queue.js
+    const {
+        clearModel, removeExtraModels, updateSceneExtent, disposeRoot, loadModel, loadExtraModel,
+    } = createModelLoading({
+        gridSlot, renderer, pathTracing, loadRender, hairMeshes, refreshSceneGraph, showError, showStatus, clipAnims,
+        animations, updatePlaybar, finishPoseBlend, hideSkeleton, imports, preparing, liveCompileKey, compileLive,
+        extraModels, environment, shaftBounds, lens, slicer, fitShadows, displacer, wake, splatSpin, fading, forgetSplats,
+        invalidatePathTracing, tessellated, loadSplatScene, meshSourceOf, hideStatus, stopAnimation, ensureStepContent,
+        showProgress, sceneGraph, resetFromFile, history, exploder, streamFit, materialManager, makeGeometry,
+        boundsWithoutStray, fitCamera, firstViewDirection, settings, tessellateCad, solidQualities, importLimits,
+        setViewMode, confirmLargeModel, mergeCadExtras, batcher, afterPaint, addCadAnnotations, hiddenByFile,
+        addImportedViews, addImportedLights, ownLightOnly, camera, controls, replayInstances, uvMapper, lowestPoint,
+        TOP_VIEW, flyToDirection, applyImportedEnvironment, applyImportedRender, activateCamera, hideFromFile, hideStray,
+        cadLoaded, finishProgress, showNotice, formatCount, importNotices, remoteTextureUrls, loadRemoteTextures,
+        updatePathTracingScene, setupGUI, releaseLargeStep, hideProgress, showLimitError, toUi, readCadContent, ifcReference,
+        scanSpotFor, contactShadow, updateSplatMix, frameObject, flashStatus, extraOf,
+        get gridVolumes() { return gridVolumes; }, set gridVolumes(value) { gridVolumes = value; },
+        get missingModels() { return missingModels; }, set missingModels(value) { missingModels = value; },
+        get sceneChunks() { return sceneChunks; },
+        get assetsWindow() { return assetsWindow; },
+        get updateAssetsTool() { return updateAssetsTool; },
+        get skeletonView() { return skeletonView; },
+        get animPlaying() { return animPlaying; }, set animPlaying(value) { animPlaying = value; },
+        get rootGroup() { return rootGroup; }, set rootGroup(value) { rootGroup = value; },
+        get splatMesh() { return splatMesh; },
+        get currentMeshes() { return currentMeshes; }, set currentMeshes(value) { currentMeshes = value; },
+        get currentNodeGroups() { return currentNodeGroups; }, set currentNodeGroups(value) { currentNodeGroups = value; },
+        get currentPlan() { return currentPlan; }, set currentPlan(value) { currentPlan = value; },
+        get model() { return model; }, set model(value) { model = value; },
+        get qualityController() { return qualityController; },
+        get viewMode() { return viewMode; },
+        get flight() { return flight; },
+        get primaryContent() { return primaryContent; }, set primaryContent(value) { primaryContent = value; },
+        get mainSceneIndex() { return mainSceneIndex; },
+        get studioScene() { return studioScene; }, set studioScene(value) { studioScene = value; },
+        get activeView() { return activeView; },
+        get trackShown() { return trackShown; }, set trackShown(value) { trackShown = value; },
+        get selection() { return selection; },
+    });
+
+    // scene files: opening, saving, package, GLB (engine/scene-files.js)
+    const {
+        openSceneFileNow, openJsonFile, saveScene, exportGlbFile, restoreScene, openSceneUrl, keepSceneInfo, unpackScene,
+        scenePackage, buildGlb, sceneFileBlobs,
+    } = createSceneFiles({
+        hostAssetSource, CAD_EXTENSIONS, extOf, refreshSceneGraph, environment, baseName, sceneLights, cameraViews,
+        rebuildPathTracing, runtimeModels, sameFile, extraModels, checkAssets, showProgress, resolveModelSource,
+        classifyModel, hideProgress, sceneGraph, clearModel, openModel, addModel, imports, runLoad, loadBcf,
+        saveBcf: (...args) => saveBcf(...args), showStatus, sceneStateContext, emit, flashStatus, showError, exportName,
+        displayName, animations, camera, toUi, showNotice, ASSET_BASE, history, hideStatus, materialManager, hostAsset,
+        openFiles: (...args) => openFiles(...args), showDropHint,
+        get missingModels() { return missingModels; }, set missingModels(value) { missingModels = value; },
+        get missingHdri() { return missingHdri; }, set missingHdri(value) { missingHdri = value; },
+        get openedScene() { return openedScene; }, set openedScene(value) { openedScene = value; },
+        get sceneChunks() { return sceneChunks; }, set sceneChunks(value) { sceneChunks = value; },
+        get mainSceneIndex() { return mainSceneIndex; }, set mainSceneIndex(value) { mainSceneIndex = value; },
+        get studioScene() { return studioScene; }, set studioScene(value) { studioScene = value; },
+        get filePool() { return filePool; }, set filePool(value) { filePool = value; },
+        get assetsWindow() { return assetsWindow; },
+        get model() { return model; }, set model(value) { model = value; },
+        get primaryContent() { return primaryContent; }, set primaryContent(value) { primaryContent = value; },
+        get rootGroup() { return rootGroup; },
+        get bcfPanel() { return bcfPanel; },
+        get sceneFileName() { return sceneFileName; }, set sceneFileName(value) { sceneFileName = value; },
+        get gridVolumes() { return gridVolumes; },
+        get splatMesh() { return splatMesh; },
+        get pendingState() { return pendingState; }, set pendingState(value) { pendingState = value; },
+    });
+
+    // files dropped or chosen (engine/open-files.js)
+    const {
+        modelFromFiles, exportMaterialX, exportSceneLibrary, libraryAction, openFiles, importMaterialFiles, openLibraryFiles,
+        assignLibraryByName, buildSceneLibrary,
+    } = createOpenFiles({
+        MAIN_EXTENSIONS, extOf, choiceDialog, STEP_EXTENSIONS, showError, materialManager, toUi, flashStatus, APP_MODE,
+        hideProgress, materialPanel, showProgress, graphApplier, history, allModelMeshes, assignMaterial, selectionMaterials,
+        environment, showStatus, sceneHasModels, hdriError, showProperties, camera, controls, BCF_EXTENSIONS,
+        openBcfFile: (...args) => openBcfFile(...args), relinkFiles, lightApi, openJsonFile, closeBcf, openSceneFile,
+        assetRows, classifyModel, extraModels, keepSceneInfo, openModel, addModel,
+        get model() { return model; },
+        get missingHdri() { return missingHdri; }, set missingHdri(value) { missingHdri = value; },
+        get selection() { return selection; },
+        get assetsWindow() { return assetsWindow; },
+        get updateAssetsTool() { return updateAssetsTool; },
+        get rootGroup() { return rootGroup; },
+        get splatMesh() { return splatMesh; },
+        get missingModels() { return missingModels; }, set missingModels(value) { missingModels = value; },
+        get openedScene() { return openedScene; }, set openedScene(value) { openedScene = value; },
+        get sceneChunks() { return sceneChunks; }, set sceneChunks(value) { sceneChunks = value; },
+    });
+
+    // BCF issues in the scene (engine/bcf-scene.js), window: bcf/bcf-panel.js
+    const {
+        openBcfFile, applyBcfViewpoint, captureBcfViewpoint, saveBcf,
+    } = createBcfScene({
+        loadBcf, confirmDialog, updateBcfTool, flashStatus, openSceneFile, showError, runtimeModels, resolveModelSource,
+        classifyModel, imports, openModel, addModel, refreshSceneGraph, checkAssets, extraModels, ifcReference, modelBox,
+        slicer, camera, rollFromUp, flyToView, sceneGraph, shownInScene, controls, isModelEntry, exportFrame,
+        sceneStateContext,
+        get sceneFileName() { return sceneFileName; }, set sceneFileName(value) { sceneFileName = value; },
+        get filePool() { return filePool; }, set filePool(value) { filePool = value; },
+        get missingModels() { return missingModels; },
+        get rootGroup() { return rootGroup; },
+        get openedScene() { return openedScene; },
+        get selection() { return selection; },
+        get model() { return model; },
+        get bcfPanel() { return bcfPanel; },
+    });
+
+    // pictures larger than the view (engine/picture-export.js)
+    const {
+        releaseExportScale, exportImageNow, exportTarget, setMatte, renderDistributedImageNow, renderLightPassesNow,
+    } = createPictureExport({
+        canvasEl, maxExportSize, fileAspect, pathTracing, setViewMode, toUi, nextFrame, loadRender, camera, player,
+        canvasTarget, renderer, lens, tone, exportFrame, environment, contactShadow, waitForImage,
+        ensurePathTracer: (...args) => ensurePathTracer(...args), runDistributedJob, endDistributedView, controls, beamsBusy,
+        scene,
+        get renderedFrom() { return renderedFrom; }, set renderedFrom(value) { renderedFrom = value; },
+        get viewMode() { return viewMode; },
+        get renderJob() { return renderJob; }, set renderJob(value) { renderJob = value; },
+        get exportSizing() { return exportSizing; }, set exportSizing(value) { exportSizing = value; },
+        get distRender() { return distRender; }, set distRender(value) { distRender = value; },
+        get distPass() { return distPass; }, set distPass(value) { distPass = value; },
+        get renderMaster() { return renderMaster; },
+        get passMix() { return passMix; }, set passMix(value) { passMix = value; },
+    });
 
     // files dragged into the window (ui/drop.js): drop area, then openFiles – left half replaces, right half adds
     createDropArea(dom, {
@@ -7238,25 +4678,6 @@ export async function createPlayer(options = {}) {
 
     /** MaterialX files / packages among the files → new scene materials (the first opened in the panel); returns the
      *  files left over that are something else (a model dropped along) or null */
-    async function importMaterialFiles(files) {
-        let res;
-        try {
-            res = await (await import('./materialx.js')).readMaterialFiles(files);
-        } catch (err) {
-            showError(err, { title: t('materials.mtlx.importError') });
-            return null;
-        }
-        if (res.defs.length) {
-            const entries = res.defs.map(d => materialManager.create(d));
-            toUi.openMaterial(entries[0].def.id, 'scene');
-            flashStatus(t('materials.mtlx.imported', { count: entries.length }), 4000);
-        } else if (res.used.size) {
-            showError(new Error(t('materials.mtlx.noMaterial')), { title: t('materials.mtlx.importError') });
-        }
-        const left = files.filter(f => !res.used.has(f));
-        // textures of the .mtlx that it did not name stay unused – only models go on
-        return left.some(f => MAIN_EXTENSIONS.includes(extOf(f.path))) || !res.used.size ? left : null;
-    }
 
     // --- own material libraries (material-libraries.js, notes/material-library.md "Own libraries") ---
 
@@ -7268,456 +4689,41 @@ export async function createPlayer(options = {}) {
         if (files.length) openLibraryFiles(files);
     };
     host.append(libraryFileInput);
-    const isMaxLibrary = f => extOf(f.path) === 'mat';
     /** library packages and MAX material libraries among the files → own libraries; returns the files left over */
-    async function openLibraryFiles(files) {
-        const packages = [];
-        for (const f of files) if (extOf(f.path) === 'zip' && await libraries.isLibraryPackage(f.file)) packages.push(f);
-        const mats = files.filter(isMaxLibrary);
-        let last = null;
-        for (const f of packages) {
-            try {
-                last = await libraries.loadLibraryBytes(await f.file.arrayBuffer(), { persist: APP_MODE });
-                flashStatus(t('materials.libraries.loaded', { name: last.name, count: last.materials.length }), 4000);
-            } catch (err) { showError(err, { title: t('materials.libraries.loadError') }); }
-        }
-        const pictures = files.filter(f => !packages.includes(f) && !mats.includes(f));
-        for (const f of mats) {
-            try { last = await convertMaxLibrary(f, pictures) ?? last; } catch (err) { hideProgress(); showError(err, { title: t('materials.libraries.loadError') }); }
-        }
-        if (last) materialPanel?.showLibrary(`lib:${last.id}`);
-        // the pictures belonged to the .mat; only models go on
-        return files.filter(f => !packages.includes(f) && !mats.includes(f) && (!mats.length || MAIN_EXTENSIONS.includes(extOf(f.path))));
-    }
-
-    const slug = name => String(name).toLowerCase().replace(/ß/g, 'ss').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'material';
-    const uniqueId = (base, taken) => { let id = base, n = 2; while (taken.has(id)) id = `${base}-${n++}`; taken.add(id); return id; };
-    // id of a library made from a file: from its name (converting the same file again replaces it – the next revision)
-    const libraryIdFor = name => {
-        let h = 2166136261;
-        for (const c of name.toLowerCase()) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
-        return `file-${(h >>> 0).toString(36)}`;
-    };
-    // a texture's picture for a package: the original file where known, else drawn as PNG; settings as written
-    async function packagePicture(tex, original, files, pictures, prefix, key = null) {
-        const source = key ?? original ?? tex.source ?? tex;   // the same file under two textures (other tiling): once
-        if (!pictures.has(source)) {
-            let blob = original ?? null;
-            let name = (tex.name || 'texture').replace(/[\\/]/g, '_');
-            if (!blob) { blob = await textureBlob(tex); name = name.replace(/\.[^.]+$/, '') + '.png'; }
-            if (!blob) return null;
-            let path = `textures/${prefix}${name}`, n = 2;
-            while (files.has(path)) path = `textures/${prefix}${n++}_${name}`;
-            files.set(path, blob);
-            pictures.set(source, path);
-        }
-        const s = textureSettings(tex);
-        return { file: pictures.get(source), colorSpace: s.colorSpace, flipY: s.flipY, wrapS: s.wrapS, wrapT: s.wrapT, channel: s.channel, rotation: s.rotation, repeat: s.repeat, offset: s.offset, center: s.center };
-    }
-    const RENDER_KEYS = ['reliefHeight', 'uvLength', 'side', 'alphaTest', 'transparent', 'normalScale', 'bumpScale', 'vertexColors'];
-    const renderOf = r => { const o = Object.fromEntries(RENDER_KEYS.filter(k => r?.[k] != null).map(k => [k, r[k]])); return Object.keys(o).length ? o : undefined; };
 
     /** MAX material library (.mat) → own library (named like the file; the pictures among the files dropped along) */
-    async function convertMaxLibrary(f, pictures) {
-        showProgress(t('materials.libraries.converting', { name: f.path.split('/').pop() }));
-        const { readMaxLibrary } = await import('./mesh-importer.js');
-        const { createImportGraph } = await import('./material-graph.js');
-        const source = { main: f.file, name: f.path.split('/').pop(), files: pictures };
-        const res = await readMaxLibrary(source, { onStatus: (text, fr) => showProgress(text, fr) });
-        const name = source.name.replace(/\.mat$/i, '');
-        const id = libraryIdFor(name);
-        const files = new Map(), pics = new Map(), taken = new Set();
-        const materials = [];
-        for (const def of res.materials) {
-            const mat = { id: uniqueId(slug(def.name), taken), name: def.name, params: def.params };
-            const maps = {};
-            for (const [slot, tex] of Object.entries(def.render.maps)) {
-                const m = await packagePicture(tex, res.files.get(tex), files, pics, '');
-                if (m) maps[slot] = m;
-            }
-            if (Object.keys(maps).length) {
-                mat.maps = maps;
-                mat.graph = createImportGraph(def.render.maps, null, { reliefHeight: def.render.reliefHeight ?? null });
-            }
-            mat.render = renderOf(def.render);
-            materials.push(mat);
-        }
-        const revision = (libraries.getLibrary(id)?.revision ?? 0) + 1;
-        const bytes = await libraries.writeLibraryPackage({ id, name, revision, materials, files, generator: `RINDR ${__APP_VERSION__}` });
-        const lib = await libraries.loadLibraryBytes(bytes.buffer, { persist: APP_MODE });
-        hideProgress();
-        flashStatus(t('materials.libraries.converted', { name, count: materials.length, missing: res.missing.length }), 6000);
-        if (res.missing.length) debugLog('[Libraries] pictures missing:', res.missing.join(', '));
-        return lib;
-    }
 
     /** package of a library (as loaded) or of the scene's materials – the file name chosen names the library */
-    async function saveLibraryPackage(suggested, build) {
-        const desc = t('materials.libraries.fileType');
-        if (window.showSaveFilePicker) {
-            let handle;
-            try { handle = await window.showSaveFilePicker({ suggestedName: suggested, types: [{ description: desc, accept: { 'application/zip': ['.zip'] } }] }); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
-            const bytes = await build(handle.name.replace(/\.rindr-lib\.zip$|\.zip$/i, ''));
-            const w = await handle.createWritable();
-            await w.write(bytes);
-            await w.close();
-            return handle.name;
-        }
-        const { saveFile } = await import('./hdri/hdri-export.js');
-        await saveFile(await build(suggested.replace(/\.rindr-lib\.zip$/i, '')), suggested, 'application/zip', desc);
-        return suggested;
-    }
 
     /**
      * The scene's materials (STEP placeholders left out) as a library package: materials of one own library only → its
      * next revision (same id), otherwise a new library. Pictures as they came (library pictures, model files) or as PNG.
      */
-    async function buildSceneLibrary(name, { id = null, revision = 1 } = {}) {
-        const entries = materialManager.list.filter(e => e.def.source !== 'step');
-        const files = new Map(), pics = new Map(), taken = new Set();
-        const materials = [];
-        for (const entry of entries) {
-            const { def } = entry;
-            await graphApplier.settled(def.id);
-            const json = materialManager.toJSON([def.id], { textures: false }).materials[0];
-            const mat = { id: uniqueId(def.library?.material || slug(def.name), taken), name: def.name, params: json.params, graph: json.graph || undefined };
-            const maps = {};
-            for (const [slot, tex] of Object.entries(def.render?.maps || {})) {
-                if (!tex?.isTexture) continue;
-                const key = def.library?.maps?.[slot];
-                const data = key && libraries.pictureData(key);
-                const original = data ? await (await fetch(data)).blob() : null;
-                if (original && !tex.name) tex.name = key.split('/').pop();
-                const m = await packagePicture(tex, original, files, pics, '', key || null);
-                if (m) maps[slot] = m;
-            }
-            if (Object.keys(maps).length) mat.maps = maps;
-            mat.render = renderOf(def.render);
-            const preview = materialPanel?.thumbUrl(def.id, 256);
-            if (preview) {
-                try { files.set(`previews/${mat.id}.png`, await (await fetch(preview)).blob()); mat.preview = `previews/${mat.id}.png`; } catch { /* without */ }
-            }
-            materials.push(mat);
-        }
-        return libraries.writeLibraryPackage({ id: id || globalThis.crypto?.randomUUID?.() || `lib-${Date.now().toString(36)}`, name, revision, materials, files, generator: `RINDR ${__APP_VERSION__}` });
-    }
-
-    async function exportSceneLibrary() {
-        const entries = materialManager.list.filter(e => e.def.source !== 'step');
-        if (!entries.length) { flashStatus(t('materials.libraries.nothing'), 3000); return; }
-        const origins = new Set(entries.map(e => e.def.library?.id ?? null));
-        const only = origins.size === 1 && [...origins][0] ? entries[0].def.library : null;
-        const known = only && libraries.getLibrary(only.id);
-        const base = only ? { id: only.id, name: known?.name ?? only.name, revision: Math.max(known?.revision ?? 0, only.revision ?? 0) + 1 } : null;
-        const suggested = `${base?.name || model?.name.replace(/\.[^.]+$/, '') || 'RINDR'}${libraries.LIBRARY_EXTENSION}`;
-        flashStatus(t('materials.libraries.exporting'), 2000);
-        try {
-            const saved = await saveLibraryPackage(suggested, name => buildSceneLibrary(name, base ? { id: base.id, revision: base.revision } : {}));
-            if (saved) flashStatus(t('materials.libraries.exported', { name: saved }), 4000);
-        } catch (err) { showError(err, { title: t('materials.libraries.exportError') }); }
-    }
-
-    async function libraryAction(action, id) {
-        const lib = libraries.getLibrary(id);
-        if (!lib) return;
-        if (action === 'assign') return assignLibraryByName(id);
-        if (action === 'save') {
-            try {
-                const bytes = await libraries.libraryBytes(id);
-                const { saveFile } = await import('./hdri/hdri-export.js');
-                if (bytes && await saveFile(bytes, `${lib.name}${libraries.LIBRARY_EXTENSION}`, 'application/zip', t('materials.libraries.fileType'))) flashStatus(t('materials.libraries.exported', { name: `${lib.name}${libraries.LIBRARY_EXTENSION}` }), 4000);
-            } catch (err) { showError(err, { title: t('materials.libraries.exportError') }); }
-            return;
-        }
-        if (action === 'remove') {
-            const ok = await dialogs.confirmDialog({ title: t('materials.libraries.removeConfirmTitle'), message: t('materials.libraries.removeConfirm', { name: lib.name }), confirmLabel: t('materials.libraries.remove'), danger: true });
-            if (ok) await libraries.removeLibrary(id);
-        }
-    }
 
     /**
      * Every scene material whose name is a material of the library (case and copy suffixes aside – MAX scenes made with
      * that library name their materials like it) → that library material on all its parts; one undo step
      */
-    function assignLibraryByName(id) {
-        const lib = libraries.getLibrary(id);
-        if (!lib) return 0;
-        const norm = n => baseMaterialName(String(n || '')).trim().toLowerCase();
-        const byName = new Map();
-        for (const m of lib.materials) if (!byName.has(norm(m.name))) byName.set(norm(m.name), m);
-        let count = 0;
-        history.transaction(t('materials.libraries.assignUndo'), () => {
-            for (const entry of materialManager.list) {
-                const m = byName.get(norm(entry.def.name));
-                // the library's own material in its current revision stays; an older revision's copy is replaced
-                if (!m || (entry.def.libraryId === libraries.libraryPresetId(id, m.id) && entry.def.library?.revision === lib.revision)) continue;
-                const target = materialManager.fromLibrary(libraries.libraryPresetId(id, m.id));
-                if (!target) continue;
-                for (const mesh of allModelMeshes()) if (mesh.material?.userData?.materialId === entry.def.id) assignMaterial(mesh, target.def.id, { force: true, quiet: true });
-                materialManager.remove(entry.def.id);
-                count++;
-            }
-        });
-        if (materialPanel?.current && !materialManager.get(materialPanel.current)) materialPanel.current = null;
-        toUi.selectionMaterials(selectionMaterials(), { select: false });
-        toUi.tree();
-        flashStatus(count ? t('materials.libraries.assigned', { count, name: lib.name }) : t('materials.libraries.assignedNone', { name: lib.name }), 4000);
-        return count;
-    }
 
     /** a scene material as MaterialX package (.zip): saved through the browser's dialog */
-    async function exportMaterialX(id) {
-        const entry = materialManager.get(id);
-        if (!entry) return;
-        flashStatus(t('materials.mtlx.exporting'), 2000);
-        try {
-            await graphApplier.settled(id);   // the maps of its node graph baked
-            // the sphere picture of the node editor's size – rendered on request, waited for a few seconds
-            let preview = materialPanel?.thumbUrl(id, 256);
-            for (let i = 0; !preview && i < 25; i++) { await new Promise(r => setTimeout(r, 200)); preview = materialPanel?.thumbUrl(id, 256); }
-            const { exportMaterialPackage } = await import('./materialx.js');
-            const graphEnv = entry.def.graph ? await graphApplier.exportEnv(entry.def) : null;   // node graph as MaterialX nodes
-            const pkg = await exportMaterialPackage(entry, { preview, json: materialManager.toJSON([id]).materials[0], version: __APP_VERSION__, graphEnv });
-            const { saveFile } = await import('./hdri/hdri-export.js');
-            if (await saveFile(pkg.bytes, pkg.name, 'application/zip', t('materials.mtlx.fileType'))) flashStatus(t('materials.mtlx.exported', { name: pkg.name }), 4000);
-        } catch (err) {
-            showError(err, { title: t('materials.mtlx.exportError') });
-        }
-    }
 
-    const HDRI_EXTENSIONS = ['hdr', 'exr'];
     /** A dropped HDRI becomes the environment: selectable under its file name in the environment panel, an asset of the
      *  scene (asset window; a saved scene names it and asks for it again), one undo step. The scene's own missing HDRI of
      *  the same name is linked by it. */
-    async function openHdriFile(file) {
-        const before = environment.hdri, wasOn = environment.on;
-        const bgBefore = environment.background;
-        environment.on = true;
-        let ok;
-        try {
-            ok = await environment.selectFile(file);
-        } catch (err) {
-            environment.on = wasOn;
-            environment.apply();
-            console.error(`HDRI ${file.name}: ${err.message}`);
-            showStatus(t('sceneState.hdriError', { name: file.name, message: err.message }));
-            return;
-        }
-        if (!ok) return;   // another HDRI was chosen meanwhile
-        if (missingHdri?.toLowerCase() === file.name.toLowerCase()) missingHdri = null;
-        // no model yet: shown as the background, the view turnable around the camera's spot (user: "then the HDRI should be
-        // shown right away") – it stays as it is when a model follows
-        const preview = !sceneHasModels();
-        if (preview) showHdriPreview();
-        const bgAfter = environment.background;
-        const load = (name, on, bg) => {
-            environment.on = on;
-            environment.background = bg;
-            return environment.select(name).catch(err => hdriError(name, err));
-        };
-        history.record({ label: t('properties.environment.undo.hdri'), undo: () => load(before, wasOn, bgBefore), redo: () => load(file.name, true, bgAfter) });
-        toUi.tree();
-        if (selection?.kind === 'environment') showProperties();
-        assetsWindow.render();
-        updateAssetsTool();
-        flashStatus(t('status.hdriDropped', { name: file.name }), 4000);
-    }
-
-    // Environment of a render scene (pbrt – mesh-importer result.environment): its panorama becomes the HDRI, seen as the
-    // background, infinitely far (no dome, no ground shadow – the scene brings its floor), with the scene's intensity; a scene
-    // without one is lit by its own lights only (pbrt's background is black – the environment off, as in the Scene Graph)
-    // MAX studio (mesh-importer.js maxStudio): `floor` – the file's floor as shadow catcher (matte: shadows of the lights
-    // only, no colour bleeding), `backdrop` – a plain colour behind everything (the HDRI lights but is not seen), `rotation`
-    // / `mirror` of the panorama; `keep` – its HDR is missing: floor and backdrop only, RINDR's HDRI and lights stay
-    async function applyImportedEnvironment(env) {
-        Object.assign(environment, { ground: !!env.floor?.shadow, reflection: false, wet: false, dome: false, groundEnvShadow: !env.floor?.matte,
-            groundReflectBackdrop: !!(env.floor?.matte && env.backdrop) });
-        if (env.floor?.matte) environment.groundBounce = 0;
-        if (env.backdrop) environment.backdrop = { type: 'solid', colors: [env.backdrop], look: { curve: 'none', exposure: 1 } };
-        if (env.keep) {
-            environment.background = false;
-            environment.apply({ geometry: true });
-        } else {
-            Object.assign(environment, { lightBoost: 1, mirror: !!env.mirror });
-            // the scene's light is complete: RINDR's default lights and the ambient light off (still in the Scene Graph) –
-            // also when the file has no lights of its own (lit by its environment only)
-            let changed = false;
-            for (const l of [dirLight1, dirLight2, ambientLight]) if (l.parent === lightsGroup && l.visible) { l.visible = false; switchedOffByFile.add(l); changed = true; }
-            if (changed) lightsChanged();
-        }
-        if (env.keep) { /* above */ } else if (env.off) {
-            environment.on = false;
-            environment.apply({ geometry: true });
-        } else {
-            environment.on = true;
-            environment.background = env.background ?? !env.backdrop;
-            environment.intensity = env.intensity;
-            scene.environmentRotation.y = env.rotation || 0;
-            try {
-                await environment.selectFile(env.file);
-            } catch (err) {
-                console.error(`HDRI ${env.file.name}: ${err.message}`);
-                showStatus(t('sceneState.hdriError', { name: env.file.name, message: err.message }));
-            }
-            environment.apply({ geometry: true });
-        }
-        toUi.tree();
-        if (selection?.kind === 'environment') showProperties();
-        assetsWindow.render();
-        updateAssetsTool();
-    }
-
-    // path tracing settings a render scene (pbrt) needs: caustics for its solid glass, more refractions for gems – the
-    // refractions never lowered (the user may have set more); both part of the saved scene, shown in the settings
-    function applyImportedRender(render) {
-        if (render.glassShadow) pathTracing.setGlassShadow({ mode: render.glassShadow });
-        if (render.refractionBounces > pathTracing.refractionBounces) pathTracing.setRefractionBounces(render.refractionBounces);
-        toUi.settings();
-    }
 
     // models in the scene (main, added, splat scene)?
     function sceneHasModels() {
         return !!rootGroup || extraModels.length > 0 || !!splatMesh;
     }
 
-    // an HDRI in the empty scene: as the background (plain panorama), the camera a step away from its target – it sat on it
-    // (nothing to frame yet), so dragging turned nothing
-    function showHdriPreview() {
-        environment.background = true;
-        if (camera.position.distanceTo(controls.target) < 1e-6) {
-            camera.position.copy(controls.target).add(new THREE.Vector3(0, 0, 1));
-            controls.update();
-        }
-        environment.apply();
-    }
-
     /** The sample scene (public/samplescene: samplescene.json naming samplescene.usda – coarse meshes the USD import
      *  subdivides) – fetched and opened like the two files dropped together */
-    // a scene file from a URL with its models next to it (same folder, the file names the scene names) – the sample
-    // scene and <rindr-player scene="…">
-    // models: their names when known beforehand (fetched alongside the scene file)
-    async function openSceneUrl(url, { models = null, loadingText = t('status.loadingScene'), errorTitle = t('status.sceneErrorTitle') } = {}) {
-        showProgress(loadingText);
-        try {
-            const get = async href => {
-                const res = await fetch(href);
-                if (!res.ok) throw new Error(`${decodeURIComponent(new URL(href).pathname.split('/').pop())}: HTTP ${res.status}`);
-                return res.blob();
-            };
-            const jsonName = decodeURIComponent(new URL(url).pathname.split('/').pop()) || 'scene.json';
-            const modelFile = async name => ({ path: name, file: (await hostAsset(name, 'model')) ?? new File([await get(new URL(name, url).href)], name) });
-            const [json, known] = await Promise.all([get(url), models ? Promise.all(models.map(modelFile)) : null]);
-            let modelFiles = known;
-            if (!modelFiles) {
-                const state = JSON.parse(await json.text());
-                const names = [...new Set([...(state.models || []).map(m => m.file?.name), state.model?.name].filter(Boolean))];
-                modelFiles = await Promise.all(names.map(modelFile));
-            }
-            const files = [{ path: jsonName, file: new File([json], jsonName, { type: 'application/json' }) }, ...modelFiles];
-            await openFiles(files, { side: 'add' });
-        } catch (err) {
-            hideProgress();
-            showError(err, { title: errorTitle });
-            showDropHint();
-        }
-    }
     function openSampleScene() {
         return openSceneUrl(new URL(`${ASSET_BASE}samplescene/samplescene.json`, location.href).href, { models: ['samplescene.usda'], loadingText: t('status.loadingSample'), errorTitle: t('status.sampleError') });
     }
 
     /** Open dropped or picked files ({ path, file }[]): BCF, scene/material JSON, relink into the asset window, splats,
      *  models – side 'replace' (left half of the drop area) or 'add' */
-    async function openFiles(files, { side = 'add', relink = false } = {}) {
-        // own material libraries (.rindr-lib.zip) and MAX material libraries (.mat with their pictures)
-        if (files.some(f => isMaxLibrary(f) || /\.rindr-lib\.zip$/i.test(f.path) || extOf(f.path) === 'zip')) {
-            const before = files.length;
-            files = await openLibraryFiles(files);
-            if (!files.length && before) return;
-        }
-        // MaterialX (.mtlx with its textures) and material packages (.zip): into the scene's materials
-        if (files.some(f => ['mtlx', 'zip'].includes(extOf(f.path)) || /\.rindr\.json$/i.test(f.path))) {
-            files = await importMaterialFiles(files);
-            if (!files) return;
-        }
-        // BCF issues (.bcfzip): into the issue window; models dropped along with them load as usual
-        // (with RINDR's scene or IFC names in the headers it opens like a scene – the other files serve as its assets)
-        const bcfFile = files.find(f => BCF_EXTENSIONS.includes(extOf(f.path)));
-        if (bcfFile) {
-            files = files.filter(f => f !== bcfFile);
-            if (await openBcfFile(bcfFile.file, files) || !files.length) return;
-        }
-        if (relink) { relinkFiles(files); return; }
-        // IES profiles (.ies): a new IES light each (user: "dropped IES files become lights right away"; another profile
-        // for an existing light: "File…" in its panel)
-        const iesFiles = files.filter(f => extOf(f.path) === 'ies');
-        if (iesFiles.length) {
-            for (const f of iesFiles) await lightApi.openIes(f.file);
-            files = files.filter(f => !iesFiles.includes(f));
-            if (!files.length) return;
-        }
-        // HDRIs (.hdr/.exr) on their own: the environment (the first one). Dropped with a model they stay its files
-        // (textures, e.g. of a USD scene)
-        if (files.length && files.every(f => HDRI_EXTENSIONS.includes(extOf(f.path)))) {
-            if (files.length > 1) flashStatus(t('status.hdriOne', { name: files[0].path.split(/[\\/]/).pop() }), 5000);
-            openHdriFile(files[0].file);
-            return;
-        }
-        // scene/material files (.json) – with or without a model
-        const jsonFile = files.find(f => extOf(f.path) === 'json' && !/\.gltf$/i.test(f.path));
-        const state = jsonFile ? await openJsonFile(jsonFile.file) : null;
-        // a pbrt scene folder: one scene file is the model, everything else of the drop belongs to it
-        const pbrt = await pbrtSceneOf(files.filter(f => f !== jsonFile));
-        if (pbrt === false) return;   // choice cancelled
-        const models = pbrt ? [modelFromFilesWith(pbrt.main, pbrt.files)] : modelsFromFiles(files.filter(f => f !== jsonFile));
-        if (jsonFile && !models.length) {
-            // (a scene without models – a studio – with its HDRI dropped along: the files serve as its assets)
-            if (state) { closeBcf(); await openSceneFile(state, files.filter(f => f !== jsonFile)); }
-            return;
-        }
-        if (!models.length && assetRows().some(r => r.status === 'missing')) {
-            relinkFiles(files);
-            return;
-        }
-        if (!models.length) {
-            const exts = [...new Set(files.map(f => '.' + extOf(f.path)))].join(', ');
-            showStatus(t('status.unsupportedFormat', { extensions: exts }));
-            return;
-        }
-        // with a scene file: the scene is opened, the dropped files serve as its assets
-        if (state) {
-            closeBcf();
-            await openSceneFile(state, files.filter(f => f !== jsonFile));   // (load() of the host page waits for it)
-            return;
-        }
-        // Gaussian splats (.sog, .ply with splat properties): a splat scene is always the main model – one per scene
-        // (further splats of the drop are ignored). Dropped onto loaded models ("add"): the scan becomes the main model
-        // and the models are loaded again into it (prototype: their moves/material changes are not carried over);
-        // models dropped onto a splat scene are added to it.
-        const typed = await Promise.all(models.map(classifyModel));
-        const splat = typed.find(m => m.type === 'splat');
-        if (splat) {
-            closeBcf();
-            const keep = side !== 'replace' && rootGroup && !splatMesh ? [model, ...extraModels.map(x => x.source)].filter(Boolean) : [];
-            const putBack = keepSceneInfo();
-            missingModels = []; missingHdri = null; openedScene = null; sceneChunks = [];
-            if (typed.filter(m => m.type === 'splat').length > 1) flashStatus(t('status.splatsAlone'), 6000);
-            openModel(splat, { onDeclined: putBack });
-            [...keep, ...typed.filter(m => m.type !== 'splat')].forEach(m => addModel(m));
-            return;
-        }
-        models.splice(0, models.length, ...typed);
-        const putBack = keepSceneInfo();
-        if (side === 'replace' || !rootGroup) { missingModels = []; missingHdri = null; openedScene = null; sceneChunks = []; }
-        // left half "replace": everything loaded is removed, the first new model becomes the main model;
-        // otherwise (right half, or nothing loaded) every model is added next to the existing ones
-        if (rootGroup && side === 'replace') {
-            closeBcf();
-            openModel(models[0], { onDeclined: putBack });
-            models.slice(1).forEach(m => addModel(m));
-            return;
-        }
-        models.forEach(m => addModel(m));
-    }
 
     // distributed rendering (initDistributed below): master or render client
     let renderMaster = null, renderClient = null, distDisplay = null, distSection = null, distLastResult = null, distHub = null;
@@ -7729,6 +4735,29 @@ export async function createPlayer(options = {}) {
         const base = { renderLocal: true, samples: 128, bucket: 128, manager: '' };   // manager: the render manager's address
         try { return { ...base, ...JSON.parse(localStorage.getItem('rindr.distributed') || '{}') }; } catch { return base; }
     })();
+
+    // this page as master or as render client (engine/render-roles.js)
+    const {
+        jobFiles, initRenderClient, createRenderMaster, ensurePathTracer,
+    } = createRenderRoles({
+        renderer, sceneStateContext, ENGINE_PAGE, setMatte, pathTracing, distChanged, controls, endDistributedView,
+        distSettings, hidePreloader, openSceneFile, applyCameraRoll, syncViewDependents, camera, playerEl, clipAnims,
+        stopAnimation, settleAnimation, nextFrame, exportImage, sceneFileBlobs, runtimeModels, setViewMode, takeHQ,
+        splatVolume, edges, hqPending, updatePathTracingScene, graphApplier,
+        get distDisplay() { return distDisplay; }, set distDisplay(value) { distDisplay = value; },
+        get dist() { return dist; },
+        get distHub() { return distHub; }, set distHub(value) { distHub = value; },
+        get renderMaster() { return renderMaster; }, set renderMaster(value) { renderMaster = value; },
+        get passMix() { return passMix; },
+        get distJob() { return distJob; }, set distJob(value) { distJob = value; },
+        get distLastResult() { return distLastResult; }, set distLastResult(value) { distLastResult = value; },
+        get clientPage() { return clientPage; }, set clientPage(value) { clientPage = value; },
+        get filePool() { return filePool; }, set filePool(value) { filePool = value; },
+        get rootGroup() { return rootGroup; },
+        get frameRendering() { return frameRendering; }, set frameRendering(value) { frameRendering = value; },
+        get renderClient() { return renderClient; }, set renderClient(value) { renderClient = value; },
+        get viewMode() { return viewMode; },
+    });
     // Start: empty scene or ?model=<file from public/models>
     initDistributed();
     // ?engine=<session>: this page is the engine of a remote 3D window – a UI page (?remote=<session>) shows the panels and
@@ -8069,7 +5098,7 @@ export async function createPlayer(options = {}) {
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
-        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => imports.loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => imports.done, getAccelerator };
+        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, settings, runLoad, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => imports.loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => imports.done, getAccelerator };
 
     // --- Resize ---
     // device pixel ratio changed (window moved to a screen with another scaling, browser zoom): the canvas follows – it was
@@ -8664,217 +5693,12 @@ export async function createPlayer(options = {}) {
             return renderMaster;
         })());
     }
-    // the master of distributed rendering: bucket display, the hub of the clients' transports, the job's flow
-    function createRenderMaster() {
-        distDisplay = new dist.BucketDisplay(renderer);
-        distHub = dist.hubTransport();
-        renderMaster = new dist.RenderMaster(distHub, {
-            captureScene: async () => {
-                const state = captureState(sceneStateContext);
-                return { state, files: await jobFiles(state) };
-            },
-            local: {
-                // (as the engine of a remote 3D window: the render computer, seen from the interface)
-                name: t(ENGINE_PAGE ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer'),
-                renderRegion: async (region, samples, options) => {
-                    await ensurePathTracer();
-                    setMatte(options.matte ?? null);   // set for the whole pass already (renderDistributedImage)
-                    return pathTracing.renderRegion(region, samples, options);
-                },
-            },
-            onBucket: (bucket, data, final, passes) => {
-                // light passes (light-mix.js) into their textures
-                if (passes && passMix) passMix.put(bucket, passes);
-                distDisplay.put(bucket, data);
-            },
-            onChange: () => distChanged(),
-            onDone: stats => {
-                controls.enabled = true;
-                distJob?.resolve({ data: distDisplay.data, width: distDisplay.width, height: distDisplay.height });
-                distJob = null;
-                const names = [...stats.perClient].map(([id, n]) => `${id === dist.LOCAL_ID ? t(ENGINE_PAGE ? 'setup.distributed.renderComputer' : 'setup.distributed.thisComputer') : renderMaster.clients.get(id)?.name || id}: ${n}`);
-                distLastResult = renderMaster.job?.localOnly ? t('setup.distributed.doneLocal', { time: (stats.ms / 1000).toFixed(1), buckets: stats.buckets })
-                    : t('setup.distributed.done', { time: (stats.ms / 1000).toFixed(1), buckets: stats.buckets, who: names.join(' · ') });
-                distChanged();
-            },
-            // nobody can render the rest: the render ends with the error (shown by the render window), the view comes back
-            onError: (err, job) => {
-                endDistributedView();
-                distJob?.reject(job.localOnly ? err : new Error(t('setup.distributed.failed', { name: err.worker || renderMaster.hooks.local.name, message: err.message })));
-                distJob = null;
-            },
-        });
-        renderMaster.renderLocal = distSettings.renderLocal;
-        // the finished picture stays until the view changes
-        controls.addEventListener('change', () => { if (distDisplay.active && !renderMaster.running) endDistributedView(); });
-    }
     // The render manager's page (notes/distributed.md "Render manager"; distributed/manager-page.js): it brokers the render
     // nodes its program finds to the viewers that connect – the view itself is not needed
     async function initManager() {
         const { startManager } = await import('./distributed/manager-page.js');
         hidePreloader();
         await startManager({ name: t('setup.distributed.renderComputer') });   // (its panel covers the empty view)
-    }
-    // render client: a tab of this browser (BroadcastChannel) or, opened from the master's pairing link
-    // (…?render-client#pair=<offer>), a computer in the network – it shows its answer code until the master connects
-    function initRenderClient(param) {
-        const id = dist.newId();
-        const name = param || t('distributed.client.defaultName', { id });
-        const view = dist.clientView(name, dist.gpuName(renderer));
-        clientPage = true;
-        hidePreloader();   // the status page is the picture – with the answer code while pairing
-        let disconnected = false;
-        const hooks = {
-            id, name, renderer,
-            loadScene: async (state, files, keep = null) => {
-                // a client holds exactly the master's current scene: its files replace those of the previous one (appended,
-                // every render kept another copy of the model files in memory – ~150 MB each for a large assembly); the
-                // master sends only the files this client does not hold yet and names all the scene needs (keep)
-                filePool = keep ? filePool.filter(f => keep.includes(dist.fileKey(f))) : [];
-                if (!await openSceneFile(state, files, { reload: !rootGroup })) throw new Error(t('memory.cancelled'));
-                await settleMaterials();
-                controls.update();
-                applyCameraRoll();
-                syncViewDependents();
-                await ensurePathTracer();
-            },
-            renderRegion: async (region, samples, options) => {
-                await ensurePathTracer();
-                // the full image's aspect (not this tab's window): the vignette background is built for it; the picture's
-                // frame in the master's view (another aspect: its crop and film width – applyExportScale; none: as the view)
-                camera.aspect = region.fullW / region.fullH;
-                camera.zoom = options.frame?.zoom ?? 1;
-                camera.filmGauge = options.frame?.gauge ?? FILM_GAUGE;
-                camera.updateProjectionMatrix();
-                syncViewDependents();
-                // view angle beyond perspective = fisheye rays – taken over by the render loop, which a client skips
-                setFisheye(camera);
-                // plain background of a transparent image's pass (black, grey) or the scene's own again
-                setMatte(options.matte ?? null);
-                return pathTracing.renderRegion(region, samples, options);
-            },
-            onStatus: status => { if (!disconnected) view.update(status); },
-            // a whole picture of the render manager's animation job: the view at the viewer's view size (same framing –
-            // the status page stays over it), the animation at the frame's time, rendered and denoised as an export
-            renderFrame: async (frame, { signal, onProgress }) => {
-                const aborted = () => { if (signal.aborted) throw new DOMException('Render cancelled', 'AbortError'); };
-                frameRendering = true;
-                try {
-                    if (playerEl && frame.viewWidth && frame.viewHeight) {
-                        const w = `${Math.round(frame.viewWidth)}px`, h = `${Math.round(frame.viewHeight)}px`;
-                        if (playerEl.style.width !== w || playerEl.style.height !== h) {
-                            Object.assign(playerEl.style, { position: 'fixed', inset: 'auto', left: '0', top: '0', width: w, height: h });
-                            window.dispatchEvent(new Event('resize'));   // (the app's view follows the window's resize event)
-                        }
-                        // buckets rendered meanwhile set the projection and background for their picture: this view's again
-                        camera.aspect = frame.viewWidth / frame.viewHeight;
-                        camera.zoom = 1;
-                        camera.filmGauge = FILM_GAUGE;
-                        camera.updateProjectionMatrix();
-                        syncViewDependents();
-                        pathTracing.updateCamera();
-                    }
-                    setMatte(null);
-                    if (frame.time != null && clipAnims().length) {
-                        stopAnimation();
-                        if (frame.clip != null) clipAnims()[0]?.anim.setClip(frame.clip);
-                        clipAnims().forEach(a => a.anim.setTime(frame.time));
-                        settleAnimation();
-                    }
-                    await nextFrame(); await nextFrame();
-                    aborted();
-                    const transparent = frame.format === 'png' && !!frame.transparent;
-                    // the picture's pixels as the viewer asked (not this computer's display scaling) – its frame in this view of
-                    // the viewer's view size as there
-                    const size = frame.width && frame.height ? { width: frame.width, height: frame.height } : frame.scale || 1;
-                    const out = await exportImage(transparent, (text, p) => onProgress?.(p), () => !signal.aborted, size, frame.samples || 0);
-                    aborted();
-                    if (out instanceof Blob) return out;
-                    return await new Promise((resolve, reject) => out.toBlob(b => (b ? resolve(b) : reject(new Error('encode'))),
-                        frame.format === 'jpg' ? 'image/jpeg' : 'image/png', IMAGE_EXPORT.jpegQuality));
-                } finally {
-                    frameRendering = false;
-                }
-            },
-        };
-        // a render node in a window of RINDR-Render.exe (--node): the viewers in the network pair through the programs –
-        // offers from its program answered here; one viewer at a time (another one gets "busy" until it disconnects)
-        if (new URLSearchParams(location.search).has('node') && nativeHost()) {
-            const wv = nativeHost();
-            let live = null;
-            let pairing = false;   // an offer being answered: the node is taken already (a second viewer gets "busy")
-            view.update({ state: 'node' });
-            wv.addEventListener('message', async e => {
-                const m = e.data;
-                if (m?.op !== 'farm.pair') return;
-                if (live || pairing) { wv.postMessage({ op: 'farm.answer', id: m.id, error: 'busy' }); return; }
-                pairing = true;
-                wv.postMessage({ op: 'farm.busy', busy: true });   // (the searches say so at once)
-                const free = () => { pairing = false; if (!live) wv.postMessage({ op: 'farm.busy', busy: false }); };
-                let answer;
-                try {
-                    answer = await dist.answerOffer(m.offer);
-                } catch (err) {
-                    free();
-                    wv.postMessage({ op: 'farm.answer', id: m.id, error: err?.message || String(err) });
-                    return;
-                }
-                wv.postMessage({ op: 'farm.answer', id: m.id, answer: answer.code });
-                try {
-                    // (a viewer that never takes the answer: the node is free again after a while)
-                    const channel = await Promise.race([answer.channel, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 30000))]);
-                    const transport = dist.channelTransport(channel);
-                    live = transport;
-                    pairing = false;
-                    disconnected = false;
-                    transport.onprogress = (got, total) => {
-                        if (disconnected) return;
-                        const size = `${dist.formatSize(got, getLocale())} / ${dist.formatSize(total, getLocale())}`;
-                        view.update({ state: 'receiving', progress: got / total, size, done: renderClient?.done || 0 });
-                    };
-                    transport.onclose = () => {
-                        disconnected = true;
-                        live = null;
-                        renderClient?.dispose();
-                        renderClient = null;
-                        answer.close();   // (the connection itself – a node pairs once per job: none may stay behind)
-                        wv.postMessage({ op: 'farm.busy', busy: false });
-                        view.update({ state: 'node' });
-                    };
-                    renderClient = new dist.RenderClient(transport, hooks);
-                } catch { answer.close(); free(); }   // (the viewer did not take the answer)
-            });
-            return;
-        }
-        const offer = new URLSearchParams(location.hash.slice(1)).get('pair');
-        if (offer === null) {
-            if ('BroadcastChannel' in window) renderClient = new dist.RenderClient(dist.localTransport(), hooks);
-            return;
-        }
-        window.history.replaceState(null, '', location.pathname + location.search);   // an offer serves one connection (history = undo here)
-        view.update({ state: 'pairing' });
-        dist.answerOffer(offer).then(async answer => {
-            view.showAnswer(answer.code);
-            view.update({ state: 'answer' });
-            const transport = dist.channelTransport(await answer.channel);
-            view.showAnswer('');
-            transport.onprogress = (got, total) => {
-                if (disconnected) return;
-                const size = `${dist.formatSize(got, getLocale())} / ${dist.formatSize(total, getLocale())}`;
-                view.update({ state: 'receiving', progress: got / total, size, done: renderClient?.done || 0 });
-            };
-            transport.onclose = () => {
-                disconnected = true;
-                renderClient?.dispose();
-                view.update({ state: 'disconnected', done: renderClient?.done || 0 });
-            };
-            renderClient = new dist.RenderClient(transport, hooks);
-        }).catch(err => {
-            view.showAnswer('');
-            const message = err?.message === 'timeout' ? t('distributed.client.timeout') : err?.message === 'invalid code'
-                ? t('distributed.client.badCode') : err?.message || String(err);
-            view.update({ state: 'pairFailed', message });
-        });
     }
     function saveDistSettings() {
         try { localStorage.setItem('rindr.distributed', JSON.stringify(distSettings)); } catch { /* private mode */ }
@@ -8891,62 +5715,6 @@ export async function createPlayer(options = {}) {
         if (distChangeQueued) return;
         distChangeQueued = true;
         requestAnimationFrame(() => { distChangeQueued = false; toUi.dist(); });
-    }
-    // the files of a job for the clients: the scene's (sceneFiles) and what a package would hold besides (sceneFileBlobs:
-    // models loaded from an address with their buffers/images, the HDRI) – a computer in the network reaches neither
-    // the page's server nor its folder (the render manager's nodes, a computer paired by link)
-    async function jobFiles(state) {
-        const files = sceneFiles();
-        const have = new Set(files.map(f => f.path));
-        for (const [path, blob] of await sceneFileBlobs(state).catch(() => new Map())) if (!have.has(path)) { files.push({ path, file: blob }); have.add(path); }
-        return files;
-    }
-    // model files of the scene for the clients (dropped files; models from the server's folder they fetch themselves)
-    function sceneFiles() {
-        const out = [], seen = new Set();
-        const add = (path, file) => { if (file && !seen.has(file)) { seen.add(file); out.push({ path, file }); } };
-        for (const rm of runtimeModels()) {
-            const src = rm.source || {};
-            add(src.name, src.file || src.main);
-            for (const f of src.files || []) add(f.path, f.file);
-        }
-        for (const f of filePool) add(f.path, f.file);
-        return out;
-    }
-    // path tracer with its scene, set up the normal way (HQ – the view mode prepares stand-ins, glass shadow … for it); the
-    // render loop of a client or of the master showing buckets does not draw it meanwhile
-    async function ensurePathTracer() {
-        if (viewMode !== 'hq') setViewMode('hq');
-        takeHQ();   // a render of this player: the engine comes to it (several players on the page)
-        // splats: their volume baked first (prepareSplatVolume hands the path tracer the scene with it afterwards) – a job
-        // started right away rendered the passes without the splats
-        if (splatVolume.baking && !splatVolume.ready) await splatVolume.baking;
-        // scene data still coming (hqPending: rounded edges) – a bucket or picture rendered before it would lack it; a scene
-        // just opened starts its edge builds here (the frame that would scan it may not have run yet)
-        edges.update();
-        for (let i = 0; hqPending() && i < 12000; i++) await new Promise(resolve => setTimeout(resolve, 50));
-        for (let i = 0; !pathTracing.ready; i++) {
-            if (pathTracing.error) throw new Error(pathTracing.error);
-            if (i > 1200) throw new Error('path tracer did not start');
-            if (!pathTracing.building) updatePathTracingScene();
-            await new Promise(resolve => setTimeout(resolve, 50));
-        }
-    }
-    // path tracer done with pending changes (scene rebuilt, new background) before a job whose picture is injected – not
-    // waiting for its kernel or a first sample: injectImage needs neither, and a compile finishing afterwards no longer
-    // restarts (throws away) the injected picture. Waiting for them held up the clients for the compile and a whole sample
-    // of this computer, even when it did not render along (user: it went into HQ first and took ages).
-    async function pathTracerApplied() {
-        await nextFrame(); await nextFrame();
-        for (let i = 0; i < 1200 && pathTracing.building; i++) await nextFrame();
-    }
-    // node graphs bake asynchronously after a scene was applied – buckets wait until the materials are complete
-    async function settleMaterials() {
-        for (let i = 0; i < 100; i++) {
-            await new Promise(resolve => setTimeout(resolve, 200));
-            await graphApplier.queue;
-            if (!graphApplier.pending.size && !graphApplier.waiting.size) return;
-        }
     }
     // one distributed job with `samples` at size() = { w, h } – resolves with the assembled linear image { data (Float32 RGBA,
     // rows top to bottom), width, height }, rejects with an AbortError when cancelled (✕ bottom left, window resized)
@@ -8990,213 +5758,8 @@ export async function createPlayer(options = {}) {
     // the first pass' picture shows behind its missing buckets. Each pass is injected and denoised here, captured, then
     // composeMatte as locally; afterwards the view's HQ image comes back (or the mode it started from).
     function renderDistributedImage(...args) { return withEngine(() => renderDistributedImageNow(...args)); }
-    async function renderDistributedImageNow(size, samples, transparent = false) {
-        releaseExportScale();   // the screen size again before measuring it
-        const target = exportTarget(size);
-        const mode = viewMode;
-        const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
-            ? await pathTracing.snapshotImage().catch(() => null) : null;
-        pathTracing.holdKernel = true;   // the view traces nothing until the picture comes (this computer's buckets: renderRegion)
-        try { await ensurePathTracer(); await pathTracerApplied(); } catch (err) { pathTracing.holdKernel = false; throw err; }
-        applyExportScale(target);
-        const { grey, greyY } = matteGrey();
-        const passes = transparent ? [0, grey] : [null];
-        let outcome = null;   // 'done' | 'cancelled'
-        const render = distRender = { cancelled: false };
-        const check = () => { if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError'); };
-        // path tracer resolution of the canvas at the picture's size (the HQ image of the start comes back only at the same size)
-        const traced = () => pathTracing.traceSize();
-        try {
-            loadRender.force = true;
-            await nextFrame(); await nextFrame();   // canvas and path tracer at the export size
-            let preview = keep && { data: keep.data, width: keep.w, height: keep.h };
-            const shots = [];
-            let color = null;   // first pass with the image look (colour of the PNG)
-            for (let n = 0; n < passes.length; n++) {
-                // the path tracer takes the new background before the job – otherwise it rebuilt once the render loop ran again
-                // and threw the injected picture away (rendered the pass itself)
-                distPass = transparent ? { n, total: passes.length, rendered: false } : null;   // segments from the start
-                if (setMatte(passes[n])) await pathTracerApplied();
-                check();
-                const image = await runDistributedJob(traced, samples, preview, { matte: passes[n], keepScene: n > 0, frame: exportFrameInfo() });
-                check();
-                preview = image;
-                if (distPass) distPass.rendered = true;
-                await pathTracing.prepareCaustics({ photons: false });
-                await pathTracing.injectImage(image.data, image.width, image.height, samples);
-                pathTracing.holdKernel = false;   // should it restart after all, it renders the picture itself rather than wait
-                endDistributedView();
-                if (pathTracing.beamsWanted) { await nextFrame(); await nextFrame(); }   // the beams at the picture's size
-                await waitForImage(() => {}, () => !render.cancelled);   // denoised – the status shows it (pass segments: purple)
-                pathTracing.holdKernel = true;
-                if (!transparent) { outcome = 'done'; return await exportFrame(); }
-                shots.push(await captureNeutral());
-                if (n === 0) color = await exportFrame();
-                check();
-            }
-            outcome = 'done';
-            return composeMatte(shots[0], shots[1], greyY, color);
-        } catch (err) {
-            if (!render.cancelled && err?.name !== 'AbortError') throw err;
-            outcome = 'cancelled';
-            throw new DOMException('Render cancelled', 'AbortError');
-        } finally {
-            pathTracing.holdKernel = false;
-            distRender = null;
-            distPass = null;
-            setMatte(null);
-            if (outcome === 'done' && !transparent) holdExportScale();   // the picture stays (see holdExportScale)
-            else restoreExportScale();
-            loadRender.force = true;
-            // cancelled, failed, or a transparent image (its passes leave the path tracer without the view's background): back to the
-            // mode it started from – from HQ its image as it was (scale 1; after the restart with the background)
-            if (outcome !== 'done' || transparent) {
-                if (mode !== 'hq') setViewMode(mode);
-                else if (keep && sameAsView(target) && keep.w === traced().w && keep.h === traced().h) {   // not after a resize
-                    await nextFrame(); await nextFrame();   // restarted (background, size)
-                    await pathTracing.injectImage(keep.data, keep.w, keep.h, keep.samples).catch(() => {});
-                }
-            } else holdRenderView(mode);
-        }
-    }
-    // Render window, EXR/PSD (notes/pathtracer.md "Light passes"): the buckets with their light passes – on this computer alone
-    // (localOnly) or distributed – into their GPU textures (light-mix.js), the image injected as the path tracer's finished
-    // one; the denoiser then denoises the passes instead of the image (the picture shows their sum), afterwards the file is
-    // written with one layer per pass (light-mix-export.js) and saved.
-    // Transparent PNG (format 'png'): the same buckets with only the picture without its background and the transparency
-    // (MATTE_PASSES) – one render instead of two in front of black and grey (exportPasses, still the way without the
-    // megakernel): the mix shows the picture in front of black, then in front of grey (grey · transparency), both captured
-    // through the image chain like the shots of two renders → composeMatte (composeMix). Returns the PNG; afterwards the
-    // rendered picture with its background is injected again – the view keeps the render like after an opaque export.
-    let lightMix = null;      // LightMix (reused; its textures live as long as its picture is shown)
     let passMix = null;       // the mix receiving a running job's passes
     function renderLightPasses(...args) { return withEngine(() => renderLightPassesNow(...args)); }
-    async function renderLightPassesNow(size, samples, distributed, format) {
-        const matte = format === 'png';
-        releaseExportScale();   // the screen size again before measuring it
-        const target = exportTarget(size);
-        const mode = viewMode;
-        const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
-            ? await pathTracing.snapshotImage().catch(() => null) : null;
-        // only the kernel variant with the passes is compiled (the view's first sample too – not the normal one before it)
-        pathTracing.holdPassKernel(true);
-        pathTracing.holdKernel = true;   // as renderDistributedImage
-        try { await ensurePathTracer(); await pathTracerApplied(); } catch (err) { pathTracing.holdKernel = false; pathTracing.holdPassKernel(false); throw err; }
-        const renderHere = !distributed || renderMaster.renderLocal;
-        applyExportScale(target);
-        let outcome = null, release = null;
-        const render = distRender = { cancelled: false };
-        const traced = () => pathTracing.traceSize();
-        try {
-            loadRender.force = true;
-            await nextFrame(); await nextFrame();   // canvas and path tracer at the export size
-            const [{ LightMix }, { PASS, MATTE_PASSES, PASS_BYTES_PER_PIXEL }, { getLights }] = await Promise.all([import('./light-mix.js'), import('./light-passes.js'),
-                import('three-gpu-pathtracer/src/core/utils/sceneUpdateUtils.js')]);
-            const { w, h } = traced();
-            // the passes on the GPU (at most PASS.COUNT half-float textures of the picture's size) within the device's budget
-            const need = w * h * 8 * (matte ? MATTE_PASSES.length : PASS.COUNT);
-            if (need > memoryBudget() / 2) throw new Error(t('lightMix.tooLarge', { size: formatBytes(need, getLocale()) }));
-            // a mix still shown ends first – begin() frees its textures, the picture would sample destroyed ones (GPU error)
-            pathTracing.setLightMix(null);
-            lightMix ??= new LightMix(renderer);
-            lightMix.begin(w, h, lightSlotNames(getLights), { layout: matte ? MATTE_PASSES : null });
-            // the kernel with the passes compiled first (status "preparing the path tracer") – then the buckets start at once;
-            // not when only the clients render (the picture is injected without it)
-            if (renderHere) await pathTracing.prepareLightPasses(() => render.cancelled);
-            if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
-            passMix = lightMix;
-            const preview = keep && keep.w === w && keep.h === h ? { data: keep.data, width: keep.w, height: keep.h } : null;
-            // on this computer alone: buckets as large as a share of the memory budget allows for the kernel's pass buffer
-            // (128–512 px) – small ones left most of the GPU idle (960 × 540, 128 samples: 9.1 s with 128 px, 5.8 s with 512)
-            const local = Math.floor(Math.sqrt(memoryBudget() / 32 / PASS_BYTES_PER_PIXEL) / 64) * 64;
-            const image = await runDistributedJob(traced, samples, preview, { passes: matte ? 'matte' : true, localOnly: !distributed, frame: exportFrameInfo(),
-                ...(distributed ? {} : { bucketSize: Math.min(Math.max(local, 128), 512) }) });
-            passMix = null;
-            if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
-            await pathTracing.prepareCaustics({ photons: false });
-            await pathTracing.injectImage(image.data, image.width, image.height, samples);
-            pathTracing.holdKernel = false;   // as renderDistributedImage
-            pathTracing.setLightMix(lightMix);
-            release = lightMix.hold();   // the passes stay until the file is written, even when a restart ends the mix
-            endDistributedView();
-            controls.enabled = false;   // the camera stays until then (a move would end the mix)
-            outcome = 'done';
-            // the passes denoised (status: purple, "pass n/total"; not waiting for the fade of the picture shown before) –
-            // another restart (scene changed) ends the mix: its passes are saved as they are
-            while (pathTracing.lightMix === lightMix && !lightMix.complete && pathTracing.getStatus().phase !== 'done') {
-                if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
-                const st = pathTracing.getStatus();
-                if (st.phase === 'error') throw new Error(st.error || t('viewer.ki.ptError'));
-                await new Promise(resolve => setTimeout(resolve, 50));
-            }
-            // … and the light beams averaged: they lie over the mix, the file gets them as a layer of their own
-            await nextFrame(); await nextFrame();
-            while (beamsBusy() && pathTracing.getStatus().phase !== 'error') {
-                if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
-                await nextFrame();
-            }
-            if (!matte) return await encodeLayered(lightMix, format, (text, p) => { render.saving = { text, p }; });
-            render.saving = { text: t('render.saving.compose'), p: 0 };
-            const png = await composeMix(lightMix);
-            release();
-            release = null;
-            // the view keeps the render: its picture with the background (denoised as usual) instead of the mix
-            await pathTracing.injectImage(image.data, image.width, image.height, samples);
-            return png;
-        } catch (err) {
-            if (!render.cancelled && err?.name !== 'AbortError') throw err;
-            if (outcome !== 'done') outcome = 'cancelled';
-            throw new DOMException('Render cancelled', 'AbortError');
-        } finally {
-            pathTracing.holdKernel = false;
-            pathTracing.holdPassKernel(false);
-            distRender = null;
-            passMix = null;
-            controls.enabled = true;
-            release?.();
-            if (outcome !== 'done') lightMix?.disposeTextures();
-            if (outcome === 'done') holdExportScale();   // the picture stays at the export size (holdExportScale)
-            else restoreExportScale();
-            loadRender.force = true;
-            if (outcome === 'done') holdRenderView(mode);
-            else if (mode !== 'hq') setViewMode(mode);
-        }
-    }
-    // the transparent PNG from a matte mix: in front of black (with the image look, and neutral) and in front of grey
-    async function composeMix(mix) {
-        const { grey, greyY } = matteGrey();
-        try {
-            mix.setBackground(0);
-            pathTracing.showNow();   // no fade between the two backgrounds
-            const black = await captureNeutral();
-            const color = await exportFrame();
-            mix.setBackground(grey);
-            pathTracing.showNow();
-            const greyShot = await captureNeutral();
-            return composeMatte(black, greyShot, greyY, color);
-        } finally {
-            mix.setBackground(0);
-        }
-    }
-    // names of the light slots (light-passes.js): the path tracer's lights in its order – the library's own getLights
-    // (visible ones, by uuid; the kernel's light index) – beyond the last slot they share it
-    function lightSlotNames(getLights) {
-        const lights = getLights(scene);
-        const names = lights.slice(0, 4).map((l, i) => l.name || t('lightMix.light', { n: i + 1 }));
-        if (lights.length > 4) names[3] = t('lightMix.moreLights');
-        return names;
-    }
-    // the passes and the helper passes as one file with layers (EXR, PSD), straight into the downloads
-    // onStatus(text, 0…1): the step for the status (helper passes, the layer being written)
-    // the layered file (EXR/PSD) of the passes – the export dialog saves it
-    async function encodeLayered(mix, format, onStatus) {
-        const FORMAT = format.toUpperCase();
-        onStatus?.(t('render.saving.helpers'), 0);
-        const [{ encodeLightMix }, helpers] = await Promise.all([import('./light-mix-export.js'), pathTracing.helperPasses(mix.width, mix.height)]);
-        return encodeLightMix(mix, helpers, pathTracing.beamsWanted ? lens.beams : null, renderer, format, (p, step) => onStatus?.(
-            step?.name ? t('render.saving.layer', { format: FORMAT, name: step.name, n: step.n, total: step.total })
-                : step?.merged ? t('render.saving.merged', { format: FORMAT }) : t('render.saving.writing', { format: FORMAT }), p));
-    }
     // one raster frame of the view (fisheye included) into the bucket display's HDR target
     function drawDistPreview(target) {
         renderer.setRenderTarget(target);
@@ -9380,10 +5943,6 @@ export async function createPlayer(options = {}) {
         const apply = on => { for (const o of changed) { if (on) o.userData.unique = true; else delete o.userData.unique; } showProperties(); };
         showProperties();
         history.record({ label: t('viewer.undo.makeUnique'), undo: () => apply(false), redo: () => apply(true) });
-    }
-    // node indices made unique (scene state) and their replay
-    function uniqueNodes(groups) {
-        return groups.flatMap((g, i) => (g.userData.unique ? [i] : []));
     }
     /**
      * Instances of a model's state: the blocks again in their order (same tags → same keys), then "made unique". Blocks

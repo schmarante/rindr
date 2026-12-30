@@ -21,7 +21,8 @@ no second version of the interface.
 
 ## Current state (analysis)
 
-- `viewer.js` `createPlayer` (≈ 9400 lines) is a closure; interface and engine are separated by the modules below and the
+- `viewer.js` `createPlayer` (≈ 5900 lines) is a closure, loading, files, export and camera flights are modules next to it
+  (`engine/`, `notes/architecture.md`); interface and engine are separated by the modules below and the
   port `toUi`. Obstacles to the split (resolved in Stages 1–3): the selection and Scene Graph entries held live
   `THREE.Object3D`; `SceneGraph` switched visibility and held locks/deleted; the properties panel changed
   lights, camera, environment … directly on the object; GPU work in interface modules (material balls, library, node
@@ -324,7 +325,7 @@ distributed rendering, WebRTC data channel, `remote/pairing-view.js`).
   3D area → "Rotate" switches the engine's gizmo; menu on a row → "Hide selection" hides the part.
 - Distributed rendering and light passes (EXR/PSD, transparent PNG) from the interface's export dialog: the engine
   renders (`dist.render`, `dist.passes` – as master with its render clients or alone), the file comes back as
-  bytes, the interface saves it (`encodeLayered` in viewer.js returns the file instead of downloading it
+  bytes, the interface saves it (`encodeLayered` in engine/picture-export.js returns the file instead of downloading it
   itself – in the app the dialog saves as well). Progress and ✕ via the HQ display as for an image;
   error names go over the channel too (`link.js`: a cancel stays `AbortError`, the dialog does not report it).
   Checked (`remote-export-test.cjs`: engine headless + render client tab + interface): client in the interface's
