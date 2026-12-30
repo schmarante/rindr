@@ -1288,6 +1288,11 @@ const EDGE_NORMAL = `
 						if ( materialInfo.anisotropyRotation != 0.0 && materialInfo.anisotropy == 0.0 && bounce < \${ __EDGE_BOUNCES } ) {
 
 							let edScale = ( length( objectInfo.matrixWorld[ 0 ].xyz ) + length( objectInfo.matrixWorld[ 1 ].xyz ) + length( objectInfo.matrixWorld[ 2 ].xyz ) ) / 3.0;
+							if ( materialInfo.edgeWear > 0.0 ) {
+
+								\${ __EDGE_WEAR_PT.set }( \${ __EDGE_WEAR }( vertexData.position.xyz, vertexData.normal.xyz, hit.indices.x, objectInfo._alignment0, materialInfo.anisotropyRotation / max( edScale, 1e-30 ), materialInfo.edgeWear ) );
+
+							}
 							vertexData.normal = vec4f( \${ __EDGES }( vertexData.position.xyz, vertexData.normal.xyz, hit.indices.x, objectInfo._alignment0, materialInfo.anisotropyRotation / max( edScale, 1e-30 ), materialInfo.edgeStrength ), 0.0 );
 
 						}
@@ -1302,7 +1307,7 @@ function edgesPatch() {
       const anchor = /\n\t+var vertexData = \$\{ sampleTrianglePointFn \}\( hit\.barycoord, hit\.indices, objectInfo\.attributesOffset \);\n/;
       if ((code.match(new RegExp(anchor.source, 'g')) || []).length !== 1) this.error('rindr-edges: vertexData not found exactly once in PathTracerMegaKernel.js (three-gpu-pathtracer changed?)');
       code = code.replace(anchor, m => m + gate('edges', EDGE_NORMAL));
-      return { code: withRindrFeature(`import { EDGE_WGSL as __EDGES, EDGE_BOUNCES as __EDGE_BOUNCES } from ${JSON.stringify(EDGES_MODULE)};\n` + code), map: null };
+      return { code: withRindrFeature(`import { EDGE_WGSL as __EDGES, EDGE_WEAR_WGSL as __EDGE_WEAR, EDGE_WEAR_PT as __EDGE_WEAR_PT, EDGE_BOUNCES as __EDGE_BOUNCES } from ${JSON.stringify(EDGES_MODULE)};\n` + code), map: null };
     },
   };
 }

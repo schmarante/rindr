@@ -139,11 +139,13 @@ export class MaterialThumbs extends EventTarget {
         this.pending.delete(key);
     }
 
-    /** the player is gone: nothing more is rendered (`busy` until the image being made is done), the images are freed */
+    /** the player is gone: nothing more is rendered (`busy` until the image being made has ended), the images are freed */
     stop() {
         this._stopped = true;
         this.jobs.clear();
         if (this._job) this._job.cancelled = true;
+        // (shaders still being compiled must not ask for the light: the player frees it, it would be uploaded again for good)
+        if (this._setup) this._setup.scene.environment = null;
         for (const url of this.urls.values()) if (url) URL.revokeObjectURL(url);
         this.urls.clear();
     }
@@ -166,7 +168,7 @@ export class MaterialThumbs extends EventTarget {
                     this._job = job;
                     try {
                         await new Promise(requestAnimationFrame);   // one render per frame
-                        if (!job.cancelled) {
+                        if (!job.cancelled && !this._stopped) {
                             this._setActive(job.key);
                             url = await this._render(job, generation).catch(err => { console.warn('Material thumbnail failed:', err); return null; });
                         }
@@ -174,7 +176,7 @@ export class MaterialThumbs extends EventTarget {
                         this._job = null;
                     }
                 }
-                if (job.cancelled && url === undefined) {
+                if ((job.cancelled || this._stopped) && url === undefined) {
                     // cancelled while it ran: nothing kept, asked again when its swatch shows up again
                     if (![...this.jobs.values()].some(j => j.key === job.key)) this.pending.delete(job.key);
                     continue;
@@ -233,7 +235,7 @@ export class MaterialThumbs extends EventTarget {
     async _render(job, generation) {
         const s = this._setup ??= this._createSetup();
         const material = await job.material();   // may bake node maps first (preset with a graph)
-        if (job.cancelled) {   // not needed any more (cancel): no compile, no render
+        if (job.cancelled || this._stopped) {   // not needed any more (cancel): no compile, no render
             if (job.dispose) { job.release?.(material); material.dispose(); }
             return undefined;
         }
@@ -241,6 +243,7 @@ export class MaterialThumbs extends EventTarget {
         if (s.target.width !== n) s.target.setSize(n, n);
         const special = (await this.special?.(material, RADIUS)) ?? null;   // may load its system first (viewer.js)
         try {
+            if (this._stopped) return undefined;
             const r = this.renderer;
             s.mesh.material = material;
             s.mesh.visible = !special;
@@ -262,6 +265,7 @@ export class MaterialThumbs extends EventTarget {
             const compiled = compileAsync(r, s.scene, s.camera);
             restore(r, saved);
             await compiled;
+            if (this._stopped) return undefined;
             const images = [];
             // double sided transmission (soap film): three draws back and front side in two passes whose
             // pipelines compileAsync does not make – the first image came out with only specks now and then; one
@@ -271,6 +275,7 @@ export class MaterialThumbs extends EventTarget {
                 await this._renderOnce(s, material, special?.userData, n);
             }
             for (const wall of walls) {
+                if (this._stopped) return undefined;
                 s.backdrop.material = wall;
                 images.push(await this._renderOnce(s, material, special?.userData, n));
             }

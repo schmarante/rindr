@@ -48,6 +48,7 @@ files). The common ones:
 | `emissive`, `emissiveIntensity` | hex (`#000000`), 0–20 (1) | self-illumination |
 | `opacity` | 0–1 (1) | cut-out transparency |
 | `edgeRadius` | 0–20 (0) | rounded edges in the shading (scene units) |
+| `edgeWear` | 0–1 (0) | outer edges polished by use, within `edgeRadius` |
 
 **Hair and bristles** – real fibres, traced as such in path tracing (hair scattering model) and drawn as lines in the
 raster view. Assign the material to a part: by default its shape is *filled* with fibres running upwards from where the

@@ -31,7 +31,7 @@ import { playerSlot, playerUniforms } from './player-slots.js';
 const BLUR = [[-2, 0.5], [-1, 1], [0, 1], [1, 1], [2, 0.5]];   // per axis: an even 4-wide box centred on the texel
 // resolution steps (share of the picture per side): the base (settings.resolution) and finer ones when zoomed out
 const STEPS = [0.71, 1];
-const BYTES_PER_TEXEL = 3 * 8 + 4;   // three RGBA half float targets + the pre-pass depth
+const BYTES_PER_TEXEL = 16 + 2 * 8 + 4;   // normal + depth (float), two RGBA half float targets, the pre-pass' depth buffer
 
 // Shared by the players of a page (notes/player.md, stage 3): the materials' hook (renderer.contextNode – one shader per
 // material for all of them) reads these uniforms and the blurred occlusion through one texture node; each player's
@@ -80,7 +80,8 @@ export class RasterAO {
         this._scale = this.settings.resolution;   // current resolution step (hysteresis)
 
         const rt = () => new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
-        this.geo = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+        // (float: with half precision the depth went in steps of 1–2 mm at 2 m – stairs in reflections, screen-rays.js)
+        this.geo = new THREE.RenderTarget(1, 1, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
         this.raw = rt();    // r = occlusion (1 = open), g = depth
         this.blur = rt();   // same, blurred – read by the materials
 
@@ -239,9 +240,10 @@ export class RasterAO {
     /**
      * Pre-pass + occlusion for `camera` – called from inside the main render (batches attached), then switches the
      * materials' AO on. Restores the render target, cube face, clear colour and scene state.
-     * @param {{ scene: THREE.Scene, camera: THREE.Camera, keep: THREE.Object3D, radius: number, depthScale: number }} opts
+     * @param {{ scene: THREE.Scene, camera: THREE.Camera, keep: THREE.Object3D, radius: number, depthScale: number,
+     *   depthOnly?: boolean }} opts  depthOnly: normals and depth only (occlusion switched off, glass-refraction.js needs them)
      */
-    prepare({ scene, camera, keep, radius, depthScale }) {
+    prepare({ scene, camera, keep, radius, depthScale, depthOnly = false }) {
         const t0 = performance.now();
         const { renderer } = this;
         const current = renderer.getRenderTarget();
@@ -268,16 +270,18 @@ export class RasterAO {
             renderer.setRenderTarget(this.geo);
             renderer.render(scene, camera);
             restore.scene();
-            renderer.setRenderTarget(this.raw);
-            this.quad.material = this.aoMaterial;
-            this.quad.render(renderer);
-            renderer.setRenderTarget(this.blur);
-            this.quad.material = this.blurMaterial;
-            this.quad.render(renderer);
+            if (!depthOnly) {
+                renderer.setRenderTarget(this.raw);
+                this.quad.material = this.aoMaterial;
+                this.quad.render(renderer);
+                renderer.setRenderTarget(this.blur);
+                this.quad.material = this.blurMaterial;
+                this.quad.render(renderer);
+            }
             this.valid = true;
             this.dirty = false;
             this._signature = `${camera.matrixWorld.elements.join()}|${camera.projectionMatrix.elements.join()}|${renderer.getDrawingBufferSize(this._full).toArray().join('x')}`;
-            this.active.value = 1;
+            this.active.value = depthOnly ? 0 : 1;
         } finally {
             restore.all();
         }

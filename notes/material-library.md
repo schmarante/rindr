@@ -174,6 +174,7 @@ variants with a node graph. Rule: colours a/b close together – the shading com
 | Preset | Structure | MAX templates (only a guide) |
 |---|---|---|
 | Stainless steel brushed | stretched noise (fine grinding marks) → colour, height, roughness | Ornamental Metals Stainless (Satin, Patterned), Chrome Satin, Stainless Curtain Wall, Metal_Brushed |
+| Stainless steel, used | grinding marks × duller patches × areas rubbed shiny, single scratches (Scratches node) on top → roughness; the masks are the noises' thresholds ("rubbed": how much is polished) | (extension; no direct model) |
 | Aluminium brushed, grain lines | as above, lighter, coarser | Aluminum Brushed (also Random, Blue-Silver), RayTraced BrushedMetal |
 | Brass brushed | as above, brass tones | Brass Satin, Gold Satin, Metal_Dark_Gold |
 | Bronze satin | fine non-directional grain + clouds → colour, roughness | Bronze Satin, Pewter |
@@ -193,6 +194,12 @@ variants with a node graph. Rule: colours a/b close together – the shading com
 | Trapezoidal sheet anthracite | trapezoid waves → height; coil-coated = paint (metalness 0) | Metal Ribbed, Metal_Wall |
 | Standing seam roof copper | Waves "seam" → height, noise tone | Standing Seam Copper (.3), Corrugated StandingSeam Zinc/Aluminum Coated |
 | Steel plate riveted | Dots "dots" (domed rivets) + noise scale | Plate Riveted (Flat Grey, .2) |
+
+**Brushing direction:** the brushed presets have anisotropy 0.35–0.45 at 90° (the lines run along u, the highlight stretches
+across them): a turned cylinder shows its bright line along the axis, raster and HQ alike; box-mapped parts and the seam of a
+cylinder show no break in it. Rejected: 0.6 – a flat panel seen from the front loses its lines in the raster (three.js bends the
+environment's direction, the relief hardly shows; at 0.45 weaker than in HQ, too). From afar the marks fade without shimmering
+(small orbit steps: pixels jump by less than one of 255 levels, near as far).
 
 **Left out:** chrome/chrome variants of the raytrace libraries (coloured chromes, Reflection_*: the existing chrome
 is enough, coloured chrome = parameter), tin/silver/titanium/Tin plain (parameter metals, similar to existing ones),

@@ -20,6 +20,30 @@ const aluBrushedLines = brushed({ size: 200, relief: 0.15, a: '#a9adb1', b: '#d6
 const brassBrushed = brushed({ size: 250, relief: 0.12, a: '#b8954f', b: '#d6b56e', stretch: 180, detail: 2, rough: [0.42, 0.26], seed: 5 });
 const bronzeAnodized = brushed({ size: 300, relief: 0.08, a: '#463c33', b: '#554a40', stretch: 120, detail: 2, rough: [0.42, 0.3], seed: 7 });
 
+// stainless steel in use: brushed, with larger duller patches, areas rubbed shiny by hands and cleaning, and single
+// scratches in all directions. The masks are the noises' thresholds (low/high): the "rubbed" one sets how much is polished
+const stainlessUsed = (() => {
+    const g = graph({ size: 300, relief: 0.08 });
+    const patches = g.node('noise', { noiseType: 'fractal', scale: 3, detail: 5, low: 0.3, high: 0.7, seed: 21, a: '#b3b5b7', b: '#bdbfc1' });
+    const lines = g.node('noise', { noiseType: 'fractal', scale: 3, detail: 3, stretch: 200, seed: 2 });
+    const rubbed = g.node('noise', { noiseType: 'fractal', scale: 2, detail: 4, low: 0.5, high: 0.72, seed: 31 });
+    const scratches = g.node('scratches', { scale: 10, density: 0.45, layers: 3, length: 5, thickness: 0.012, variation: 0.8, seed: 5 });
+    g.out(patches, 'color', 'color').out(lines, 'value', 'height');
+    const dull = g.node('remap', { from: 0.24, to: 0.4 });
+    const grain = g.node('remap', { from: 1, to: 0.7 });
+    const polish = g.node('remap', { from: 1, to: 0.45 });
+    g.link(patches, 'value', dull, 'value').link(lines, 'value', grain, 'value').link(rubbed, 'value', polish, 'value');
+    const brushedDull = g.node('math', { op: 'mul' });
+    g.link(dull, 'value', brushedDull, 'a').link(grain, 'value', brushedDull, 'b');
+    const base = g.node('math', { op: 'mul' });
+    g.link(brushedDull, 'value', base, 'a').link(polish, 'value', base, 'b');
+    const marks = g.node('math', { op: 'mul', b: 0.5 });
+    g.link(scratches, 'value', marks, 'a');
+    const rough = g.node('math', { op: 'max' });
+    g.link(base, 'value', rough, 'a').link(marks, 'value', rough, 'b').out(rough, 'value', 'roughness');
+    return g.done();
+})();
+
 // satin bronze: fine random satin grain (no direction), soft cloudy tone
 const bronzeSatin = (() => {
     const g = graph({ size: 200, relief: 0.05 });
@@ -191,12 +215,17 @@ const riveted = (() => {
 // extra: { displacement } – cm, the relief moves the surface (notes/material-library.md "Displacement of the presets")
 const m = (libraryId, params, g, extra = {}) => ({ libraryId, category: 'metal', params: { metalness: 1, ...params }, graph: g, ...extra });
 
+// brushing: the highlight stretches across the lines (they run along u). Stronger, and a flat panel loses its lines in
+// the raster view (three bends the environment's direction, the relief no longer shows)
+const across = anisotropy => ({ anisotropy, anisotropyRotation: 90 });
+
 export default [
-    m('metal-stainless-brushed', { color: '#b8babc', roughness: 0.28 }, stainlessBrushed),
-    m('metal-alu-brushed-lines', { color: '#c4c7ca', roughness: 0.3 }, aluBrushedLines),
-    m('metal-brass-brushed', { color: '#c9a65f', roughness: 0.34 }, brassBrushed),
+    m('metal-stainless-brushed', { color: '#b8babc', roughness: 0.28, ...across(0.45) }, stainlessBrushed),
+    m('metal-stainless-used', { color: '#b8babc', roughness: 0.26, ...across(0.4) }, stainlessUsed),
+    m('metal-alu-brushed-lines', { color: '#c4c7ca', roughness: 0.3, ...across(0.45) }, aluBrushedLines),
+    m('metal-brass-brushed', { color: '#c9a65f', roughness: 0.34, ...across(0.45) }, brassBrushed),
     m('metal-bronze-satin', { color: '#87684a', roughness: 0.37 }, bronzeSatin),
-    m('metal-alu-anodized-bronze', { color: '#4e443a', roughness: 0.36 }, bronzeAnodized),
+    m('metal-alu-anodized-bronze', { color: '#4e443a', roughness: 0.36, ...across(0.35) }, bronzeAnodized),
     m('metal-zinc-spangled', { color: '#a3a7aa', roughness: 0.36 }, zincSpangled),
     m('metal-copper-patina', { color: '#6a9e8a', roughness: 0.65 }, copperPatina),
     m('metal-steel-rusty', { color: '#7a4a30', roughness: 0.65 }, steelRusty),

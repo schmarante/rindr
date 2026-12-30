@@ -12,6 +12,7 @@ Across areas; items that belong to one area are in its file ("Open").
 - STEP not supported: pure CSG files (`notes/step-import.md`; hardening with a checking tool: "Hardening").
 - Library updates: where feedback to the library developers is kept and how it proceeds – to be settled at the next update.
 - Real GPU / real browser: final acceptance by the user. Baselines (`notes/testing.md`) are missing for Windows, browser and program.
+- **Glass with its real path, reflections in metal, light of glass on the ground** (`notes/rendering.md`): not yet measured on integrated graphics and Windows. Exact hollow glass (wine glass bowl) only in HQ.
 - **Automated tests** (`npm test`, `notes/testing.md`): path tracing only with a graphics card (too slow in software, so not in the deployment).
 - `viewer.js`: what is left in one piece – render loop (`renderFrame`), Scene Graph and properties wiring, cameras and lights (panel API), skeleton/animation, distributed jobs. Split only with a test for the part first.
 - HQ accelerator for Linux (`notes/render-split.md`): AMD and Intel graphics cards untested; the Windows program with the shared service files (`kernel.cpp`, `service.cpp`, `ws.cpp`), as built by `clients/windows/build-linux.sh`, runs under Wine – once on a real Windows, then `gpu.cpp` onto `rt-scene.h`.

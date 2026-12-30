@@ -20,7 +20,8 @@ environment.
 | View cube (bottom right) | click a face, edge or corner to fly to that view; drag to orbit |
 
 While the camera moves you see the fast raster preview. In *High Quality* path tracing starts as soon as the camera stands
-still, and the finished image is denoised.
+still, and the finished image is denoised. With WebGPU the *Standard* view already refracts light through glass, reflects
+neighbouring parts in polished metal and shows the light that glass throws on the ground.
 
 ## Selecting and changing
 

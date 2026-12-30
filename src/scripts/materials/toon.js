@@ -26,14 +26,16 @@ import { diffuseColor, materialEmissive, luminance, select, float, vec4, normalV
     positionGeometry, positionWorld, cameraPosition, modelWorldMatrixInverse, materialColor, positionLocal, cameraWorldMatrix,
     modelWorldMatrix, normalize, length, exp, mix, log, vec3, materialClearcoat, materialReference, materialTransmission,
     materialRoughness, materialMetalness, clearcoatRoughness, attenuationColor, attenuationDistance, clearcoatNormalView,
-    materialClearcoatRoughness } from 'three/tsl';
+    materialClearcoatRoughness, roughness } from 'three/tsl';
 import { fieldThickness, fieldReady } from './sss-field.js';
 import { marbleGlow } from './marble.js';
 import { WOOL_SHADE } from './wool.js';
 import { OpenPbrLightingModel, coatFrame } from './openpbr-lighting.js';
 import { GRASS_SHADE } from './grass-field.js';
 import { SOAP_IOR, soapThicknessNode, soapSceneCell } from './soap.js';
-import { edgeNormalView } from './edges.js';
+import { edgeNormalView, edgeWearNode } from './edges.js';
+import { glassBackdrop } from '../glass-refraction.js';
+import { reflectsScreen, screenRadiance } from '../screen-reflections.js';
 import { transmissionMedium, subsurfaceMedium, colorFromAlbedo, ptFields } from './medium.js';
 
 // A value of the material that its shader reads from the material being drawn (materialReference; `.value` reads and
@@ -146,6 +148,8 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         this.edges = false;    // cache key (normal node); radius and strength as uniforms
         this._edgeRadius = own(this, '_edgeRadiusValue', 'float', 0);
         this._edgeStrength = own(this, '_edgeStrengthValue', 'float', 1);
+        this.edgeWear = 0;     // cache key (roughness node)
+        this._edgeWear = own(this, '_edgeWearValue', 'float', 0);
         // OpenPBR extras the path tracer reads (rindr-openpbr in astro.config.mjs): diffuse roughness (EON), coat IOR
         // and colour; the raster tints what lies below the coat with its colour (setupDiffuseColor)
         this.diffuseRoughness = 0;
@@ -188,9 +192,13 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
      * 0…1 scales the normal's tilt (like a bump amount; 0 = off). Shading only – the normal turns towards the
      * neighbouring face within the radius. Raster: setupNormal; path tracer: the signed radius in the stand-in's
      * anisotropyRotation (anisotropy stays 0, so the library ignores it), the strength in RINDR's edgeStrength field.
+     * wear 0…1: outer edges polished within the radius (also with strength 0: worn, but not rounded).
      */
-    setEdges(radius, concave, strength = 1) {
-        const on = radius > 0 && strength > 0;
+    setEdges(radius, concave, strength = 1, wear = 0) {
+        const on = radius > 0 && (strength > 0 || wear > 0);
+        if (on && this.edges && wear > 0 !== this.edgeWear > 0) this.needsUpdate = true;
+        this.edgeWear = on ? wear : 0;
+        this._edgeWear.value = this.edgeWear;
         this._edgeRadius.value = on ? (concave > 0 ? radius : -radius) : 0;
         this._edgeStrength.value = on ? Math.min(strength, 1) : 1;
         if (on) this.userData.edges = { radius, concave: concave > 0 };
@@ -202,7 +210,8 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
         const pt = this.userData.ptStandIn ?? {};
         delete pt.anisotropyRotation;
         delete pt.edgeStrength;
-        if (on) Object.assign(pt, { anisotropy: 0, anisotropyRotation: this._edgeRadius.value, edgeStrength: this._edgeStrength.value });
+        delete pt.edgeWear;
+        if (on) Object.assign(pt, { anisotropy: 0, anisotropyRotation: this._edgeRadius.value, edgeStrength: this._edgeStrength.value, edgeWear: this.edgeWear });
         else delete pt.anisotropy;
         if (Object.keys(pt).length) this.userData.ptStandIn = pt; else delete this.userData.ptStandIn;
     }
@@ -344,6 +353,7 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
 
     setupVariants(builder) {
         super.setupVariants(builder);
+        if (this.edges && this.edgeWear > 0) roughness.assign(roughness.mul(edgeWearNode(this._edgeRadius, this._edgeWear)).max(0.0525));   // (three's own minimum)
         // raster: the coat's environment is isotropic – on scratches (coat anisotropy map towards 1: smooth along,
         // rough across) it takes the roughness along them (nearly a mirror); a rough isotropic blur showed every
         // scratch as a grey line. The coat's direct lobe keeps the full roughness (openpbr-lighting.js)
@@ -527,6 +537,28 @@ export class RindrMaterial extends THREE.MeshPhysicalNodeMaterial {
     }
 
     setupLightingModel(builder) {
+        const model = this._lightingModel(builder);
+        if (!builder.renderer.backend?.isWebGPUBackend) return model;
+        if (this.useTransmission) {
+            // the light through the glass (three.js: moved by a fixed thickness) – glass-refraction.js
+            const start = model.start;
+            model.start = function (b) {
+                start.call(this, b);
+                if (b.context.backdrop) b.context.backdrop = glassBackdrop(b.context.backdrop);
+            };
+        }
+        if (reflectsScreen(this)) {
+            // metal: nearby parts instead of the environment where the mirrored ray meets them – screen-reflections.js
+            const indirect = model.indirect, anisotropic = this.useAnisotropy;
+            model.indirect = function (b) {
+                b.context.radiance.assign(screenRadiance(b.context.radiance, anisotropic));
+                indirect.call(this, b);
+            };
+        }
+        return model;
+    }
+
+    _lightingModel(builder) {
         const flags = [this.useClearcoat, this.useSheen, this.useIridescence, this.useAnisotropy, this.useTransmission, this.useDispersion, this.useRetroreflection, this.useDiffuseRoughness];
         if (this.subsurface) return new SubsurfaceLightingModel(this, ...flags);
         // OpenPBR's fuzz replaces three's sheen: every material with sheen

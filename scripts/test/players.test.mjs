@@ -56,6 +56,33 @@ async function open(t) {
     return page;
 }
 
+test('a player ended for good while its material previews are still being made leaves nothing behind', options, async t => {
+    const page = await open(t);
+    const r = await page.run(async () => {
+        // waiting for running work has a limit (15 s): the page's clock jumps past it
+        const now = performance.now.bind(performance);
+        let ahead = 0;
+        performance.now = () => now() + ahead;
+        const round = async cut => {
+            const el = await kit.add({ features: 'all' });
+            for (let i = 0; i < 300 && held().megabytes < 200; i++) await kit.wait(50);   // the large studio light: previews made anew
+            const running = held(), ending = el.dispose();
+            await kit.wait(20);
+            if (cut) ahead += 20_000;
+            await ending;
+            el.remove();
+            // what is still being compiled ends by itself
+            let ended = held();
+            for (let i = 0; i < (cut ? 40 : 2); i++) { await kit.wait(250); if (held().megabytes > ended.megabytes) ended = held(); }
+            return { running, ended };
+        };
+        return [await round(false), await round(true)];
+    });
+    assert.ok(r.every(x => x.running.megabytes > 200), JSON.stringify(r));
+    assert.ok(r[1].ended.megabytes < r[0].ended.megabytes + 5, JSON.stringify(r));
+    assert.deepEqual(page.errors, []);
+});
+
 test('players ended and made again leave nothing behind', options, async t => {
     const page = await open(t);
     const rounds = [];
@@ -80,7 +107,9 @@ test('players ended and made again leave nothing behind', options, async t => {
         assert.equal(ended.workers, first.ended.workers);
     }
     // (what the page keeps for the next player is there after the first one)
-    assert.ok(last.ended.megabytes < first.ended.megabytes + 5 && last.ended.megabytes < last.running.megabytes / 2, JSON.stringify(rounds));
+    // (a player ended before its large studio light arrived – slow computers – never held much: the most of all rounds)
+    const most = Math.max(...rounds.map(r => r.running.megabytes));
+    assert.ok(last.ended.megabytes < first.ended.megabytes + 5 && last.ended.megabytes < most / 2, JSON.stringify(rounds));
     for (let i = 0; i < 3; i++) await page.send('HeapProfiler.collectGarbage');
     const alive = await page.run(() => refs.filter(r => r.deref()).length);
     assert.ok(alive <= 1, `${alive} of ${rounds.length} ended players are still in memory`);   // (three.js keeps the lights drawn last)

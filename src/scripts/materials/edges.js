@@ -3,6 +3,10 @@
 // (scene units, mm for CAD; 0 = off), `edgeStrength` (0…1, scales the tilt like a bump amount), `edgeConcave` (inner
 // edges too).
 //
+// Edge wear (`edgeWear` 0…1): outer edges polished by use – within the same radius the roughness goes down towards the edge.
+// Only real edges count (the segments below): borders of triangles on flat or smooth faces and UV seams stay invisible,
+// however finely the part is tessellated.
+//
 // Raster and path tracer evaluate the same WGSL function (EDGE_WGSL) on the same data – they agree exactly:
 //   - per geometry a block of precomputed data (edges-build.js, in workers – edges-worker.js): the sharp edge
 //     segments with the normals of both sides, and per vertex the list of segments that can reach the triangles
@@ -16,7 +20,7 @@
 // tracer branches on the stand-in field.
 import * as THREE from 'three/webgpu';
 import { storage, uniform, varying, vertexIndex, positionGeometry, normalGeometry, positionView, normalViewGeometry,
-    dFdx, dFdy, vec3, float, select, faceDirection } from 'three/tsl';
+    dFdx, dFdy, vec3, select, faceDirection, wgsl } from 'three/tsl';
 import { wgslTagFn } from 'three-mesh-bvh/webgpu';
 import { EDGE_SHAPE } from './edges-build.js';
 import { workersWithin } from '../memory-budget.js';
@@ -118,6 +122,36 @@ export const EDGE_WGSL = wgslTagFn/* wgsl */`
     }
 `;
 
+/**
+ * How much of its roughness a point near outer edges keeps, 1 … 0.2 (object space, as above; `wear` 0…1). From the full turn
+ * of the fillet's normal: nothing at the end of the radius, most on the edge; blunt edges wear less.
+ */
+export const EDGE_WEAR_WGSL = wgslTagFn/* wgsl */`
+    fn rindrEdgeWear( p: vec3f, n: vec3f, vertex: u32, base: u32, radius: f32, wear: f32 ) -> f32 {
+
+        let bent = ${ EDGE_WGSL }( p, n, vertex, base, - abs( radius ), 1.0 );
+        return 1.0 - 0.8 * wear * smoothstep( 0.0, 0.2, 1.0 - dot( bent, normalize( n ) ) );
+
+    }
+`;
+
+// path tracer: the wear at the current hit – set by the megakernel with the object-space point (rindr-edges), applied to the
+// roughness and cleared in RINDR's surface record (pt-shading.js); 0 = none (other kernels never set it)
+const WEAR = wgsl(/* wgsl */`
+var<private> rindrEdgeWearShare: f32;
+`);
+export const EDGE_WEAR_PT = {
+    decl: WEAR,
+    set: wgslTagFn/* wgsl */`
+        ${ [WEAR] }
+        fn rindrEdgeSetWear( share: f32 ) -> void {
+
+            rindrEdgeWearShare = share;
+
+        }
+    `,
+};
+
 // --- per-geometry blocks ---
 
 const RECORDS = new WeakMap();   // geometry → { data, built, base, rotated, pending }
@@ -156,6 +190,13 @@ export function edgeNormalView(normal, radius, strength) {
     const view = dxv.mul(a).add(dyv.mul(b)).div(scale.max(1e-30)).add(normalViewGeometry.mul(c)).normalize();
     const delta = select(ok, view.sub(normalViewGeometry), vec3(0));
     return normal.add(delta.mul(faceDirection)).normalize();
+}
+
+/** Raster: the share of the roughness left by the edge wear (parameters as edgeNormalView's, wear = uniform 0…1) */
+export function edgeWearNode(radius, wear) {
+    const dxo = dFdx(positionGeometry), dyo = dFdy(positionGeometry), dxv = dFdx(positionView), dyv = dFdy(positionView);
+    const scale = dxv.dot(dxv).add(dyv.dot(dyv)).div(dxo.dot(dxo).add(dyo.dot(dyo)).max(1e-30)).sqrt();
+    return EDGE_WEAR_WGSL(positionGeometry, normalGeometry.normalize(), EDGE_VERTEX, EDGE_BASE, radius.div(scale.max(1e-30)), wear);
 }
 
 // --- system: keeps the blocks of all geometries with rounded-edge materials up to date ---

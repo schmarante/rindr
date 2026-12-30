@@ -82,6 +82,9 @@ import { ANALYSIS_KEYS } from './analysis-modes.js';
 import { SPLAT_EXTENSIONS } from './splat/splat-extensions.js';
 import { debugLog } from './log.js';
 import { RasterAO } from './ambient-occlusion.js';
+import { GlassRefraction } from './glass-refraction.js';
+import { GroundCaustics } from './ground-caustics.js';
+import { ScreenReflections } from './screen-reflections.js';
 import { OcclusionCuller } from './occlusion-culling.js';
 import { icon } from './icons.js';
 import { getRuntime, claimCanvasTarget, removePlayer, usePlayer, currentPlayer, playerCount, addPlayer, onRendererError, onDeviceLost as onRendererLost, importTurn, importRunning,
@@ -512,6 +515,12 @@ export async function createPlayer(options = {}) {
     // ambient occlusion of the raster view: its hook into the materials' lighting goes in before any shader is built
     const rasterAO = new RasterAO(renderer);
     rasterAO.install();
+    // glass of the raster view: the real path through the object (glass-refraction.js), with the opaque depth of rasterAO
+    const glassRefraction = new GlassRefraction(renderer, rasterAO);
+    const groundCaustics = new GroundCaustics(renderer);
+    groundCaustics.onReady = () => wake('caustics');
+    const reflections = new ScreenReflections(renderer, rasterAO);   // nearby parts in polished metal
+    reflections.probe.onDue = () => wake('reflections');
     // Basic view: each model material drawn as a plain twin with its base colour (basic-view.js, swapped while drawing)
     const basicView = new BasicView(renderer, scene);
     life.onEnd(setPlainView(s => basicView.active && s === scene));   // helper groups (wool fibres) out of Basic
@@ -667,6 +676,7 @@ export async function createPlayer(options = {}) {
         splatEnv.markDirty();      // scan as the models' environment (captured once they rest)
         splatModels.dirty = true;
         rasterAO.markDirty();      // raster ambient occlusion: new snapshot
+        reflections.probe.markDirty();   // the metal's surroundings
         if (!shadowsWanted()) return;
         if (loadRender.active) { importShadows.pending = true; return; }
         for (const light of shadowLights()) light.shadow.needsUpdate = true;
@@ -805,6 +815,7 @@ export async function createPlayer(options = {}) {
     vignette.update(camera, scene);
     pathTracing.backgroundFollowsCamera = true;
     const ground = new GroundProjection();
+    if (groundCaustics.enabled) ground.leaveOut(groundCaustics.cover);
     ground.setEnvironment(studioTexture);
     const dome = new BackgroundDome();   // HDRI background as a finite dome (perspective when zooming)
     const codeBackground = new CodeBackground();   // style "Code in space": the background as glyph rain (code-look.js)
@@ -5098,7 +5109,7 @@ export async function createPlayer(options = {}) {
         previewMaterial: def => import('./debug-graph.js').then(m => m.previewMaterial(graphApplier, materialThumbs, def)),
         // all library presets (categories loaded on demand) – tests bake their node graphs
         presets: () => loadLibraryPresets().then(() => MATERIAL_PRESETS),
-        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, settings, runLoad, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => imports.loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => imports.done, getAccelerator };
+        get skeletonView() { return skeletonView; }, get skeletonApi() { return skeletonApi; }, batcher, rasterAO, glassRefraction, groundCaustics, reflections, get clouds() { return clouds; }, get grass() { return grass; }, get hair() { return hair; }, edges, sssClearFields: () => { clearFields(); sssBlock = true; }, sssThicknessView: (max = 20) => import('./materials/sss-field.js').then(m => { const mat = new THREE.MeshBasicNodeMaterial(); mat.colorNode = m.debugThicknessNode(max); scene.overrideMaterial = mat; }), getSplats: () => splatMesh, get lightApi() { return lightApi; }, splatOpacity, shaftOpacity, splatEnv, splatComposite, splatVolume, setSplatLook, screenFade, flyToDirection, contours, openBcfFile, loadBcf, applyBcfViewpoint, captureBcfViewpoint, loadSplats: (...args) => loadSplatLoader().then(m => m.loadSplats(...args)), lens, contactShadow, animations, openSceneFile, pickHit, raycaster, exportFrame, brightestDirection, addModel, removeExtraModels, extraModels, graphApplier, materialGraph: () => import('./material-graph.js'), materialTransfer: () => import('./material-transfer.js'), THREE, materialx: () => import('./materialx.js'), highlighter, scene, camera, controls, renderer, tone, canvas: canvasEl, player, getRest: () => ({ ...rest }), pathTracing, setup, sceneGraph, getRootGroup: () => rootGroup, uvMapper, exportImage, getRenderMaster: () => renderMaster, getDistDisplay: () => distDisplay, startDistributed: (samples = 64) => runDistributedJob(() => { const b = canvasTarget.getDrawingBufferSize(new THREE.Vector2()); return { w: b.x, h: b.y }; }, samples).catch(() => null), renderDistributedImage: (size = 1, samples = 64, transparent = false) => renderDistributedImage(size, samples, transparent), renderLightPasses: (size = 1, samples = 16, distributed = false, format = 'exr') => renderLightPasses(size, samples, distributed, format), exportTarget, fileAspect, cancelDistributed: () => cancelDistributed(), managerApi, getSelection: () => selection, getHovered: () => hovered, transformer, slicer, displacer, ground, environment, materialManager, materialPanel, nodeEditor, history, undoRedo, dof, frameObject, openModel, getModel: () => model, getPlan: () => currentPlan, settings, runLoad, setViewMode: m => setViewMode(m), getViewMode: () => viewMode, isLoading: () => imports.loading, captureState: () => captureState(sceneStateContext), restoreScene, whenLoaded: () => imports.done, getAccelerator };
 
     // --- Resize ---
     // device pixel ratio changed (window moved to a screen with another scaling, browser zoom): the canvas follows – it was
@@ -5390,6 +5401,7 @@ export async function createPlayer(options = {}) {
             }
             contactShadow.update(renderer, scene, extraModels.length ? slicer.group : rootGroup, environment.groundY, [ground.mesh]);
         }
+        if (groundCaustics.enabled) groundCaustics.update({ scene, roots: [slicer.group], groundY: contact && viewMode !== 'wire' ? environment.groundY : null });
         // focus line while the camera is selected (not in the AI capture / image export); normal view: over the
         // finished raster image (below), fisheye: into every cube face (needs that face's depth buffer)
         const capture = captureRequest;   // AI capture: image without focus plane, highlight and gizmo
@@ -5405,6 +5417,14 @@ export async function createPlayer(options = {}) {
         // nor before the first grouping after loading (its pre-pass would build every individually drawn mesh once more)
         const aoFrame = rasterAO.on && (viewMode === 'default' || viewMode === 'hq') && !rasterFisheye.active && !fading.size && !scene.overrideMaterial
             && !batcher.pending;
+        // glass: also while parts are grouped anew (with the last depth); without glass in view no pass
+        const materialsShown = (viewMode === 'default' || viewMode === 'hq') && !rasterFisheye.active && !fading.size && !scene.overrideMaterial;
+        const glassFrame = glassRefraction.enabled && materialsShown, metalFrame = reflections.enabled && materialsShown;
+        // the metal's surroundings (metal seen in the last frame), not while a model is loading
+        if (metalFrame && !loadRender.active) {
+            reflections.probe.update({ scene, keep: [slicer.group, lightsGroup], metals: reflections.metals, materials: [...materialManager.entries.values()].map(e => e.material),
+                sceneSize: environment.modelSize || camera.position.distanceTo(controls.target), state: `${shadowInputs}|${scene.environment?.uuid}|${scene.environmentIntensity}|${lightsGroup.children.map(l => `${l.intensity}/${l.color.getHex()}`)}` });
+        }
         const drawRaster = cam => {
             // fisheye with splats: this cube face first into the composite's HDR target, the splats composited over it, then
             // copied into the face
@@ -5417,23 +5437,40 @@ export async function createPlayer(options = {}) {
             if (splatClouds && cam === camera) clouds.group.visible = false;
             // ambient occlusion: pre-pass from inside this render (same batches/LOD) when due, else the last snapshot
             // reprojected; only the main view
-            if (aoFrame && cam === camera) {
-                if (rasterAO.due(camera, !batcher.enabled)) {
-                    const orbit = camera.position.distanceTo(controls.target);
-                    const radius = Math.min((environment.modelSize || orbit) * RASTER.ao.radius, orbit * RASTER.ao.viewRadius);
-                    batcher.beforeDraw = c => rasterAO.prepare({ scene, camera: c, keep: slicer.group, radius, depthScale: orbit });
-                } else rasterAO.reuse();
+            const afterRender = scene.onAfterRender;
+            if ((aoFrame || glassFrame || metalFrame) && cam === camera) {
+                const due = !batcher.pending && rasterAO.due(camera, !batcher.enabled), orbit = camera.position.distanceTo(controls.target);
+                if (aoFrame && !due) rasterAO.reuse();
+                if ((aoFrame && due) || glassFrame || metalFrame) batcher.beforeDraw = c => {
+                    const shown = glassFrame || metalFrame ? batcher.shown : null, glass = glassFrame && glassRefraction.find(shown), metal = metalFrame && reflections.find(shown);
+                    if (metal && !reflections.probe.runs) wake('reflections');
+                    if (due && (aoFrame || glass || metal)) {
+                        const radius = Math.min((environment.modelSize || orbit) * RASTER.ao.radius, orbit * RASTER.ao.viewRadius);
+                        rasterAO.prepare({ scene, camera: c, keep: slicer.group, radius, depthScale: orbit, depthOnly: !aoFrame });
+                    }
+                    const rays = { camera: c, sceneSize: environment.modelSize || orbit, ground: ground.enabled || dome.enabled ? environment.groundY : null, groundLit: environment.on && environment.background };
+                    if (glass) glassRefraction.prepare({ scene, clip: slicer.group, ...rays });
+                    if (metal) {
+                        reflections.prepare(rays);
+                        // (the frame's own render, not the passes inside it)
+                        scene.onAfterRender = (r, sc, rendered, target) => { if (rendered === c && !batcher.nested) reflections.capture(target, c); };
+                    }
+                };
             }
             try {
                 renderer.render(scene, cam);
             } finally {
                 batcher.beforeDraw = null;
                 rasterAO.finish();
+                glassRefraction.finish();
+                reflections.finish();
+                scene.onAfterRender = afterRender;
             }
             clouds.group.visible = cloudsShown;
             if (viewMode === 'wire') drawWireframe(cam);
             slicer.renderCaps(renderer, scene, cam);
             if (contact) contactShadow.render(renderer, cam);
+            if (groundCaustics.enabled && groundCaustics.visible) groundCaustics.render(renderer, cam);
             if (focusLine && cam !== camera) dof.renderLine(renderer, scene, [ground.material], cam);
             if (fishFace) {
                 fisheyeSplats.drawSplats(scene, cam, { layer: SPLAT_LAYER, keep: slicer.group, extra: [wool.group, grass.group], splat: splatMesh });
@@ -6009,7 +6046,7 @@ export async function createPlayer(options = {}) {
         const running = environment.pending;
         for (const texture of textures) releaseEnvironment(texture);
         running?.then(() => { if (!textures.has(environment.texture)) releaseEnvironment(environment.texture); });   // (an HDRI still on its way)
-        releaseGpu([scene, overlayScene, materialManager.entries, rasterAO, lens, slicer, splatShadow, splatOpacity, splatEnv, splatVolume, shaftOpacity,
+        releaseGpu([scene, overlayScene, materialManager.entries, rasterAO, glassRefraction, groundCaustics, reflections, lens, slicer, splatShadow, splatOpacity, splatEnv, splatVolume, shaftOpacity,
             vignette, ground, dome, codeBackground, contactShadow, clouds, gridVolumes, wool, grass, hair, edges, hdriService, highlighter,
             contours, rasterFisheye, lightHelper, cameraMarkers, graphApplier, uvMapper, displacer, splatComposite, fisheyeSplats,
             annotationPass, materialThumbs, skeletonView, batcher, clayMaterial, uvMaterial, wireMaterial],

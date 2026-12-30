@@ -57,7 +57,7 @@ import { kernelFeatures } from './kernel-features.js';
 import { rindrFeature, rindrFeatureName } from './kernel-feature-tag.js';
 import { SOAP_PT } from './materials/soap-pt.js';
 import { GAUSS_PT } from './splat/gaussian-pt.js';
-import { edgeBase } from './materials/edges.js';
+import { edgeBase, EDGE_WEAR_PT } from './materials/edges.js';
 import { emits } from './emitters.js';
 import { RindrAtlasTexture, TEX_LOD_CONE } from './pt-texture-lod.js';
 import { TEX_LOD, uvScaleLod } from './texture-lod.js';
@@ -103,6 +103,7 @@ const RINDR_MEMBERS = {
     mediumTint: 'float',   // 1: the glass lobe does not tint (accurate subsurface – the medium brings the colour)
     ...Object.fromEntries(RINDR_MAPS.map(k => [k, 'int'])),
     edgeStrength: 'float',   // rounded edges (edges.js): the tilt's scale – the radius rides in anisotropyRotation
+    edgeWear: 'float',       // … and how much its outer edges are polished (rindrEdgeWearShare)
     fresnelNormal: 'float',   // 1: a dielectric's gloss by Fresnel at the shading normal (rindr-fresnel-normal)
     ...Object.fromEntries(RINDR_MAPS.map(k => [`${k}Transform`, 'mat3'])),
 };
@@ -289,6 +290,7 @@ export class RindrShadingModel extends GLTFShadingModel {
                 ${ [MEDIUM_MAP] }
                 ${ [TEX_LOD.decl] }
                 ${ [WOOL_PT.tint] }
+                ${ [EDGE_WEAR_PT.decl] }
                 // texture filtering: the footprint of this hit (uv channel of the first map the material has)
                 var uvMap = material.map;
                 uvMap = select( uvMap, material.normalMap, uvMap == -1 );
@@ -300,6 +302,14 @@ export class RindrShadingModel extends GLTFShadingModel {
                 uvMap = select( uvMap, 0, uvMap == -1 && material.graphIndex >= 0 );   // a traced graph reads uv channel 0
                 ${ TEX_LOD_CONE }( hit, vertexData.position.xyz, uvMap );
                 var surf = ${ surfaceRecord }( material, objectColor, vertexData, hit, view, blurRoughness );
+
+                // edge wear (edges.js): the share of the roughness left, set by the megakernel at this hit (0 = none)
+                if ( rindrEdgeWearShare > 0.0 && material.edgeWear > 0.0 ) {
+
+                    surf.roughness = max( surf.roughness * rindrEdgeWearShare, min( surf.roughness, 0.045 ) );
+
+                }
+                rindrEdgeWearShare = 0.0;
 
                 // OpenPBR (rindr-openpbr): base_diffuse_roughness per pixel × the map's red channel (three.js r187 raster: the same)
                 if ( material.diffuseRoughnessMap != -1 ) {
@@ -525,6 +535,7 @@ export class RindrShadingModel extends GLTFShadingModel {
             floats[at('coatAnisotropyRotation')] = field(m, 'coatAnisotropyRotation', 0);
             floats[at('mediumTint')] = field(m, 'mediumTint', 0);
             floats[at('edgeStrength')] = field(m, 'edgeStrength', 1);
+            floats[at('edgeWear')] = field(m, 'edgeWear', 0);
             floats[at('fresnelNormal')] = field(m, 'fresnelNormal', 0) > 0 ? 1 : 0;
             for (const key of RINDR_MAPS) {
                 data[at(key)] = this.getTextureDescriptor(m, key);

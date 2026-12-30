@@ -133,6 +133,7 @@ export const PARAMS = [
     { key: 'edgeRadius', type: 'number', min: 0, max: 20, default: 0, group: 'edges' },
     { key: 'edgeStrength', type: 'number', min: 0, max: 1, default: 1, group: 'edges' },
     { key: 'edgeConcave', type: 'number', min: 0, max: 1, default: 1, group: 'edges' },
+    { key: 'edgeWear', type: 'number', min: 0, max: 1, default: 0, group: 'edges' },   // outer edges polished within the radius
 ];
 const PARAM_BY_KEY = Object.fromEntries(PARAMS.map(p => [p.key, p]));
 
@@ -726,7 +727,7 @@ function applyParams(material, params) {
         material.iridescenceIOR = p.iridescenceIOR;
         material.iridescenceThicknessMinimum = material.iridescenceThicknessMaximum = p.iridescenceThickness;
     }
-    material.setEdges(p.edgeRadius, p.edgeConcave, p.edgeStrength);
+    material.setEdges(p.edgeRadius, p.edgeConcave, p.edgeStrength, p.edgeWear);
     material.toon = p.toon > 0;
     material.flat = p.flat > 0;
     if (material.flat) {

@@ -49,6 +49,12 @@ export class GroundProjection {
         this._texture = null;
     }
 
+    /** Raster: no shadow where `node` is 1 – the glass' shadow comes from its light there (ground-caustics.js) */
+    leaveOut(node) {
+        this.material.opacityNode = this.material.opacityNode.mul(node.oneMinus());
+        this.material.needsUpdate = true;
+    }
+
     /** Shadow shown (false: the disc is only there for the ground reflection / puddles) */
     set shadow(v) {
         this._shadowOn.value = v ? 1 : 0;

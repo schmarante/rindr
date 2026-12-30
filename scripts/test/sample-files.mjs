@@ -95,3 +95,25 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 `;
+
+/** a ball (smooth normals, material "glass") in front of a wall – or over a floor –, its left half red, its right half blue
+ *  (metres); materials: lensMtl */
+export function lensObj(floor = false) {
+    const v = [], n = [], faces = [], ROWS = 32, COLS = 48;
+    for (let i = 0; i <= ROWS; i++) for (let j = 0; j <= COLS; j++) {
+        const a = i / ROWS * Math.PI, b = -j / COLS * 2 * Math.PI, d = [Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)];
+        n.push(d);
+        v.push(d.map(x => x * 0.05));
+        if (i < ROWS && j < COLS) { const p = i * (COLS + 1) + j + 1, q = p + COLS + 1; faces.push([p, q, p + 1], [p + 1, q, q + 1]); }
+    }
+    const f = faces.map(t => `f ${t.map(i => `${i}//${i}`).join(' ')}`), wall = [];
+    for (const [name, x0, x1] of [['red', -0.2, 0], ['blue', 0, 0.2]]) {
+        const at = v.length;
+        n.push(floor ? [0, 1, 0] : [0, 0, 1]);
+        v.push(...[[x0, -0.15], [x1, -0.15], [x1, 0.15], [x0, 0.15]].map(([x, a]) => (floor ? [x, -0.055, -a] : [x, a, -0.15])));
+        wall.push(`o ${name}`, `usemtl ${name}`, `f ${[1, 2, 3, 4].map(i => `${at + i}//${n.length}`).join(' ')}`);
+    }
+    return ['mtllib lens.mtl', ...v.map(p => `v ${p.join(' ')}`), ...n.map(p => `vn ${p.join(' ')}`), 'o ball', 'usemtl glass', ...f, ...wall].join('\n');
+}
+
+export const lensMtl = 'newmtl glass\nKd 1 1 1\nnewmtl red\nKd 0.8 0.02 0.02\nnewmtl blue\nKd 0.02 0.02 0.8\n';

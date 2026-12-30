@@ -222,6 +222,17 @@ export class RenderBatcher {
         this.changed = true;
     }
 
+    /** Inside a pass that runs within the frame's render? */
+    get nested() { return this._depth > 1; }
+
+    /** The models' visible meshes of this frame (valid inside `beforeDraw`) */
+    get shown() {
+        if (this.enabled) return this._shown;
+        const out = [];
+        for (const root of this.roots()) root?.traverseVisible(o => { if (o.isMesh) out.push(o); });
+        return out;
+    }
+
     _attach(camera) {
         if (this._synced !== this.frame) {
             this._synced = this.frame;

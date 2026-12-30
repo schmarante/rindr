@@ -184,6 +184,9 @@ frameworks move elements, and an element out of the page goes on when it is put 
 - **Order:** the import queue stops, dialogs, renders, previews (`MaterialThumbs.stop`) and bakes (`GraphApplier.stop`) end as if
   cancelled – the player stays in the loop meanwhile (they need frames), 15 s at most. Then models (`clearModel`), page-wide
   registrations, HQ engine, GPU memory, canvas (`removePlayer`), memory reservation (`forgetOwner`).
+- **Work still running at the limit** must not touch anything of the player afterwards: three.js uploads a freed texture again when it is
+  drawn once more, and nobody frees it then (a material preview waiting for its shaders brought back the 4k studio light and its PMREM,
+  135 MB per player). So: check for the end after every `await`, let go of the light in `stop()` (`material-thumbs.js`).
 - **`lifetime.js`:** `life.signal` goes to every listener on window, document and canvas, in the modules as `signal` in their options;
   observers, timers and removers into `life.onEnd()`. **A new page-wide listener or registration needs one of the two** – otherwise the
   whole player stays in memory with it (`players.test.mjs` notices).

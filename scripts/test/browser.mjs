@@ -67,7 +67,8 @@ export async function launch() {
     const tabs = `http://${new URL(address).host}/json`;
     return {
         pid: child.pid,
-        async page(url) {
+        /** init: code that runs in the page before its own */
+        async page(url, init) {
             const target = await (await fetch(`${tabs}/new?about:blank`, { method: 'PUT' })).json();
             const tab = await connect(target.webSocketDebuggerUrl);
             const errors = [];
@@ -75,6 +76,7 @@ export async function launch() {
             tab.on('Runtime.consoleAPICalled', e => { if (e.type === 'error') errors.push(e.args.map(a => a.value ?? a.description ?? a.type).join(' ')); });
             await tab.send('Runtime.enable');
             await tab.send('Page.enable');
+            if (init) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: init });
             await tab.send('Page.navigate', { url });
             /** run fn(...args) in the page and return its (awaited) result */
             const run = async (fn, ...args) => {

@@ -36,6 +36,10 @@ Load a finished HDRI or create own variants of the procedural HDRIs (template: S
 [X] Pins (light markers, movable and editable): circle, rectangle with rounded corners, gradient (with gradient editor); no picture pins
 [X] Workspace can be undocked
 
+### Glass and metal in Standard (`notes/rendering.md`)
+[X] Glass with its real path (refracted twice, colour by thickness), its light and coloured shadow on the ground
+[X] Neighbouring parts and the floor reflected in polished metal, also from outside the picture
+
 ### Ground
 [X] Ground reflection (strength, blur) and rainy weather with procedural puddles – HQ only (`notes/environment.md`)
 

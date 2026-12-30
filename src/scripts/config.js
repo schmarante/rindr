@@ -185,6 +185,13 @@ export const RASTER = {
     // at most every `costRatio` × its own CPU time (large assemblies: in between the last result is reprojected).
     // Test: ?ao=0 (not even hooked into the materials)
     ao: { enabled: true, radius: 0.08, viewRadius: 0.15, strength: 1.5, samples: 12, bias: 0.1, resolution: 0.5, maxPixels: 1_200_000, minTexels: 12, memoryShare: 0.02, maxScreen: 0.15, costRatio: 10 },
+    // glass with a real path through the object, refracted where it enters and leaves (glass-refraction.js): maxPixels
+    // of its exit buffers, at most memoryShare of the budget
+    glass: { maxPixels: 4_000_000, memoryShare: 0.02 },
+    raySamples: 4,   // rays per pixel in glass and in metal (screen-reflections.js; antialiasing of what is seen in glass and metal). Test: ?rays=<n>
+    // light spots under glass on the ground (ground-caustics.js): photons per side of the grid, texels per side of the map; more
+    // glass than maxTriangles: none
+    caustics: { photons: 1024, size: 768, maxTriangles: 1_000_000 },
 };
 
 // Cluster LOD (lod/lod-store.js, render-batcher.js): distant instances drawn with fewer triangles in Basic/Default
