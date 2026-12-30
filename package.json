@@ -10,7 +10,7 @@
     "build": "astro build && vite build -c vite.player.config.mjs",
     "preview": "astro preview",
     "build:player": "vite build -c vite.player.config.mjs",
-    "test": "node --test \"scripts/test/*.test.mjs\""
+    "test": "node --test --test-concurrency=1 \"scripts/test/*.test.mjs\""
   },
   "dependencies": {
     "@pmndrs/upscaler": "^0.6.2",

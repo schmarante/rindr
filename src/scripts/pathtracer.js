@@ -73,7 +73,7 @@ const engine = {
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
 const SHARED = ['_loading', '_loadDenoiser', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
-    '_compileJobs', '_skips', '_lastSkips', '_tsPending', '_timestamps', '_timings', '_megakernel', '_denoisePrep', '_motionPrep',
+    '_compileJobs', '_skips', '_skipFailed', '_lastSkips', '_tsPending', '_timestamps', '_timings', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
     'denoiseLoading'];
 
@@ -424,7 +424,10 @@ export class PathTracingView {
         // pipeline not ready yet (async compile running): skip
         backend.compute = (group, node, bindings, pipeline, dispatchSize) => {
             if (backend.get(pipeline).pipeline) compute(group, node, bindings, pipeline, dispatchSize);
-            else this._skips = (this._skips || 0) + 1;   // timing of these frames is meaningless (_readTimestamps)
+            else {
+                this._skips = (this._skips || 0) + 1;   // timing of these frames is meaningless (_readTimestamps)
+                this._skipFailed = !!backend.get(pipeline).error;   // it will not come any more (renderRegion)
+            }
         };
     }
 
@@ -1185,7 +1188,7 @@ export class PathTracingView {
                 this.onUse?.();   // other players drew meanwhile
                 this._tracing = true;
                 this._accelScope = !!accel?.usable;
-                const skipped = hooks?.skippedHere;
+                const skipped = hooks?.skippedHere, skips = this._skips;
                 try {
                     for (let i = 0; i < perFrame && progress() < samples; i++) backend.update();
                 } finally {
@@ -1197,6 +1200,14 @@ export class PathTracingView {
                 if (accel?.forwardedThisRound) await accel.endRound().catch(() => {});
                 else await device.queue.onSubmittedWorkDone();
                 if (left) { this._compiled = true; continue; }   // counted, not traced: start over
+                // the same while the library compiles the kernel itself, begun by the view before the job (_compiling does not
+                // count that one): without this the buckets came back empty, a black picture that counted as finished
+                if (this._skips !== skips) {
+                    if (this._skipFailed) throw new Error(t('render.gpuError'));
+                    this._compiled = true;
+                    await wait(50);
+                    continue;
+                }
                 onProgress?.(Math.min(progress() / samples, 1));
                 const done = Math.floor(progress());
                 if (onPartial && done >= nextPartial && done < samples) {
@@ -2195,7 +2206,7 @@ export class PathTracingView {
     /** light beams (light-beams.js): the photon kernel with its beam pass – null while they are off or it is not ready
      *  (compiled asynchronously on first use) */
     get beamSource() {
-        const k = this.glassShadow.beams > 0 && this.owner && this.ready && CAUSTICS.on.value === 1 ? this._caustics : null;
+        const k = this._beamsOn() ? this._caustics : null;
         if (!k?.ready || k.beamCompiling) return null;
         if (k.beamsFor === k.beamKernel) return k;
         k.beamCompiling = true;
@@ -2213,7 +2224,14 @@ export class PathTracingView {
     }
 
     /** light beams belong to the picture (a file waits until they are drawn – viewer.js beamsBusy) */
-    get beamsWanted() { return this.glassShadow.beams > 0 && this.owner && this.ready && CAUSTICS.on.value === 1 && !!this._caustics?.ready; }
+    get beamsWanted() { return this._beamsOn() && !!this._caustics?.ready; }
+
+    // (the scene's own need too: CAUSTICS.on follows only with the next traced frame – while the kernel for changed materials
+    // compiled, the beams went on through the new scene, through wool until the GPU was reset)
+    _beamsOn() {
+        return this.glassShadow.beams > 0 && this.owner && this.ready && CAUSTICS.on.value === 1
+            && this.glassShadow.mode === 'caustics' && kernelFeatures.current.has('caustics');
+    }
 
     // a camera change pending (restartCamera) taken over – true if there was one
     _applyCamera() {

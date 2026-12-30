@@ -55,7 +55,9 @@ export async function launch() {
     const child = spawn(findBrowser(), [...mode, '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
         '--window-size=640,480', '--lang=en-US', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--password-store=basic', '--ignore-gpu-blocklist', '--disable-dev-shm-usage', '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-        ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+        ...(process.env.CI ? ['--no-sandbox'] : []),
+        // started with administrator rights Chrome hands over to a second process without them and ends – with its address
+        ...(process.platform === 'win32' ? ['--do-not-de-elevate'] : []), 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     let output = '';
     const address = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`The browser did not start: ${output.slice(-500)}`)), 20000);
@@ -85,7 +87,7 @@ export async function launch() {
                 return r.result.value;
             };
             /** wait until fn(...args) returns something true in the page */
-            const until = async (fn, { args = [], ms = 30000 } = {}) => {
+            const until = async (fn, { args = [], ms = process.env.CI ? 80000 : 30000 } = {}) => {   // (the deployment's computer is slow at times)
                 for (const end = Date.now() + ms; ;) {
                     const value = await run(fn, ...args).catch(err => { if (err.message === 'The page is gone') throw err; return null; });   // (the page may still be loading)
                     if (value) return value;

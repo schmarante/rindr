@@ -200,6 +200,27 @@ test('a failed render ends with its error, the next one works', pathTraced, asyn
     assert.ok(r.next > 1000, String(r.next));
 });
 
+test('buckets begun while the view\'s kernel still compiles are not empty', pathTraced, async t => {
+    const page = await open(t);
+    const r = await page.run(async () => {
+        const { pathTracing } = __viewer;
+        // another material than the scene's: a kernel this browser has not compiled yet
+        await __viewer.host.setMaterial('samplescene/MAIN/MAIN_MATERIAL', 'glass-clear');
+        __viewer.setViewMode('hq');
+        const compiling = () => pathTracing.getStatus().jobs?.some(j => j.key === 'kernel');
+        for (let i = 0; i < 6000 && !compiling(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+        const met = !!compiling(), { injectImage } = pathTracing;
+        let light = 0;
+        pathTracing.injectImage = (data, ...rest) => { for (let i = 0; i < data.length; i += 4) light += data[i]; return injectImage.call(pathTracing, data, ...rest); };
+        await __viewer.renderDistributedImage({ width: 256, height: 192 }, 2);
+        delete pathTracing.injectImage;
+        return { met, light };
+    });
+    assert.ok(r.met, 'the kernel was not compiling');
+    assert.ok(r.light > 100, `light in the picture: ${r.light}`);
+    assert.deepEqual(page.errors, []);
+});
+
 test('a second page as render client renders the whole picture', pathTraced, async t => {
     const client = await browser.page(`${server.origin}${server.base}?debug&render-client=second`);
     t.after(() => client.close());
