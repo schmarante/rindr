@@ -12,6 +12,8 @@
 // real (standard only): the file's UVs at their real size – RINDR takes one UV unit as UV_TILE mm, an unwrap spreads
 // a whole object over 0..1 (a 20 cm ball: ~340 mm per unit, every material 3.4× too large); with real the UVs are
 // scaled by (mm per UV unit of the mesh) / UV_TILE – world area over UV area at rest (uvDensity). Box UVs give 1.
+// Where the file's UVs run once around the object (0 meets 1, uvCloses) the scale is fitted so that a whole number of
+// the material's tiles goes around (closedScale) – at the exact scale the pattern broke off along that seam.
 // Cylinder and sphere: the repeats around are rounded to a whole number for the material on the mesh (its tile
 // size × scale) → the seam where the circle closes matches exactly.
 //
@@ -51,6 +53,39 @@ export function uvDensity({ positions: P, uvs: U, index: I }, m) {
         uvArea += Math.abs((U[b * 2] - U[a * 2]) * (U[c * 2 + 1] - U[a * 2 + 1]) - (U[c * 2] - U[a * 2]) * (U[b * 2 + 1] - U[a * 2 + 1])) / 2;
     }
     return uvArea > 1e-12 && area > 0 ? Math.sqrt(area / uvArea) : UV_TILE;
+}
+
+/**
+ * Do the UVs run around the object – are there corners at the same place whose u (or v) differs by a whole number
+ * while the other one is the same (0 meets 1)? Then a tiling texture passes this seam unseen as long as whole tiles
+ * lie between both sides. Only when most of the UV seam is like that (islands of an atlas meet anyhow).
+ */
+export function uvCloses({ positions: P, uvs: U }) {
+    const n = P.length / 3;
+    const size = 2 ** Math.ceil(Math.log2(Math.max(n, 1) * 2)), first = new Int32Array(size).fill(-1);   // hash table: place → its first vertex
+    const bits = new Int32Array(P.buffer, P.byteOffset, P.length);
+    let seam = 0, closed = 0;
+    for (let i = 0; i < n; i++) {
+        const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+        let h = Math.imul(bits[i * 3], 73856093) ^ Math.imul(bits[i * 3 + 1], 19349663) ^ Math.imul(bits[i * 3 + 2], 83492791);
+        h = (h ^ (h >>> 15)) & (size - 1);
+        let j;
+        while ((j = first[h]) >= 0 && (P[j * 3] !== x || P[j * 3 + 1] !== y || P[j * 3 + 2] !== z)) h = (h + 1) & (size - 1);
+        if (j < 0) { first[h] = i; continue; }
+        const du = Math.abs(U[i * 2] - U[j * 2]), dv = Math.abs(U[i * 2 + 1] - U[j * 2 + 1]);
+        if (du < 1e-4 && dv < 1e-4) continue;   // split for its normal only
+        seam++;
+        const whole = d => d > 0.5 && Math.abs(d - Math.round(d)) < 1e-3;
+        if ((whole(du) && dv < 1e-3) || (whole(dv) && du < 1e-3)) closed++;
+    }
+    return closed >= 2 && closed * 2 > seam;
+}
+
+/** scale of UVs that run around the object, fitted to a whole number of tiles per UV unit; unchanged when a tile is
+ *  more than twice as large as the way around (a brick wall would shrink to toy bricks – there the seam stays) */
+export function closedScale(scale, tile) {
+    const around = Math.round(scale * UV_TILE / tile);
+    return around >= 1 ? around * tile / UV_TILE : scale;
 }
 
 /** frame of a mapping: centre, axis and two perpendicular directions (rotated about the axis) */
@@ -186,7 +221,7 @@ export class UvMapper {
         this._queue = Promise.resolve();
         this._dirty = new Set();   // nodes waiting for a projection
         this._pumping = false;
-        this._tiled = new Set();   // meshes with cylinder/sphere – their repeats depend on the material
+        this._tiled = new Set();   // meshes whose UVs depend on the material's tile size (_apply)
     }
 
     /** own mapping of a node (null = none) */
@@ -281,7 +316,7 @@ export class UvMapper {
         return run;
     }
 
-    /** meshes whose cylinder/sphere repeats depend on the material: again when material or tile size changed */
+    /** meshes whose UVs depend on the material's tile size: again when material or tile size changed */
     refreshMaterials() {
         const stale = [];
         for (const mesh of this._tiled) {
@@ -330,7 +365,11 @@ export class UvMapper {
             if (!g) continue;
             const tile = this.hooks.tileOf(mesh.material);
             if (mapping.type === 'standard') {
-                const s = (mapping.real ? uvDensity(g, restMatrix(mesh)) / UV_TILE : 1) / (mapping.scale > 0 ? mapping.scale : 1);
+                let s = (mapping.real ? uvDensity(g, restMatrix(mesh)) / UV_TILE : 1) / (mapping.scale > 0 ? mapping.scale : 1);
+                if (mapping.real) {
+                    job.closed = base.userData.uvCloses ??= uvCloses(g);
+                    if (job.closed) s = closedScale(s, tile);
+                }
                 job.g = { positions: g.positions.slice(), normals: g.normals.slice(), index: g.index.slice(), uvs: g.uvs.map(x => x * s) };
             } else {
                 job.g = projectUVs(g, restMatrix(mesh).elements, mapping, frame.frame, tile, frame.radius);
@@ -361,8 +400,8 @@ export class UvMapper {
             mesh.userData.uvBase = job.base;
             mesh.geometry = this.hooks.makeGeometry(job.g);
             if (!job.g.tangents && mesh.material?.normalMap) mesh.geometry.computeTangents();
-            // depends on the material's tile size: cylinder/sphere (whole repeats around), offsets (in tiles)
-            const tiled = ['cylinder', 'sphere'].includes(job.mapping.type) || !!(job.mapping.offsetU || job.mapping.offsetV);
+            // depends on the material's tile size: whole repeats around (cylinder, sphere, closed UVs), offsets (in tiles)
+            const tiled = ['cylinder', 'sphere'].includes(job.mapping.type) || job.closed || !!(job.mapping.offsetU || job.mapping.offsetV);
             mesh.userData.uvMapTile = tiled ? job.tile : -1;
             if (tiled) this._tiled.add(mesh); else this._tiled.delete(mesh);
             if (old !== job.base) disposeGeometry(old);
