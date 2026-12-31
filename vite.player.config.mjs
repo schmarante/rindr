@@ -27,14 +27,6 @@ function crossOriginWorkers() {
     };
 }
 
-// the denoiser's weights next to the player (viewer.js: `${assetBase}oidn/…`)
-function copyDenoiserWeights() {
-    return {
-        name: 'rindr-player-oidn',
-        writeBundle() { fs.cpSync('public/oidn', `${outDir}/oidn`, { recursive: true }); },
-    };
-}
-
 // the iframe fallback's page (player/frame.js): one player over the whole frame – no inline script (CSP); transparent until
 // its player draws (the element outside shows the background the page asked for)
 const FRAME_HTML = `<!doctype html>
@@ -51,7 +43,7 @@ const app = astroConfig.vite;
 export default defineConfig({
     base: './',
     publicDir: false,
-    plugins: [...app.plugins, crossOriginWorkers(), copyDenoiserWeights(), framePage()],
+    plugins: [...app.plugins, crossOriginWorkers(), framePage()],
     worker: { ...app.worker, plugins: () => [crossOriginWorkers()] },
     define: app.define,
     optimizeDeps: app.optimizeDeps,

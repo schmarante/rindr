@@ -29,6 +29,10 @@ GitHub Pages sets no COOP/COEP → `public/coi-serviceworker.js` as the first sc
 
 If the page is already isolated (own server with `.htaccess`, `npm run dev`) it does not register. Messages only with `?debug` (`public/coi-config.js` – a file instead of an inline script because of the CSP). Without isolation (e.g. private mode without service workers) fallbacks apply: STEP workers with copies (number by file size), splats without shared memory.
 
+## Files kept in the browser
+
+`keptFile(url, check)` (`src/scripts/kept-file.js`): for large files of the build that rarely change (the denoiser's weights). Imported with `?url`, so the name carries a hash of the content – a new file has a new name, nobody has to count versions. Stored in the browser's Cache API (`rindr-files`) under the name alone: one download per visitor and site, shared by the app and all player versions; earlier versions of the same file are removed. Needed because GitHub Pages allows only 10 minutes of caching and an embedding site's server often nothing at all; on our server `.htaccess` additionally marks `_astro/` and the player's `assets/` as unchanging for a year. `check` keeps error pages delivered with status 200 out. Without the store (no https, storage blocked or full) and in the dev server (no hash) it is an ordinary fetch.
+
 ## Security headers
 
 - Content-Security-Policy as `<meta>` in index.astro (only in the production build – the dev server needs HMR/inline scripts): no inline script, `'wasm-unsafe-eval'` for WebAssembly, `worker-src blob:` for Draco/KTX2, `connect-src https:` (AI service `KI.endpoint` and textures from other servers – these only on a click in the asset window with progress per file, `remote-textures.js`, `notes/mesh-import.md`). Referrer-Policy as `<meta>`.

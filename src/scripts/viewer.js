@@ -2,6 +2,8 @@ import { eventTarget, layerFor } from './shadow-dom.js';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ContourPass } from './materials/contour.js';
+// the denoiser's network (Apache 2.0, from RenderKit/oidn-weights)
+import denoiseWeightsUrl from '../assets/oidn/rt_hdr_alb_nrm.tza?url';
 import { ScreenFade } from './screen-fade.js';
 import { HdriRenderService, makeEnvTexture, LatestRender, LIVE_WIDTH } from './hdri/hdri-service.js';
 import { studioPreset, cloneHdri, hdriFromFile, normalizeHdri } from './hdri/hdri-model.js';
@@ -236,7 +238,7 @@ export async function createPlayer(options = {}) {
         for (const fn of sizeHandlers) fn();
     }
 
-    // where the app's files lie (models/, hdr/, oidn/, samplescene/): the page's base path; an embedded player gets its
+    // where the app's files lie (models/, hdr/, samplescene/): the page's base path; an embedded player gets its
     // own (notes/player.md)
     const ASSET_BASE = options.assetBase ?? import.meta.env.BASE_URL;
     // model at the start: file name from public/models (app.js: ?model=…) or a URL (<rindr-player src>), otherwise empty
@@ -246,8 +248,6 @@ export async function createPlayer(options = {}) {
     const SAMPLE_SCENE = !!options.sampleScene;
     // sub folders allowed (e.g. ?model=folder/scene.gltf – .bin/textures are resolved relative to it)
     const MODEL_URL = options.modelUrl ?? `${ASSET_BASE}models/${(MODEL_FILE || '').split('/').map(encodeURIComponent).join('/')}`;
-    // OIDN weights (Apache 2.0, from RenderKit/oidn-weights)
-    const DENOISE_WEIGHTS_URL = `${ASSET_BASE}oidn/rt_hdr_alb_nrm.tza`;
 
     // status text in the middle and progress display at the bottom: what is shown is the engine's (engine/status.js),
     // ui/status-line.js draws it
@@ -753,7 +753,7 @@ export async function createPlayer(options = {}) {
     }
 
     // --- Pathtracing (three-gpu-pathtracer, WebGPU) ---
-    const pathTracing = new PathTracingView(renderer, { denoiseWeightsUrl: DENOISE_WEIGHTS_URL });
+    const pathTracing = new PathTracingView(renderer, { denoiseWeightsUrl });
     // the page's path tracing engine came back from another player (pathtracer.js claim): this player's scene into it again
     pathTracing.onAttach = () => { wake('attach'); prepareSplatVolume(); updatePathTracingScene(); };
     // an HQ player without the engine: its last picture stays on the canvas (or the raster view until it gets the engine)

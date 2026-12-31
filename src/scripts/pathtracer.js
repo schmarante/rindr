@@ -33,6 +33,7 @@ import { setBucketRegion } from './distributed/bucket.js';
 import { renderLocalTiles } from './distributed/local-tiles.js';
 import { bucketEdge, checkedGpuWork, denoisePlan, limitWholeDenoise, maybeOutOfMemory, pacedEdge, renderMemory } from './render-memory.js';
 import { denoiseWindowed } from './denoise-tiles.js';
+import { keptFile } from './kept-file.js';
 import { PASS_BYTES_PER_PIXEL, preparePassBuffer, setPassesEnabled, readPasses } from './light-passes.js';
 import { kernelFeatures } from './kernel-features.js';
 import { SAMPLE_DISPATCHED_FLAG } from 'three-gpu-pathtracer/src/webgpu/constants.js';
@@ -73,6 +74,7 @@ const engine = {
 };
 const OWNED = ['pathTracer', 'denoiser', 'upscaler', 'kuwahara', 'motionDenoiser', 'motionUpscaler', 'guides', 'denoiseGuides',
     'imageFade', 'adaptiveSampler', '_imageChain'];
+const isWeights = buffer => { const [a, b] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength)); return a === 0xD7 && b === 0x41; };   // (TZA)
 const SHARED = ['_loading', '_loadDenoiser', '_GuideKernel', '_tracing', '_compiling', '_compileStart', '_compiled', '_ownCompile',
     '_compileJobs', '_skips', '_skipFailed', '_lastSkips', '_tsPending', '_timestamps', '_timings', '_megakernel', '_denoisePrep', '_motionPrep',
     '_motionReady', '_caustics', '_causticsLib', '_causticsLoad', '_emitters', '_emittersVersion', '_envSum', '_helpers', 'denoiseProgress',
@@ -596,7 +598,7 @@ export class PathTracingView {
         let unet;
         try {
             // time per GPU submission (PATHTRACING.denoiseSubmitMs) – the library's default in cautious mode
-            unet = await this._loadDenoiser(url, { device: backend?.device ?? this.renderer.backend.device, hdr: true,
+            unet = await this._loadDenoiser(await keptFile(url, isWeights), { device: backend?.device ?? this.renderer.backend.device, hdr: true,
                 ...(this.gpuCautious ? {} : { targetSubmitMs: PATHTRACING.denoiseSubmitMs }) });
         } finally {
             this.denoiseLoading = false;

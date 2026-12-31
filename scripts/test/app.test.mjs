@@ -262,6 +262,28 @@ test('a second page as render client renders the whole picture', pathTraced, asy
     assert.deepEqual([...page.errors, ...client.errors], []);
 });
 
+test('the denoiser\'s network is fetched once and then comes from the browser', pathTraced, async t => {
+    const render = async () => {
+        const page = await open(t);
+        const r = await page.run(async () => {
+            const { pathTracing: pt } = __viewer;
+            pt.setDenoise(true);
+            const picture = await __viewer.exportImage(false, null, null, { width: 192, height: 128 }, 2);
+            const kept = async () => (await (await caches.open('rindr-files')).keys()).map(k => k.url.split('/').pop());
+            for (let i = 0; i < 50 && !(await kept()).length; i++) await new Promise(ok => setTimeout(ok, 100));
+            return { picture: !!picture, failed: !!pt.denoiser._failed, network: !!pt.denoiser._unets.aux, kept: await kept(), fetched: performance.getEntriesByType('resource').filter(e => e.name.includes('.tza')).length };
+        });
+        assert.deepEqual(page.errors, []);
+        await page.close();
+        return r;
+    };
+    await browser.page(`${server.origin}${server.base}`).then(async page => { await page.until(() => !!globalThis.caches); await page.run(() => caches.delete('rindr-files')); await page.close(); });
+    const first = await render(), second = await render();
+    assert.ok(first.picture && first.network && !first.failed && second.picture && second.network && !second.failed, JSON.stringify([first, second]));
+    assert.match(first.kept.join(), /^rt_hdr_alb_nrm\.[\w-]{8,}\.tza$/);
+    assert.deepEqual([first.fetched, second.fetched, second.kept], [1, 0, first.kept]);
+});
+
 test('a denoiser that fails leaves the picture, and a scene change while saving only costs the helper passes', pathTraced, async t => {
     const page = await open(t);
     const result = await page.run(async () => {
