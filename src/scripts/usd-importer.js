@@ -282,7 +282,8 @@ USDComposer.prototype.applyTransform = function (obj, fields, attrs = {}) {
 const layerIds = new WeakMap();
 // subdivision surfaces (UsdGeomMesh subdivisionScheme, user Oct. 2026: "the sample scene as USD – the polygon count of
 // MAX plus MeshSmooth"): an authored "catmullClark" → Catmull–Clark (subdivide.js) before the composer triangulates –
-// positions smoothed, UVs linear (faceVarying with or without indices, or per vertex), authored normals dropped (the
+// positions and UVs smoothed – UVs as faceVaryingLinearInterpolation says: not authored = the spec's default cornersPlus1
+// (seams as curves, corners stay), "boundaries" = seams stay as they are, "all" = linear – (faceVarying with or without indices, or per vertex), authored normals dropped (the
 // composer computes them from the shared points), GeomSubsets follow their faces (each child knows its input face).
 // Not authored = left as it is, although the spec's default is catmullClark: most exporters write polygon meshes without
 // the attribute. Level: rindr:subdivisionLevel (USD leaves it to the renderer), otherwise SUBDIV_LEVEL; lowered while the
@@ -311,12 +312,14 @@ function subdivided(fields, subsets = null) {
         for (let j = 0; j < counts[f]; j++, k++) { v.push(index[k]); if (uv) uv.push(uvOf(k, index[k])); }
         faces.push(uv ? { v, uv } : { v });
     }
-    const r = catmullClark({ P: Array.from(points), faces, uvs: uvOf ? Array.from(uvs) : null }, level);
+    const uvRule = fields.faceVaryingLinearInterpolation;
+    const smoothUvs = uvRule === 'all' ? null : uvRule === 'boundaries' ? 'seams' : 'corners';
+    const r = catmullClark({ P: Array.from(points), faces, uvs: uvOf ? Array.from(uvs) : null }, level, { smoothUvs });
     const out = { ...fields, points: Float32Array.from(r.P), faceVertexCounts: new Int32Array(r.faces.length).fill(4) };
     const fvi = new Int32Array(r.faces.length * 4), uvi = r.uvs ? new Int32Array(r.faces.length * 4) : null;
     r.faces.forEach((f, i) => { fvi.set(f.v, i * 4); if (uvi) uvi.set(f.uv, i * 4); });
     out.faceVertexIndices = fvi;
-    for (const key of ['normals', 'normals:indices', 'primvars:normals', 'primvars:normals:indices', 'primvars:st1', 'primvars:st1:indices', 'primvars:UVMap', 'subdivisionScheme']) delete out[key];
+    for (const key of ['normals', 'normals:indices', 'primvars:normals', 'primvars:normals:indices', 'primvars:st1', 'primvars:st1:indices', 'primvars:UVMap', 'subdivisionScheme', 'faceVaryingLinearInterpolation']) delete out[key];
     if (uvi) { out['primvars:st'] = Float32Array.from(r.uvs); out['primvars:st:indices'] = uvi; } else { delete out['primvars:st']; delete out['primvars:st:indices']; }
     // GeomSubsets: the faces whose input face was in the subset
     let subs = null;

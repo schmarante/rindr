@@ -24,7 +24,7 @@ asset window. Everything is read in the browser, nothing is uploaded.
 - **.3ds** via an own reader: meshes with UVs and smoothing groups, keyframer hierarchy and instances, Phong materials with colour, bump and opacity pictures
 - **.xsi** via an own reader (text form): model hierarchy with transforms, polygon meshes with normals and UVs, Phong materials with colour pictures
 - **.3mf** via an own reader: assemblies and instances, multi-part slicer projects, colours and textures
-- **.usd/.usda/.usdc/.usdz**: multi-file scenes with references, payloads and sublayers, shared geometry for referenced assets
+- **.usd/.usda/.usdc/.usdz**: multi-file scenes with references, payloads and sublayers, shared geometry for referenced assets; subdivision surfaces (`subdivisionScheme = "catmullClark"`) with smoothed UVs as the file asks (`faceVaryingLinearInterpolation`)
 - **.pbrt** scenes (version 4) via an own reader: shapes, object instances, materials and textures (measured materials approximated), area lights as real rectangle/disc lights in absolute units, the scene's environment map and camera with its exposure
 - **.vdb/.nvdb** voxel volumes (smoke, clouds, fire) via own readers
 

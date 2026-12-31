@@ -4,13 +4,51 @@
 // index …], mat?, root? }], uvs?: [u, v, …] }. Faces of the result: per input face its children in corner order (child
 // k starts at the parent's corner k), each with `root` = the input face it came from.
 
+// UV points that stay on smoothing: corners of the UV borders (one face only), ends of a seam, points where three or more
+// pieces meet; `all` = every point of a border
+function uvCorners({ faces }, all) {
+    const uses = new Map(), edges = new Map(), around = new Map();
+    const count = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+    const key = (a, b) => (a < b ? `${a},${b}` : `${b},${a}`);
+    for (const f of faces) f.uv.forEach((t, k) => {
+        count(uses, t);
+        count(edges, key(t, f.uv[(k + 1) % f.uv.length]));
+        if (!around.has(f.v[k])) around.set(f.v[k], new Set());
+        around.get(f.v[k]).add(t);
+    });
+    const border = new Map(), open = new Set();   // open: vertices on an open border of the mesh itself
+    for (const [e, n] of edges) if (n === 1) for (const t of e.split(',')) count(border, +t);
+    const sides = new Map();
+    for (const f of faces) f.v.forEach((v, k) => count(sides, key(v, f.v[(k + 1) % f.v.length])));
+    for (const [e, n] of sides) if (n === 1) for (const v of e.split(',')) open.add(+v);
+    const fixed = new Set();
+    for (const [t, n] of border) if (all || n !== 2 || uses.get(t) === 1) fixed.add(t);
+    for (const [v, points] of around) if (points.size > 2 || (points.size === 1 && !open.has(v))) for (const t of points) if (border.has(t)) fixed.add(t);
+    return fixed;
+}
+
 /**
  * Catmull–Clark subdivision, `iterations` times (at most 4); open borders stay borders (curve rule). UVs per corner (f.uv into
  * mesh.uvs) are subdivided linearly: face and edge points get the mean of their corners' UVs, a corner keeps its UV;
  * an edge point is shared only where both faces have the same UVs at the edge (seams stay seams).
+ * `smoothUvs`: UVs follow the same rule as the positions instead ('seams': their borders stay as they are, otherwise
+ * borders follow the curve rule and only their corners stay) – linear UVs on smoothed positions change their scale abruptly
+ * at every edge between a large and a small face.
  */
-export function catmullClark(mesh, iterations = 1) {
+export function catmullClark(mesh, iterations = 1, { smoothUvs = null } = {}) {
+    if (smoothUvs && mesh.uvs && mesh.faces.every(f => f.uv)) {
+        const r = catmullClark({ P: mesh.P, faces: mesh.faces.map(({ uv, ...f }) => f) }, iterations);
+        const flat = [];
+        for (let i = 0; i < mesh.uvs.length; i += 2) flat.push(mesh.uvs[i], mesh.uvs[i + 1], 0);
+        // the UVs as a mesh of their own: the same faces in the same order, open where the UVs have a seam
+        const t = catmullClark({ P: flat, faces: mesh.faces.map(f => ({ v: f.uv })), fixed: uvCorners(mesh, smoothUvs === 'seams') }, iterations);
+        r.faces.forEach((f, i) => { f.uv = t.faces[i].v; });
+        const uvs = [];
+        for (let i = 0; i < t.P.length; i += 3) uvs.push(t.P[i], t.P[i + 1]);
+        return { ...r, uvs };
+    }
     let { P, faces } = mesh;
+    const fixed = mesh.fixed;   // points that stay where they are (points keep their numbers over the iterations)
     let UV = mesh.uvs && faces.every(f => f.uv) ? mesh.uvs : null;
     for (let it = 0; it < Math.max(0, Math.min(iterations | 0, 4)); it++) {
         const nv = P.length / 3;
@@ -36,7 +74,8 @@ export function catmullClark(mesh, iterations = 1) {
         for (let v = 0; v < nv; v++) {
             const p = pt(v), border = vEdges[v].filter(e => e.faces.length === 1);
             let q;
-            if (border.length >= 2) {
+            if (fixed?.has(v)) q = p;
+            else if (border.length >= 2) {
                 const o1 = pt(border[0].a === v ? border[0].b : border[0].a), o2 = pt(border[1].a === v ? border[1].b : border[1].a);
                 q = [0, 1, 2].map(k => (o1[k] + o2[k] + 6 * p[k]) / 8);
             } else if (vFaces[v].length) {
