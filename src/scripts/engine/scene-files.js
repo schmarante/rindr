@@ -285,7 +285,9 @@ export function createSceneFiles(ctx) {
         showProgress(loadingText);
         try {
             const get = async href => {
-                const res = await fetch(href);
+                // always ask the server whether the file changed (304 if not): without a Cache-Control header the browser
+                // takes a file from its cache for days, even on a reload
+                const res = await fetch(href, { cache: 'no-cache' });
                 if (!res.ok) throw new Error(`${decodeURIComponent(new URL(href).pathname.split('/').pop())}: HTTP ${res.status}`);
                 return res.blob();
             };
