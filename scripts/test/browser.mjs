@@ -30,7 +30,8 @@ export function isBuilt() {
 export async function serve(extra = {}, pages = {}) {
     // built for a sub directory (BASE_PATH): served there
     const base = /(?:src|href)="(\/[^"]*?)_astro\//.exec(readFileSync(join(DIST, 'index.html'), 'utf8'))?.[1] ?? '/';
-    const roots = { ...extra, [base]: DIST };
+    // (test-files/: models only the tests need)
+    const roots = { ...extra, [`${base}test-files/`]: fileURLToPath(new URL('./files', import.meta.url)), [base]: DIST };
     const server = http.createServer((req, res) => {
         const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
         const isolated = { 'cache-control': 'no-store', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp', 'cross-origin-resource-policy': 'same-origin' };

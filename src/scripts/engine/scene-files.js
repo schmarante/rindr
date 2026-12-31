@@ -212,6 +212,7 @@ export function createSceneFiles(ctx) {
         const add = (path, blob) => { if (blob && !files.has(path)) files.set(path, blob); };
         for (const rm of runtimeModels()) {
             const src = rm.source || {};
+            if (src.shapes) continue;   // in the scene itself
             const main = src.file ?? src.main ?? (src.content != null ? new Blob([src.content]) : null) ?? (src.url ? await fetchBlob(src.url) : null);
             add(src.name, main);
             for (const f of src.files || []) add(f.path, f.file);
@@ -297,7 +298,9 @@ export function createSceneFiles(ctx) {
             let modelFiles = known;
             if (!modelFiles) {
                 const state = JSON.parse(await json.text());
-                const names = [...new Set([...(state.models || []).map(m => m.file?.name), state.model?.name].filter(Boolean))];
+                // (a model described in the scene itself needs no file)
+                const chunks = sceneModels(state).map(m => m.file).filter(f => f?.name && !f.shapes);
+                const names = [...new Set(chunks.map(f => f.name))];
                 modelFiles = await Promise.all(names.map(modelFile));
             }
             const files = [{ path: jsonName, file: new File([json], jsonName, { type: 'application/json' }) }, ...modelFiles];

@@ -35,7 +35,7 @@ async function open(t) {
             // baked materials, every part of the interface
             async add({ whole = false, ...attributes } = {}) {
                 const el = document.createElement('rindr-player');
-                for (const [k, v] of Object.entries({ ...(whole ? { scene: `${base}samplescene/samplescene.json`, features: 'all' } : { src: `${base}samplescene/samplescene.usda` }), ...attributes })) el.setAttribute(k, v);
+                for (const [k, v] of Object.entries({ ...(whole ? { scene: `${base}samplescene/samplescene.json`, features: 'all' } : { src: `${base}test-files/samplescene.usda` }), ...attributes })) el.setAttribute(k, v);
                 document.body.append(el);
                 if (attributes.activate) return el;
                 await el.ready;

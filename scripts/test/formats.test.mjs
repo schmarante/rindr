@@ -83,7 +83,7 @@ test('a second model next to the first, removed again; the next main model repla
         const note = async () => out.push([v.getModel()?.name, v.extraModels.map(x => x.name), (await kit.parts()).length]);
         await kit.drop('pins.step');
         await note();
-        const file = new File([await (await fetch(`${location.pathname}samplescene/samplescene.usda`)).blob()], 'second.usda');
+        const file = new File([await (await fetch(`${location.pathname}test-files/samplescene.usda`)).blob()], 'second.usda');
         await v.addModel({ name: 'second.usda', type: 'mesh', main: file, files: [] });
         await kit.settled();
         await note();
@@ -122,7 +122,7 @@ test('splats: alone, with a model, replaced – the tone curve comes and goes', 
         const v = __viewer, curve = () => v.tone.toneMapping, start = curve();
         await kit.drop('ball.ply');
         const alone = curve(), count = v.getSplats()?.count ?? v.getSplats()?.data?.count ?? null;
-        const file = new File([await (await fetch(`${location.pathname}samplescene/samplescene.usda`)).blob()], 'model.usda');
+        const file = new File([await (await fetch(`${location.pathname}test-files/samplescene.usda`)).blob()], 'model.usda');
         await v.addModel({ name: 'model.usda', type: 'mesh', main: file, files: [] });
         await kit.settled();
         const mixed = curve();
@@ -198,7 +198,7 @@ test('own library: built from the scene, opened as a package', options, async t 
     const page = await open(t);
     const r = await page.run(async () => {
         const v = __viewer;
-        await v.host.load(`${location.origin}${location.pathname}samplescene/samplescene.usda`);
+        await v.host.load(`${location.origin}${location.pathname}test-files/samplescene.usda`);
         const names = (await v.host.getMaterials()).map(m => m.name), before = (await v.host.getLibrary()).length;
         const bytes = await v.buildSceneLibrary('Test library');
         await v.openLibraryFiles([{ path: 'test.rindr-lib.zip', file: new File([bytes], 'test.rindr-lib.zip') }]);

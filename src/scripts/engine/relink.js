@@ -1,6 +1,7 @@
 // Where a scene's models, textures and HDRIs come from: finding them again (files handed in, server, already loaded),
 // what is missing, linking other files instead (notes/scene-state.md, window: assets.js).
 
+import { shapesSource, formerSampleSource } from '../shapes/shapes-source.js';
 import { SPLAT_EXTENSIONS } from '../splat/splat-extensions.js';
 import { MESH_EXTENSIONS } from '../mesh-formats.js';
 import { isRemoteTexture } from '../remote-textures.js';
@@ -25,10 +26,13 @@ export function createRelink(ctx) {
         // incomplete model (glTF without its .bin): the dropped file itself + the new files
         const incomplete = ctx.missingModels.find(m => m.source && m.name === info.name)?.source;
         if (incomplete) return { ...incomplete, files: [...(incomplete.files || []), ...extras], incomplete: true };
+        if (info.shapes) return shapesSource(info.name, info.shapes);   // described in the scene file itself
         const match = pool.find(f => baseName(f.path) === info.name.toLowerCase());
         if (match) return modelFromFiles([match, ...extras]);
         const own = await hostAsset(info.name, 'model').catch(err => { console.warn(`[Player] ${err.message}`); return null; });
         if (own) return modelFromFiles([{ path: info.name, file: own }, ...extras]);
+        const former = await formerSampleSource(info.name, ASSET_BASE).catch(() => null);
+        if (former) return former;
         const url = `${ASSET_BASE}models/${encodeURIComponent(info.name)}`;
         try {
             const res = await fetch(url, { method: 'HEAD' });

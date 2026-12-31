@@ -243,7 +243,11 @@ async function load(source, ext, renderer, onStatus = () => {}, preloaded = null
         // dropped .gltf: check the external buffers first (GLTFLoader would fail with an unclear error)
         if (ext === 'gltf' && !source.baseUrl) checkGltfFiles(buffer, byPath, byName);
         let object, scale;
-        if (ext === 'ply') {
+        if (source.shapes) {
+            // base geometry described in the scene file (shapes/)
+            object = (await import('./shapes/shapes-model.js')).buildShapes(source.shapes, source.name.replace(/\.[^.]+$/, ''), DEFAULT_MATERIAL);
+            scale = 1;
+        } else if (ext === 'ply') {
             // PLY mesh (scanner/photogrammetry; Gaussian splat PLYs go to splat/ instead): like STL – mm, no
             // materials (colours per vertex → a white material that shows them), Z up → Y up; normals from the file if
             // present

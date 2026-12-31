@@ -242,7 +242,7 @@ export async function createPlayer(options = {}) {
     // model at the start: file name from public/models (app.js: ?model=…) or a URL (<rindr-player src>), otherwise empty
     // scene (open a file via drag & drop)
     const MODEL_FILE = options.model ?? (options.modelUrl ? decodeURIComponent(new URL(options.modelUrl, location.href).pathname.split('/').pop()) : null);
-    // the sample scene in public/samplescene at the start (app.js: ?samplescene; scene file + its model, openSampleScene)
+    // the sample scene in public/samplescene at the start (app.js: ?samplescene; openSampleScene)
     const SAMPLE_SCENE = !!options.sampleScene;
     // sub folders allowed (e.g. ?model=folder/scene.gltf – .bin/textures are resolved relative to it)
     const MODEL_URL = options.modelUrl ?? `${ASSET_BASE}models/${(MODEL_FILE || '').split('/').map(encodeURIComponent).join('/')}`;
@@ -1607,13 +1607,13 @@ export async function createPlayer(options = {}) {
         const list = [];
         if (rootGroup && model) list.push({ main: true, root: rootGroup, nodeGroups: currentNodeGroups, meshes: currentMeshes, prefix: '',
             importNodes: primaryContent?.root === rootGroup ? primaryContent.importNodes : null,   // node names (paths – stage 4)
-            file: { name: model.name, type: model.type, size: model.size ?? null, ...cadSpaceOf(model) }, holder: null, sceneIndex: mainSceneIndex, source: model,
+            file: { name: model.name, type: model.type, size: model.size ?? null, ...cadSpaceOf(model), ...shapesOf(model) }, holder: null, sceneIndex: mainSceneIndex, source: model,
             morphs: animations.find(a => a.owner === 'main')?.anim.morphValues(), animation: animState('main'), pose: poseState('main'), poses: poseListState('main'),
             // Gaussian splats: their look (light, override material) – saved with the scene
             splatLook: splatMesh ? { mode: splatMesh.look.mode, material: splatMesh.look.material && { ...splatMesh.look.material } } : null,
             volumeLooks: volumeLooksOf(rootGroup) });
         for (const x of extraModels) list.push({ main: false, id: x.id, root: x.root, nodeGroups: x.nodeGroups, meshes: x.meshes, prefix: `x${x.id}:`, importNodes: x.content?.importNodes ?? null,
-            file: { name: x.source.name, type: x.source.type, size: x.size ?? null, ...cadSpaceOf(x.source) }, holder: x.holder, sceneIndex: x.sceneIndex, source: x.source,
+            file: { name: x.source.name, type: x.source.type, size: x.size ?? null, ...cadSpaceOf(x.source), ...shapesOf(x.source) }, holder: x.holder, sceneIndex: x.sceneIndex, source: x.source,
             morphs: animations.find(a => a.owner === x.id)?.anim.morphValues(), animation: animState(x.id), pose: poseState(x.id), poses: poseListState(x.id),
             volumeLooks: volumeLooksOf(x.root) });
         return list;
@@ -1623,9 +1623,12 @@ export async function createPlayer(options = {}) {
         const looks = gridVolumes.volumesOf(root).map(v => ({ ...v.look }));
         return looks.some(l => l.density !== 1 || l.emission !== 1 || l.color != null || l.anisotropy != null || l.temperature != null) ? looks : null;
     }
-    const sameFile = (a, b) => !!a && !!b && a.name === b.name && (a.size == null || b.size == null || a.size === b.size);
+    const sameFile = (a, b) => !!a && !!b && a.name === b.name && (a.size == null || b.size == null || a.size === b.size)
+        && (!a.shapes || !b.shapes || a.shapes === b.shapes || JSON.stringify(a.shapes) === JSON.stringify(b.shapes));
     // a drawing: the space it shows (a layout) belongs to the saved model; a scene restores it without asking
     const cadSpaceOf = src => (src?.cadSpace && src.cadSpace !== 'model' ? { space: src.cadSpace } : {});
+    // base geometry (shapes/): the description is the model – it goes into the saved scene
+    const shapesOf = src => (src?.shapes ? { shapes: src.shapes } : {});
     const baseName = path => path.split(/[\\/]/).pop().toLowerCase();
     let filePool = [];   // files handed in for relinking (models, textures, HDRIs) – kept for later relinks
 
@@ -4732,10 +4735,10 @@ export async function createPlayer(options = {}) {
         return !!rootGroup || extraModels.length > 0 || !!splatMesh;
     }
 
-    /** The sample scene (public/samplescene: samplescene.json naming samplescene.usda – coarse meshes the USD import
-     *  subdivides) – fetched and opened like the two files dropped together */
+    /** The sample scene (public/samplescene/samplescene.json – its model is described in it as base geometry, shapes/) –
+     *  fetched and opened like a dropped scene file */
     function openSampleScene() {
-        return openSceneUrl(new URL(`${ASSET_BASE}samplescene/samplescene.json`, location.href).href, { models: ['samplescene.usda'], loadingText: t('status.loadingSample'), errorTitle: t('status.sampleError') });
+        return openSceneUrl(new URL(`${ASSET_BASE}samplescene/samplescene.json`, location.href).href, { models: [], loadingText: t('status.loadingSample'), errorTitle: t('status.sampleError') });
     }
 
     /** Open dropped or picked files ({ path, file }[]): BCF, scene/material JSON, relink into the asset window, splats,

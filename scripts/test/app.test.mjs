@@ -27,7 +27,7 @@ async function open(t, { empty = false } = {}) {
     await page.run(async base => {
         if (__viewer.getRootGroup()) await __viewer.host.getParts();   // (waits until the scene is complete)
         __viewer.setViewMode('default');   // the scene opens in HQ: path tracing in software would slow everything down
-        const model = await (await fetch(`${base}samplescene/samplescene.usda`)).blob();
+        const model = await (await fetch(`${base}test-files/samplescene.usda`)).blob();
         const kit = window.kit = {
             loads: [],
             // the sample model under another name; large: pretends to be too large for this device
@@ -55,7 +55,7 @@ test('the sample scene opens without errors', options, async t => {
     const page = await open(t);
     const scene = await page.run(async () => ({ models: await kit.models(), parts: (await __viewer.host.getParts()).map(p => p.path), materials: (await __viewer.host.getMaterials()).length,
         missing: __viewer.host.missing?.() ?? [] }));
-    assert.deepEqual(scene.models, ['samplescene.usda']);
+    assert.deepEqual(scene.models, ['samplescene.shapes']);
     assert.ok(scene.parts.includes('samplescene/Floor'));
     assert.ok(scene.parts.length > 20 && scene.materials >= 5, JSON.stringify(scene));
     assert.deepEqual(page.errors, []);
@@ -107,11 +107,11 @@ test('a large model declined: what is shown stays, its additions are dropped', o
     const page = await open(t);
     await page.run(() => { __viewer.openModel(kit.source('large.usda', true)); __viewer.addModel(kit.source('addition.usda')); });
     await asked(page);
-    assert.equal(await page.run(() => __viewer.getModel().name), 'samplescene.usda');
+    assert.equal(await page.run(() => __viewer.getModel().name), 'samplescene.shapes');
     await page.run(() => kit.answer(false));
     await idle(page);
     const r = await page.run(async () => ({ models: await kit.models(), loads: kit.loads, extras: __viewer.extraModels.length, shown: !!__viewer.getRootGroup() }));
-    assert.deepEqual(r, { models: ['samplescene.usda'], loads: [], extras: 0, shown: true });
+    assert.deepEqual(r, { models: ['samplescene.shapes'], loads: [], extras: 0, shown: true });
 });
 
 test('a large model accepted: it replaces the one shown', options, async t => {
@@ -126,7 +126,8 @@ test('a large model accepted: it replaces the one shown', options, async t => {
 test('a scene declined: load() tells, the scene before stays and the file is not kept', options, async t => {
     const page = await open(t);
     const load = large => page.run(async large => {
-        const scene = JSON.parse(JSON.stringify(await __viewer.host.getScene()).replaceAll('samplescene.usda', 'other.usda'));
+        const scene = JSON.parse(JSON.stringify(await __viewer.host.getScene()).replaceAll('samplescene.shapes', 'other.usda'));
+        for (const m of scene.models) { delete m.file.shapes; m.file.size = null; }   // (a model file instead of the described geometry)
         window.result = null;
         // (as a drop does – the file keeps its pretended size)
         __viewer.host.load({ scene, files: { 'other.usda': kit.file('other.usda', large) } }).then(() => { window.result = 'loaded'; }, err => { window.result = err.code; });
@@ -135,7 +136,7 @@ test('a scene declined: load() tells, the scene before stays and the file is not
     await asked(page);
     await page.run(() => kit.answer(false));
     assert.equal(await page.until(() => window.result), 'load-cancelled');
-    assert.deepEqual(await page.run(() => kit.models()), ['samplescene.usda']);
+    assert.deepEqual(await page.run(() => kit.models()), ['samplescene.shapes']);
     assert.deepEqual(await page.run(() => kit.loads), []);
     await load(false);
     assert.equal(await page.until(() => window.result), 'loaded');
@@ -150,9 +151,30 @@ test('a scene by its address: load() resolves once it is shown, a missing one is
         return { missing, shown: await load(`${base}samplescene/samplescene.json`), models: await kit.models(), loads: kit.loads.length };
     }, server.base);
     assert.equal(r.missing, 'load-failed');
-    assert.deepEqual(r.shown.models, ['samplescene.usda']);
+    assert.deepEqual(r.shown.models, ['samplescene.shapes']);
     assert.ok(r.shown.parts > 20);
-    assert.deepEqual([r.models, r.loads], [['samplescene.usda'], 1]);
+    assert.deepEqual([r.models, r.loads], [['samplescene.shapes'], 1]);
+});
+
+test('the sample scene saved opens by itself – also one from when its model was a file', options, async t => {
+    const page = await open(t);
+    const saved = await page.run(async () => JSON.stringify(await __viewer.host.getScene()));
+    const { models, model } = JSON.parse(saved);
+    assert.ok(models[0].file.shapes?.nodes.length && !model.shapes, 'the geometry is in the scene, once');
+    const empty = await open(t, { empty: true });
+    const r = await empty.run(async saved => {
+        const { host } = __viewer;
+        const state = async () => { let meshes = 0; __viewer.getRootGroup().traverse(o => { if (o.isMesh) meshes++; }); return { models: await kit.models(), meshes, parts: (await host.getParts()).map(p => [p.path, p.materials.length]) }; };
+        const former = JSON.parse(saved);
+        former.model = former.models[0].file = { name: 'samplescene.usda', type: 'mesh', size: 2378004 };
+        await host.load({ scene: former });
+        const first = await state();
+        await host.load({ scene: JSON.parse(saved) });
+        return { first, second: await state() };
+    }, saved);
+    assert.deepEqual(r.first, r.second);
+    assert.deepEqual(r.first.models, ['samplescene.shapes']);
+    assert.ok(r.first.meshes >= 12 && r.first.parts.some(([path]) => path === 'samplescene/MAIN/MAIN_MATERIAL'), JSON.stringify(r.first));
 });
 
 test('nothing shown yet: the next file becomes the main model', options, async t => {
@@ -180,7 +202,7 @@ test('a file that cannot be read: the model shown keeps its source', options, as
     const page = await open(t);
     const code = await page.run(() => __viewer.host.load(`${location.origin}/nothing.obj`).then(() => 'loaded', err => err.code));
     assert.equal(code, 'load-failed');
-    assert.deepEqual(await page.run(() => kit.models()), ['samplescene.usda']);
+    assert.deepEqual(await page.run(() => kit.models()), ['samplescene.shapes']);
 });
 
 test('a failed render ends with its error, the next one works', pathTraced, async t => {
