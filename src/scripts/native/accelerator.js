@@ -681,6 +681,13 @@ class Accelerator {
         return n;
     }
 
+    // Copies held by the local accelerator alongside the WebGPU resources on this computer.
+    get mirrorBytes() {
+        let bytes = 0;
+        for (const { obj } of this._mirrors.values()) bytes += this._bytesOf(obj);
+        return bytes;
+    }
+
     _bytesOf(o) {
         if (o instanceof GPUBuffer) return o.size;
         let n = 0;

@@ -44,22 +44,25 @@ function layersOf(mix, helpers, beams, renderer) {
     } });
     if (helpers) {
         const backend = renderer.backend;
-        const gpu = tex => backend.get(tex).texture;
-        const position = (y0, rows) => readTexture(renderer, gpu(helpers.position), 'rgba32float', width, y0, rows);
+        const readBand = (key, y, rows) => {
+            const gpu = backend.get(helpers.band(y, rows)[key]).texture;
+            return readTexture(renderer, gpu, key === 'position' ? 'rgba32float' : 'rgba16float', width, 0, rows);
+        };
+        const position = (y0, rows) => readBand('position', y0, rows);
         const map = (read, fn) => async (y0, rows) => {
             const src = await read(y0, rows);
             const out = new Float32Array(src.length);
             for (let i = 0; i < src.length; i += 4) fn(src, i, out);
             return out;
         };
-        const helper = (key, read) => ({ key, name: t(`lightMix.pass.${key}`), kind: 'helper', visible: false, blend: 'normal', read });
+        const helper = (key, read) => ({ group: 'guides', key, name: t(`lightMix.pass.${key}`), kind: 'helper', visible: false, blend: 'normal', read });
         // depth as it is (EXR); PSD shows it normalised (below)
         layers.push({ ...helper('depth', map(position, (s, i, o) => { o[i] = o[i + 1] = o[i + 2] = s[i]; o[i + 3] = s[i + 1]; })), depth: true });
-        const normal = (y0, rows) => readTexture(renderer, gpu(helpers.normal), 'rgba16float', width, y0, rows);
+        const normal = (y0, rows) => readBand('normal', y0, rows);
         layers.push(helper('normal', normal));
-        layers.push(helper('albedo', (y0, rows) => readTexture(renderer, gpu(helpers.albedo), 'rgba16float', width, y0, rows)));
+        layers.push(helper('albedo', (y0, rows) => readBand('albedo', y0, rows)));
         // id colours averaged over the rays (antialiased): object in its own texture, material in free channels (pt-guides.js)
-        layers.push(helper('objectId', map((y0, rows) => readTexture(renderer, gpu(helpers.ids), 'rgba16float', width, y0, rows), (s, i, o) => {
+        layers.push(helper('objectId', map((y0, rows) => readBand('ids', y0, rows), (s, i, o) => {
             o[i] = s[i]; o[i + 1] = s[i + 1]; o[i + 2] = s[i + 2]; o[i + 3] = 1;
         })));
         layers.push(helper('materialId', async (y0, rows) => {
@@ -75,9 +78,22 @@ function layersOf(mix, helpers, beams, renderer) {
 /**
  * Save the mix as `format` ('exr' | 'psd') – returns the Blob. onProgress(0…1, step) – PSD: the layer being written.
  * lightBeams: the view's LightBeams (light-beams.js) or null – not part of the mix, added to the picture here as on screen
+ * The scene changes while the file is written: the passes and beams are still the rendered picture's, the helper passes
+ * can no longer be traced – the file is written again without them (onHelpersLost), the render is not lost.
  */
-export async function encodeLightMix(mix, helpers, lightBeams, renderer, format, onProgress) {
+export async function encodeLightMix(mix, helpers, lightBeams, renderer, format, onProgress, onHelpersLost) {
     const beams = lightBeams && await lightBeams.reader(renderer, mix.width, mix.height);
+    try {
+        return await encodeLayers(mix, helpers, beams, renderer, format, onProgress);
+    } catch (err) {
+        if (err?.name !== 'HelperPassesLost') throw err;
+        const file = await encodeLayers(mix, null, beams, renderer, format, onProgress);
+        onHelpersLost?.();
+        return file;
+    }
+}
+
+async function encodeLayers(mix, helpers, beams, renderer, format, onProgress) {
     const { width, height, layers } = layersOf(mix, helpers, beams, renderer);
     const mixed = async (y0 = 0, rows = height) => {
         const sum = await mix.read('sum', { y0, rows });
@@ -101,16 +117,20 @@ export async function encodeLightMix(mix, helpers, lightBeams, renderer, format,
     }
     // PSD: bottom first – the source layers (the first one normal, the others added), then the hidden ones
     const psdLayers = [];
+    const band = Math.max(1, Math.min(128, Math.floor(512 * 1024 / width)));
     let first = true;
     for (const l of layers) {
-        let read = () => l.read(0, height);
+        let read = l.read;
         if (l.depth) {
             // depth normalised over the covered pixels: near white, far black, background black
-            read = async () => {
-                const d = await l.read(0, height);
-                let lo = Infinity, hi = -Infinity;
+            let lo = Infinity, hi = -Infinity;
+            for (let y = 0; y < height; y += band) {
+                const d = await l.read(y, Math.min(band, height - y));
                 for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
-                const range = hi > lo ? hi - lo : 1;
+            }
+            const range = hi > lo ? hi - lo : 1;
+            read = async (y, rows) => {
+                const d = await l.read(y, rows);
                 for (let i = 0; i < d.length; i += 4) {
                     const v = d[i + 3] > 0 ? 1 - (d[i] - lo) / range : 0;
                     d[i] = d[i + 1] = d[i + 2] = v * d[i + 3];
@@ -119,24 +139,24 @@ export async function encodeLightMix(mix, helpers, lightBeams, renderer, format,
                 return d;
             };
         } else if (l.key === 'normal') {
-            read = async () => {
-                const d = await l.read(0, height);
+            read = async (y, rows) => {
+                const d = await l.read(y, rows);
                 for (let i = 0; i < d.length; i += 4) { for (let c = 0; c < 3; c++) d[i + c] = d[i + c] * 0.5 + 0.5; d[i + 3] = 1; }
                 return d;
             };
         } else if (l.key === 'cutout') {
             // a layer with transparency: colour not premultiplied
-            read = async () => {
-                const d = await l.read(0, height);
+            read = async (y, rows) => {
+                const d = await l.read(y, rows);
                 for (let i = 0; i < d.length; i += 4) { const a = d[i + 3]; if (a > 1e-4) for (let c = 0; c < 3; c++) d[i + c] /= a; }
                 return d;
             };
         } else if (l.kind === 'light' || l.key === 'albedo') {
-            read = async () => { const d = await l.read(0, height); for (let i = 3; i < d.length; i += 4) d[i] = 1; return d; };
+            read = async (y, rows) => { const d = await l.read(y, rows); for (let i = 3; i < d.length; i += 4) d[i] = 1; return d; };
         }
         const blend = l.kind === 'light' && l.visible && !first ? 'add' : l.kind === 'light' && !l.visible ? 'add' : 'normal';
         if (l.kind === 'light' && l.visible) first = false;
-        psdLayers.push({ name: l.name, blend, hidden: !l.visible, read });
+        psdLayers.push({ group: l.group, name: l.name, blend, hidden: !l.visible, read });
     }
-    return encodePsd(width, height, psdLayers, () => mixed(), { onProgress });
+    return encodePsd(width, height, psdLayers, mixed, { onProgress, band });
 }

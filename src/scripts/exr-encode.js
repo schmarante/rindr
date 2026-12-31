@@ -6,7 +6,7 @@
 import { toHalf } from './light-mix.js';
 
 const LINES = 16;          // scanlines per chunk (ZIP)
-const BAND = LINES * 8;    // rows read per layer at a time
+
 const TYPE = { half: 1, float: 2 };
 
 const ascii = s => new TextEncoder().encode(s);
@@ -103,8 +103,10 @@ export async function encodeExr(width, height, layers, { onProgress, compression
     const parts = [];
     const offsets = new BigUint64Array(chunks);
     let position = header.length + chunks * 8;
-    for (let y0 = 0; y0 < height; y0 += BAND) {
-        const rows = Math.min(BAND, height - y0);
+    // All layers of a band are live together. Limit their RGBA float payload to about 48 MiB.
+    const band = LINES * Math.max(1, Math.min(8, Math.floor(48 * 2 ** 20 / (width * layers.length * 16 * LINES))));
+    for (let y0 = 0; y0 < height; y0 += band) {
+        const rows = Math.min(band, height - y0);
         const bands = [];
         for (const layer of layers) bands.push(await layer.read(y0, rows));
         for (let c0 = 0; c0 < rows; c0 += linesPerChunk) {
@@ -136,7 +138,7 @@ export async function encodeExr(width, height, layers, { onProgress, compression
             chunk.set(payload, 8);
             offsets[(y0 + c0) / linesPerChunk] = BigInt(position);
             position += chunk.length;
-            parts.push(chunk);
+            parts.push(new Blob([chunk]));
         }
         onProgress?.(Math.min((y0 + rows) / height, 1));
     }

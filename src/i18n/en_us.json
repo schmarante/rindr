@@ -2926,6 +2926,10 @@
         "bottom": "Bottom"
     },
     "pathtracing": {
+        "denoiseFailed": {
+            "title": "Picture not denoised",
+            "message": "The denoiser could not run (network not loaded or too little graphics memory). The path traced picture stays as it is – more samples reduce the noise."
+        },
         "phases": {
             "unsupported": "Path tracing: no WebGPU",
             "waiting": "Waiting for model",
@@ -3501,6 +3505,10 @@
         "animLostSending": "Connection to the render manager lost before the job arrived completely – please send it again."
     },
     "lightMix": {
+        "helpersLost": {
+            "title": "Saved without helper passes",
+            "message": "The scene changed while the file was being written. The picture and its light passes are complete, depth, normals, albedo and the ids are missing."
+        },
         "light": "Light {n}",
         "moreLights": "Further lights",
         "tooLarge": "The light passes at this image size need up to {size} of graphics memory – too much for this device. Please render smaller.",

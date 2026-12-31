@@ -27,11 +27,9 @@ export const PATHTRACING = {
     // the view, the longest it can stall; fewer, larger parts are faster in total (library default 16 ms; cautious mode
     // after a GPU reset: that default).
     denoiseSubmitMs: 250,
-    // pictures beyond the row strips (> 12.5 MP, pictures for a file): rectangular tiles of at most `max` px edge, as large
-    // as the last measured speed allows within denoiseSubmitMs, or `heldMs` while the frames are held (pathtracer.js
-    // _denoiseTileEdge) – the library's own sizing stays at ≤ 512 px with many short parts (50 MP: 3.4 s instead of 2.0 s).
-    // The network's working memory of a tile: ~280 bytes per input pixel (1024: input ~1216², ~0.4 GB).
-    denoiseTiles: { max: 1024, min: 512, heldMs: 1000 },
+    // Windowed OIDN (only pictures too large for one denoise, render-memory.js denoisePlan): edge limited by the scratch budget and the measured time per input pixel.
+    // Unknown speed starts at most at 320 pixels. The guide and network windows include a border on each side.
+    denoiseTiles: { max: 1024, initial: 320, heldMs: 1000 },
     denoiseGuideSamples: 8,     // rays per pixel of OIDN's albedo/normal guides (antialiasing, depth of field; pt-guides.js)
     helperPassSamples: 64,      // rays per pixel of the helper passes of EXR/PSD (alpha, depth, ids – their antialiasing)
     // shadows of glass (glass-shadow.js): 'transparent' = light passes (Fresnel, colour, absorption), 'opaque' = black

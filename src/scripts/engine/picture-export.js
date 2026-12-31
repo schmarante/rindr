@@ -374,7 +374,7 @@ export function createPictureExport(ctx) {
             // (128–512 px) – small ones left most of the GPU idle (960 × 540, 128 samples: 9.1 s with 128 px, 5.8 s with 512)
             const local = Math.floor(Math.sqrt(memoryBudget() / 32 / PASS_BYTES_PER_PIXEL) / 64) * 64;
             const image = await runDistributedJob(traced, samples, preview, { passes: matte ? 'matte' : true, localOnly: !distributed, frame: exportFrameInfo(),
-                ...(distributed ? {} : { bucketSize: Math.min(Math.max(local, 128), 512) }) });
+                ...(distributed ? {} : { bucketSize: Math.min(Math.max(local, 128), 512, pathTracing.localBucketEdge(true)) }) });
             ctx.passMix = null;
             if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
             await pathTracing.prepareCaustics({ photons: false });
@@ -399,7 +399,10 @@ export function createPictureExport(ctx) {
                 if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
                 await nextFrame();
             }
-            if (!matte) return await encodeLayered(lightMix, format, (text, p) => { render.saving = { text, p }; });
+            if (!matte) return await encodeLayered(lightMix, format, (text, p) => {
+                if (render.cancelled) throw new DOMException('Render cancelled', 'AbortError');
+                render.saving = { text, p };
+            });
             render.saving = { text: t('render.saving.compose'), p: 0 };
             const png = await composeMix(lightMix);
             release();
@@ -456,10 +459,17 @@ export function createPictureExport(ctx) {
     async function encodeLayered(mix, format, onStatus) {
         const FORMAT = format.toUpperCase();
         onStatus?.(t('render.saving.helpers'), 0);
-        const [{ encodeLightMix }, helpers] = await Promise.all([import('../light-mix-export.js'), pathTracing.helperPasses(mix.width, mix.height)]);
-        return encodeLightMix(mix, helpers, pathTracing.beamsWanted ? lens.beams : null, renderer, format, (p, step) => onStatus?.(
-            step?.name ? t('render.saving.layer', { format: FORMAT, name: step.name, n: step.n, total: step.total })
-                : step?.merged ? t('render.saving.merged', { format: FORMAT }) : t('render.saving.writing', { format: FORMAT }), p));
+        const { encodeLightMix } = await import('../light-mix-export.js');
+        const helpers = await pathTracing.helperPasses(mix.width, mix.height);
+        try {
+            return await encodeLightMix(mix, helpers, pathTracing.beamsWanted ? lens.beams : null, renderer, format, (p, step) => onStatus?.(
+                step?.name ? t('render.saving.layer', { format: FORMAT, name: step.name, n: step.n, total: step.total })
+                    : step?.merged ? t('render.saving.merged', { format: FORMAT }) : t('render.saving.writing', { format: FORMAT }), p),
+            () => ctx.showNotice({ id: 'helper-passes', icon: 'warning', title: t('lightMix.helpersLost.title'), message: t('lightMix.helpersLost.message') }));
+        } finally {
+            helpers.release();
+            mix.releaseExportPasses();
+        }
     }
 
     return {

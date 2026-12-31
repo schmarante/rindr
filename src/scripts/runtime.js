@@ -2,6 +2,7 @@
 // device. No DOM and no texts here – a player shows the waiting/failure itself (onWaiting/onWaitEnd, rejected promise).
 // Stage 1: the player still sets everything else on the renderer (size, tone mapping, shadows, hooks – listed in
 // notes/player.md "Page-wide state").
+import { trackRenderMemory } from './render-memory.js';
 import * as THREE from 'three/webgpu';
 import { captureSlots, restoreSlots, playerSwitched } from './player-slots.js';
 import './materials/ambient-light.js';   // ambient lights diffuse only (every lit material)
@@ -71,6 +72,7 @@ async function createRuntime({ onWaiting, onWaitEnd } = {}) {
     const renderer = new THREE.WebGPURenderer({ antialias: true, stencil: true, ...GPU_OPTIONS, requiredLimits });
     // throws without WebGPU and WebGL2 (e.g. no GPU and no software renderer in the browser) – the player says so
     await renderer.init();
+    trackRenderMemory(renderer.backend.device);
     return { adapter, renderer, webgpuBlocked, gpuRecovering };
 }
 

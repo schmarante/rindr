@@ -7,13 +7,13 @@
 // the merged image raw. Big endian. Only 32 bit makes the light layers add up to the image: in 8/16 bit the layers would
 // be sRGB and added too bright. (The first version – ZIP without prediction, no blending ranges, no resources – did not
 // open in an image editor.)
-// Layers are read one at a time (read(): Float32Array RGBA, rows top down) – the file is assembled from compressed parts.
+// Each channel keeps one continuous zlib stream across row bands. The encoded parts are blobs.
 
 const enc = new TextEncoder();
 
 class Bytes {
     constructor() { this.parts = []; this.length = 0; }
-    push(u8) { this.parts.push(u8); this.length += u8.length; }
+    push(u8) { this.parts.push(u8); this.length += u8.size ?? u8.length; }
     u8(v) { this.push(new Uint8Array([v])); }
     u16(v) { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v); this.push(b); }
     i16(v) { const b = new Uint8Array(2); new DataView(b.buffer).setInt16(0, v); this.push(b); }
@@ -34,8 +34,21 @@ const HDR_TONING = new Uint8Array([
     0x3f, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ]);
 
-async function zlib(bytes) {
-    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+function channelStream(id, component) {
+    const stream = new CompressionStream('deflate');
+    const writer = stream.writable.getWriter();
+    const data = new Response(stream.readable).blob();
+    // The encoder can be cancelled while a stream is still open.
+    data.catch(() => {});
+    return {
+        id,
+        async write(rgba, width, rows) {
+            const bytes = channelBytes(rgba, width, rows, component, id === -1 ? v => Math.min(Math.max(v, 0), 1) : v => v);
+            await writer.write(predict32(bytes, width, rows));
+        },
+        async finish() { await writer.close(); return { id, data: await data }; },
+        abort() { writer.abort().catch(() => {}); },
+    };
 }
 
 // one channel of an RGBA float image as big-endian float rows
@@ -80,26 +93,38 @@ function nameBlocks(extra, name) {
 /**
  * @param {number} width
  * @param {number} height
- * @param {{ name: string, blend?: 'add'|'normal', hidden?: boolean, read: () => Promise<Float32Array> }[]} layers bottom first
- * @param {() => Promise<Float32Array>} merged the composite image (RGBA float)
- * @param {{ onProgress?: (p: number, step?: { name?: string, n?: number, total?: number, merged?: boolean }) => void }} [options]
+ * @param {{ name: string, blend?: 'add'|'normal', hidden?: boolean, group?: string, read: (y: number, rows: number) => Promise<Float32Array> }[]} layers bottom first
+ * @param {(y: number, rows: number) => Promise<Float32Array>} merged the composite image (RGBA float)
+ * @param {{ band?: number, onProgress?: (p: number, step?: { name?: string, n?: number, total?: number, merged?: boolean }) => void }} [options]
  *   step: the layer about to be written (or the composite image)
  * @returns {Promise<Blob>}
  */
-export async function encodePsd(width, height, layers, merged, { onProgress } = {}) {
-    // channel data per layer: transparency (-1) and R, G, B – compressed
+export async function encodePsd(width, height, layers, merged, { onProgress, band = 128 } = {}) {
+    // Read independent layers one by one. The guide layers share a trace, so consume all of them
+    // before advancing to the next band. The predictor restarts at every scanline.
     const records = [];
-    for (let l = 0; l < layers.length; l++) {
-        const layer = layers[l];
-        onProgress?.(l / (layers.length + 1), { name: layer.name, n: l + 1, total: layers.length });
-        const rgba = await layer.read();
-        const channels = [];
-        for (const [id, component] of [[-1, 3], [0, 0], [1, 1], [2, 2]]) {
-            // transparency 0…1 as float like the colour channels
-            const data = await zlib(predict32(channelBytes(rgba, width, height, component, id === -1 ? v => Math.min(Math.max(v, 0), 1) : v => v), width, height));
-            channels.push({ id, data });
+    for (let l = 0; l < layers.length;) {
+        const first = layers[l];
+        const group = [];
+        do {
+            group.push({ layer: layers[l++], channels: [channelStream(-1, 3), channelStream(0, 0), channelStream(1, 1), channelStream(2, 2)] });
+        } while (first.group && first.group === layers[l]?.group);
+        try {
+            for (let y = 0; y < height; y += band) {
+                const rows = Math.min(band, height - y);
+                for (const { layer, channels } of group) {
+                    const rgba = await layer.read(y, rows);
+                    for (const channel of channels) await channel.write(rgba, width, rows);
+                }
+                const done = records.length + group.length * (y + rows) / height;
+                const n = Math.ceil(done);
+                onProgress?.(done / (layers.length + 1), { name: layers[n - 1].name, n, total: layers.length });
+            }
+            for (const { layer, channels } of group) records.push({ layer, channels: await Promise.all(channels.map(c => c.finish())) });
+        } catch (error) {
+            for (const { channels } of group) for (const channel of channels) channel.abort();
+            throw error;
         }
-        records.push({ layer, channels });
     }
 
     // layer info (inside 'Lr32')
@@ -108,7 +133,7 @@ export async function encodePsd(width, height, layers, merged, { onProgress } = 
     for (const { layer, channels } of records) {
         info.i32(0); info.i32(0); info.i32(height); info.i32(width);   // top, left, bottom, right
         info.u16(channels.length);
-        for (const c of channels) { info.i16(c.id); info.u32(2 + c.data.length); }
+        for (const c of channels) { info.i16(c.id); info.u32(2 + c.data.size); }
         info.ascii('8BIM');
         info.ascii(layer.blend === 'add' ? 'lddg' : 'norm');
         info.u8(255);                          // opacity
@@ -161,9 +186,15 @@ export async function encodePsd(width, height, layers, merged, { onProgress } = 
     for (const p of info.parts) file.push(p);
     // merged image: raw, planar R, G, B
     onProgress?.(layers.length / (layers.length + 1), { merged: true });
-    const composite = await merged();
     file.u16(0);
-    for (const component of [0, 1, 2]) file.push(channelBytes(composite, width, height, component));
+    const planes = [[], [], []];
+    for (let y = 0; y < height; y += band) {
+        const rows = Math.min(band, height - y);
+        const composite = await merged(y, rows);
+        for (const [component, parts] of planes.entries()) parts.push(new Blob([channelBytes(composite, width, rows, component)]));
+        onProgress?.((layers.length + (y + rows) / height) / (layers.length + 1), { merged: true });
+    }
+    for (const parts of planes) file.push(new Blob(parts));
     onProgress?.(1);
     return new Blob(file.parts, { type: 'application/octet-stream' });
 }

@@ -55,25 +55,27 @@ export async function readTexture(renderer, gpuTexture, format, width, y0, rows)
     const bytes = format === 'rgba32float' ? 16 : 8;
     const bytesPerRow = Math.ceil(width * bytes / 256) * 256;
     const buffer = device.createBuffer({ size: bytesPerRow * rows, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const encoder = device.createCommandEncoder();
-    encoder.copyTextureToBuffer({ texture: gpuTexture, origin: { x: 0, y: y0 } }, { buffer, bytesPerRow }, { width, height: rows });
-    device.queue.submit([encoder.finish()]);
-    await buffer.mapAsync(GPUMapMode.READ);
-    const out = new Float32Array(width * rows * 4);
-    if (bytes === 16) {
-        const src = new Float32Array(buffer.getMappedRange());
-        const stride = bytesPerRow / 4;
-        for (let y = 0; y < rows; y++) out.set(src.subarray(y * stride, y * stride + width * 4), y * width * 4);
-    } else {
-        const half = new Uint16Array(buffer.getMappedRange());
-        const stride = bytesPerRow / 2;
-        for (let y = 0; y < rows; y++) {
-            for (let i = 0, s = y * stride, d = y * width * 4; i < width * 4; i++) out[d + i] = HALF_TABLE[half[s + i]];
+    try {
+        const encoder = device.createCommandEncoder();
+        encoder.copyTextureToBuffer({ texture: gpuTexture, origin: { x: 0, y: y0 } }, { buffer, bytesPerRow }, { width, height: rows });
+        device.queue.submit([encoder.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(width * rows * 4);
+        if (bytes === 16) {
+            const src = new Float32Array(buffer.getMappedRange());
+            const stride = bytesPerRow / 4;
+            for (let y = 0; y < rows; y++) out.set(src.subarray(y * stride, y * stride + width * 4), y * width * 4);
+        } else {
+            const half = new Uint16Array(buffer.getMappedRange());
+            const stride = bytesPerRow / 2;
+            for (let y = 0; y < rows; y++) {
+                for (let i = 0, s = y * stride, d = y * width * 4; i < width * 4; i++) out[d + i] = HALF_TABLE[half[s + i]];
+            }
         }
+        return out;
+    } finally {
+        buffer.destroy();
     }
-    buffer.unmap();
-    buffer.destroy();
-    return out;
 }
 
 export class LightMix {
@@ -201,31 +203,18 @@ export class LightMix {
 
     /**
      * Each pass with light through OIDN with the same guides (albedo, normal: three textures) – sources first (they make
-     * up the mixed picture), then kinds and shadow. unet: the denoiser network (oidn-webgpu, guided; its tileExecute is
-     * pathtracer.js _runDenoise); onProgress(0…1, done, total, pass); signal: AbortSignal. Replaced passes show at once.
+     * up the mixed picture), then kinds and shadow. run returns a packed buffer or a finished texture.
      */
-    async denoise(unet, albedo, normal, { onProgress, signal } = {}) {
-        const backend = this.renderer.backend;
-        this.renderer.initTexture(albedo);
-        this.renderer.initTexture(normal);
+    async denoise(run, { onProgress, signal } = {}) {
         const order = [...SOURCE_PASSES, PASS.TRANSPARENCY, ...KIND_PASSES, PASS.SHADOW].filter(i => this.has(i) && !this.denoised[i]);
-        const { width, height } = this;
         for (let n = 0; n < order.length; n++) {
             if (signal?.aborted) throw new DOMException('Denoise aborted', 'AbortError');
             const index = order[n];
             onProgress?.(n / order.length, n, order.length, index);
-            const output = await new Promise((resolve, reject) => {
-                const abort = unet.tileExecute({
-                    color: { data: this.textures[index], width, height },
-                    albedo: { data: backend.get(albedo).texture, width, height },
-                    normal: { data: backend.get(normal).texture, width, height },
-                    done: resolve,
-                    error: reject,
-                });
-                signal?.addEventListener('abort', () => { abort?.(); reject(new DOMException('Denoise aborted', 'AbortError')); }, { once: true });
-            });
-            if (signal?.aborted) throw new DOMException('Denoise aborted', 'AbortError');
-            this._replace(index, output);
+            const { output, texture } = await run(this.textures[index]);
+            if (signal?.aborted) { texture?.destroy(); throw new DOMException('Denoise aborted', 'AbortError'); }
+            if (texture) this._install(index, texture);
+            else this._replace(index, output);
             this.denoised[index] = true;
         }
         onProgress?.(1, order.length, order.length);
@@ -263,12 +252,17 @@ export class LightMix {
         pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
         pass.end();
         device.queue.submit([encoder.finish()]);
+        this._install(index, t);
+    }
+
+    _install(index, t) {
+        const old = this.textures[index];
         this.textures[index] = t;
         const ext = this._wrap(t);
         this._nodes[index].value = ext;
         if (this.external[index] !== this._black) this.external[index].dispose();
         this.external[index] = ext;
-        device.queue.onSubmittedWorkDone().then(() => old.destroy());
+        old.destroy();
         this._dirty = true;
     }
 
@@ -325,6 +319,19 @@ export class LightMix {
         const source = index === 'sum' ? this.renderer.backend.get(this.texture()).texture : this.textures[index];
         if (!source) return new Float32Array(this.width * rows * 4);   // no light: black
         return readTexture(this.renderer, source, 'rgba16float', this.width, y0, rows);
+    }
+
+    // Only the source and transparency textures participate in the view after saving.
+    releaseExportPasses() {
+        for (const index of [...KIND_PASSES, PASS.SHADOW]) {
+            if (!this.textures[index]) continue;
+            this._nodes[index].value = this._black;
+            this.external[index].dispose();
+            this.external[index] = this._black;
+            this.textures[index].destroy();
+            this.textures[index] = null;
+            this.peak[index] = 0;
+        }
     }
 
     disposeTextures() {

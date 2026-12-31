@@ -12,7 +12,7 @@
 // Responsiveness: large kernels (megakernel) are compiled asynchronously (_installAsyncCompile); the environment's
 // importance-sampling table the library builds on the GPU.
 import {
-    BufferAttribute, BufferGeometry, GPUTimer, HalfFloatType, Matrix4, Mesh, MeshStandardNodeMaterial, PerspectiveCamera, RenderTarget, Scene, Vector2, Vector3,
+    BufferAttribute, BufferGeometry, ExternalTexture, GPUTimer, HalfFloatType, Matrix4, Mesh, MeshStandardNodeMaterial, PerspectiveCamera, RenderTarget, Scene, Vector2, Vector3,
 } from 'three/webgpu';
 import { PATHTRACING } from './config.js';   // defaults (samples, resolution, bounces, …)
 import { KuwaharaFilter } from './kuwahara.js';
@@ -30,7 +30,10 @@ import { EmitterTable, EMITTERS } from './emitters.js';
 import { t } from './i18n.js';
 import { debugLog } from './log.js';
 import { setBucketRegion } from './distributed/bucket.js';
-import { preparePassBuffer, setPassesEnabled, readPasses } from './light-passes.js';
+import { renderLocalTiles } from './distributed/local-tiles.js';
+import { bucketEdge, checkedGpuWork, denoisePlan, limitWholeDenoise, maybeOutOfMemory, pacedEdge, renderMemory } from './render-memory.js';
+import { denoiseWindowed } from './denoise-tiles.js';
+import { PASS_BYTES_PER_PIXEL, preparePassBuffer, setPassesEnabled, readPasses } from './light-passes.js';
 import { kernelFeatures } from './kernel-features.js';
 import { SAMPLE_DISPATCHED_FLAG } from 'three-gpu-pathtracer/src/webgpu/constants.js';
 import { AdaptiveSampler, ADAPTIVE, setAdaptiveHandler } from './adaptive-sampling.js';
@@ -49,9 +52,7 @@ const opaqueLamps = scene => {
     return found;
 };
 const _adaptiveSize = new Vector2();
-// largest picture whose denoise inputs go in as packed buffers (_denoiseInputs) – oidn-webgpu's row strips need the
-// output (16 bytes per pixel) and their working memory within its budget of 448 MiB
-const DENOISE_BUFFER_PIXELS = 12.5e6;
+
 
 // One path tracing engine per page (notes/player.md, stage 3): the library's path tracer with the scene's buffers, the
 // denoisers, upscalers and image filters, the kernels and the hooks into the renderer's backend exist once – they are
@@ -183,6 +184,7 @@ export class PathTracingView {
         this._applyKernelSettings();    // (only while no other view owns the engine)
         this._blend = { last: 0, frame: 0, view: new Matrix4(), proj: new Matrix4(), rest: 0, prepared: false };
         this.lightMix = null;           // light mix of a render with light passes (setLightMix)
+        this._jobEdge = 0;             // bucket edge of the running job with light passes (localBucketEdge)
         this._passHold = null;          // kernel variant with the passes kept: true during a job (holdPassKernel), then
                                         // the restart count of its picture – the next restart goes back to the normal one
         this.onLightMixEnd = null;      // called when it ends (viewer: closes its window)
@@ -587,11 +589,8 @@ export class PathTracingView {
     get sharpness() { return this.upscaler?.sharpness ?? this._settings.sharpness; }
     set sharpness(v) { this._settings.sharpness = v; if (this.upscaler) this.upscaler.sharpness = v; }
 
-    // Load the denoiser network (oidn-webgpu loadDenoiser: guides read from the weights) and answer the library's call:
-    // three-gpu-pathtracer's OIDNDenoiser starts a pass with the 0.6 form tileExecute({ color, albedo, normal, done, … }),
-    // deprecated in oidn-webgpu 0.7 (a console warning) – _runDenoise runs it with denoise(). Progress is tracked, but
-    // no intermediate result is shown: the library writes into a reused output buffer and the OIDNDenoiser would copy
-    // the whole buffer per part -> parts not processed yet would show the input or an older picture.
+    // Keep the library's network cache and reset lifecycle. We feed the network directly so that
+    // large pictures never need a full-sized auxiliary pair or a full-sized float32 output buffer.
     async _initUNet(url, backend) {
         this.denoiseLoading = true;
         let unet;
@@ -602,63 +601,95 @@ export class PathTracingView {
         } finally {
             this.denoiseLoading = false;
         }
-        unet.tileExecute = inputs => (engine.owner ?? this)._runDenoise(unet, inputs);
         return unet;
     }
 
-    // One denoise (the image, or one light pass – light-mix.js) with the callbacks of the 0.6 form; returns its abort.
-    _runDenoise(unet, { color, albedo, normal, done, error }) {
-        this.denoiseProgress = 0;
-        const { width, height } = color;
-        // a picture for a file whose frames are held meanwhile (holdsFrame): parts back to back
-        const held = this._denoiseHolds();
-        const abort = new AbortController();
-        const fail = error ?? (err => {
-            console.warn('[Pathtracer] denoise failed:', err?.message || err);
-            const d = engine.denoiser;
-            if (d) { d._running = false; d._failed = true; d._abort = null; }
-        });
-        const { inputs, packed } = this._denoiseInputs({ color, albedo, normal }, width, height);
-        if (!packed.length) this._denoiseTileEdge(unet, held);
-        (async () => {
-            const { output, stats } = await unet.denoise(inputs, {
-                signal: abort.signal,
-                // between two parts: the view's frames go on (animation-frame); a held picture has none
-                scheduling: held ? 'event-loop' : 'animation-frame',
-                progress: ({ index, count }) => { this.denoiseProgress = count ? Math.min((index + 1) / count, 1) : 0; },
-            });
-            debugLog(`[Pathtracer] denoised ${width} × ${height}: ${stats.route}, ${stats.parts} parts, ${stats.durationMs.toFixed(0)} ms`);
-            // the whole result at once (the library copies it only in its progress callback, not given); the light
-            // passes' denoise (light-mix.js) keeps its outputs itself
-            if (!this.lightMix) {
-                engine.denoiser._copyOutputToTexture(output, width, height);
-                // a picture for a file: the library's buffers at its size and the guides are not needed any more – their
-                // GPU memory back before the frames resume
-                if (held) this._releaseDenoiseMemory(unet);
-            }
-            await done(output);
-        })().catch(err => {
-            if (err?.name !== 'AbortError') fail(err);
-        }).finally(() => {
-            // the packed inputs only live for the denoise (after the GPU work that may still read them)
-            if (packed.length) unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => { for (const b of packed) b.destroy(); });
-        });
-        return () => abort.abort();
+    _renderMemory() {
+        return renderMemory(this.renderer?.backend?.device, getAccelerator(), this.gpuCautious);
     }
 
-    // The color and guide images ({ data: GPUTexture, width, height }) as the library's GPU inputs: up to
-    // DENOISE_BUFFER_PIXELS as packed RGBA f32 buffers (16 bytes per pixel each, for this denoise) – oidn-webgpu runs
-    // buffer inputs as row strips over the whole image (no tile overlap computed twice, the result as from one tile);
-    // textures go through its rectangular tiles (larger pictures: the strips' output alone would exceed the library's
-    // budget for them, and three packed copies of a 50 MP picture would take 2.4 GB). pathTracing.denoiseInput =
-    // 'texture' | 'buffer' forces one (tests).
-    _denoiseInputs(images, width, height) {
-        const mode = this.denoiseInput ?? 'auto';
-        const inputs = {}, packed = [];
-        if (mode === 'texture' || (mode === 'auto' && width * height > DENOISE_BUFFER_PIXELS)) {
-            for (const [key, image] of Object.entries(images)) if (image) inputs[key] = image;
-            return { inputs, packed };
+    _denoisePlan(w, h) {
+        const plan = denoisePlan(this._renderMemory(), w, h, PATHTRACING.denoiseTiles.max);
+        if (this.denoiseInput === 'window') plan.stream = true;
+        if (this.denoiseInput === 'texture' || this.denoiseInput === 'buffer') plan.stream = false;
+        return plan;
+    }
+
+    // One picture or light pass. Inputs and the packed result of the fast path live on the GPU.
+    async _denoisePass(unet, source, plan, signal, light) {
+        const { width, height } = source;
+        const { renderer, pathTracer: pt, denoiseGuides: guides } = this;
+        const backend = renderer.backend, device = backend.device;
+        const held = this._denoiseHolds();
+        this.denoiseProgress = 0;
+        const guideTextures = () => ({ normal: backend.get(guides.normal).texture, albedo: backend.get(guides.albedo).texture });
+        if (!plan.stream) {
+            const packed = [];
+            try {
+                const inputs = await checkedGpuWork(device, () => {
+                    if (!plan.traced) {
+                        guides.trace(renderer, pt, width, height, pt.camera);
+                        plan.traced = true;
+                    }
+                    const { normal, albedo } = guideTextures();
+                    const image = data => ({ data, width, height });
+                    return this._denoiseInputs({ color: image(source), albedo: image(albedo), normal: image(normal) }, width, height, packed);
+                });
+                signal.throwIfAborted();
+                const { output, stats } = await unet.denoise(inputs, {
+                    signal, scheduling: held ? 'event-loop' : 'animation-frame',
+                    progress: ({ index, count }) => { this.denoiseProgress = count ? (index + 1) / count : 0; },
+                });
+                signal.throwIfAborted();
+                debugLog(`[Pathtracer] denoised ${width} × ${height}: ${stats.route}, ${stats.parts} parts, ${stats.durationMs.toFixed(0)} ms`);
+                return { output };
+            } catch (err) {
+                signal.throwIfAborted();
+                if (!maybeOutOfMemory(err)) throw err;
+                debugLog(`[Pathtracer] whole denoise ${width} × ${height} failed, windows instead:`, err.message);
+                plan.stream = true;
+                plan.edge = Math.min(plan.edge, 256);
+                limitWholeDenoise(device, width * height);
+            } finally {
+                for (const buffer of packed) buffer.destroy();
+            }
         }
+        // Drop the previous view's cache before the first window. Reuse tile allocations across light passes.
+        if (!plan.started) {
+            await this._releaseDenoiseMemory(unet);
+            signal.throwIfAborted();
+            plan.started = true;
+        }
+        // One aligned network shape across the whole light mix. Changing sizes between passes
+        // would keep several network workspaces resident in the library's shape cache.
+        if (!plan.windowEdge) {
+            const cfg = PATHTRACING.denoiseTiles;
+            const budget = this.gpuCautious ? 16 : held ? cfg.heldMs : PATHTRACING.denoiseSubmitMs;
+            plan.pace = () => pacedEdge(plan.edge, unet.getRuntimeInfo().lastExecution, budget, unet._session?.defaultTileOverlap ?? 96, cfg.initial);
+            plan.windowEdge = plan.pace();
+        }
+        const edge = Math.min(plan.windowEdge, this._renderMemory().edge);
+        debugLog(`[Pathtracer] windowed denoise ${width} × ${height}, core ${edge}`);
+        const texture = await denoiseWindowed({
+            unet, source, edge, signal, light,
+            pace: plan.pace && (() => { const { pace } = plan; plan.pace = null; return plan.windowEdge = Math.max(plan.windowEdge, Math.min(pace(), this._renderMemory().edge)); }),
+            progress: p => { this.denoiseProgress = p; },
+            release: () => this._releaseDenoiseMemory(unet),
+            guides: tile => {
+                this.onUse?.();
+                guides.trace(renderer, pt, tile.width, tile.height, pt.camera, undefined,
+                    { x: tile.left, y: tile.top, fullW: width, fullH: height });
+                return guideTextures();
+            },
+        });
+        return { texture };
+    }
+
+    // Only for the fast path (budget checked before prewarming and when denoising).
+    // For comparisons denoiseInput forces 'texture', 'buffer' or the windowed path ('window').
+    _denoiseInputs(images, width, height, packed) {
+        if (this.denoiseInput === 'texture') return images;
+        const inputs = {};
         const device = this.renderer.backend.device;
         const encoder = device.createCommandEncoder({ label: 'Denoise inputs' });
         for (const [key, image] of Object.entries(images)) {
@@ -670,26 +701,9 @@ export class PathTracingView {
             inputs[key] = { data: buffer, width, height };
         }
         device.queue.submit([encoder.finish()]);
-        return { inputs, packed };
+        return inputs;
     }
 
-    // Tile edge of a picture beyond the strips (texture inputs: oidn-webgpu's rectangular tiles, notes/pathtracer.md
-    // "OIDN-Wege"): the largest edge whose tile – input with `overlap` on each side – stays within the time target at
-    // this GPU's speed from the last denoise (ms per input pixel); nothing measured yet or cautious mode: the library's
-    // own sizing. The edge lives in its tile controller – an internal field of oidn-webgpu 0.7 (no option for it; checked
-    // at updates, without it the library's sizing stays).
-    _denoiseTileEdge(unet, held) {
-        const controller = unet._session?.tiling?.controller, run = unet.getRuntimeInfo().lastExecution;
-        if (this.gpuCautious || typeof controller?._tileSize !== 'number' || !(run?.inputPixelCount > 0)) return;
-        const cfg = PATHTRACING.denoiseTiles, overlap = unet._session.defaultTileOverlap ?? 96;
-        const rate = run.submitMs.mean * run.parts / run.inputPixelCount;
-        const target = held ? cfg.heldMs : PATHTRACING.denoiseSubmitMs;
-        let edge = cfg.max;
-        while (edge > cfg.min && rate * (edge + 2 * overlap) ** 2 > target) edge -= 64;
-        controller._tileSize = edge;
-    }
-
-    // a float texture (rgba16float/rgba32float) → tightly packed vec4f rows
     _packTexture(encoder, texture, buffer, width, height) {
         const device = this.renderer.backend.device;
         if (!engine._packPipeline) {
@@ -804,14 +818,41 @@ export class PathTracingView {
         return hold;
     }
 
-    // OIDN's guides, traced like the image (the library's update would take them from the megakernel), then the denoise
     _startDenoise(target) {
-        const denoiser = this.denoiser, guides = this.denoiseGuides, pt = this.pathTracer;
-        guides.trace(this.renderer, pt, target.width, target.height, pt.camera);
-        denoiser.denoise(target, guides.albedo, guides.normal).catch(err => {
-            denoiser._failed = true;   // reported once – no new pass until a reset (as the library's update)
-            console.warn('[Pathtracer] denoise failed:', err?.message || err);
+        const d = this.denoiser, backend = this.renderer.backend;
+        const abort = new AbortController();
+        const { signal } = abort;
+        d._running = true;
+        d._abort = () => abort.abort();
+        const plan = this._denoisePlan(target.width, target.height);
+        (async () => {
+            const unet = await d._initUNet(true);
+            signal.throwIfAborted();
+            this.renderer.initTexture(target);
+            const { texture, output } = await this._denoisePass(unet, backend.get(target).texture, plan, signal, false);
+            if (signal.aborted) { texture?.destroy(); return; }
+            if (texture) {
+                d._rawTexture = texture;
+                d._texture = new ExternalTexture(texture);
+                d._texture.image = { width: target.width, height: target.height };
+            } else d._copyOutputToTexture(output, target.width, target.height);
+            if (plan.stream || this._denoiseHolds()) this._releaseDenoiseMemory(unet);
+            d._complete = true;
+        })().catch(err => {
+            if (signal.aborted) return;
+            console.warn('[Pathtracer] denoise failed:', err);
+            this._denoiseFailed();
+        }).finally(() => {
+            if (!signal.aborted) { d._running = false; d._abort = null; }
         });
+    }
+
+    // The path traced picture is fine without the denoiser (weights not loaded, no memory even for the smallest window):
+    // it stays as it is and counts as finished, or an export would wait forever. The next picture tries again (reset).
+    _denoiseFailed() {
+        const d = this.denoiser;
+        d._failed = d._complete = true;
+        this.onDenoiseFailed?.();
     }
 
     // after a held denoise: the library's buffers at the picture's size – its output (16 bytes per pixel) and conversion
@@ -821,14 +862,14 @@ export class PathTracingView {
     // memory stays until the next picture of another size. Then the guides (traced again for the next denoise).
     _releaseDenoiseMemory(unet) {
         const session = unet._session, native = session?.native;
-        unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => {
+        this.denoiseGuides?.release();
+        return unet.getDevice().queue.onSubmittedWorkDone().catch(() => {}).then(() => {
             if (unet.getRuntimeInfo().activeExecutionCount) return;   // a new denoise meanwhile
             session?.tiles?.releaseConversion?.();
             native?.retireLayered?.();
             native?._retainTileShapes?.([]);
             engine._denoiseSize = null;   // prepared again for the view (_prepareDenoiseImage)
         });
-        this.denoiseGuides?.release();
     }
 
     get samples() {
@@ -1143,7 +1184,22 @@ export class PathTracingView {
      * passes: also the light passes (light-passes.js) – returns { data, passes } then (passes: means, pixel-major
      * w·h·PASS.COUNT·rgb, rows top to bottom; 'matte': only MATTE_PASSES of a transparent PNG)
      */
-    async renderRegion(region, samples, { signal, onProgress, onPartial, passes = false } = {}) {
+    async renderRegion(region, samples, options = {}) {
+        const edge = this.localBucketEdge(options.passes);
+        return renderLocalTiles(region, edge, options, (part, hooks) => this._renderRegion(part, samples, hooks));
+    }
+
+    // During a job with light passes the edge stays: its own pass buffer and textures, allocated on the way, would
+    // otherwise shrink it below the buckets it was chosen for.
+    localBucketEdge(passes) {
+        const job = passes && this._passHold === true;
+        if (job && this._jobEdge) return this._jobEdge;
+        const edge = bucketEdge(this._renderMemory(), passes ? PASS_BYTES_PER_PIXEL : 0);
+        if (job) this._jobEdge = edge;
+        return edge;
+    }
+
+    async _renderRegion(region, samples, { signal, onProgress, onPartial, passes = false }) {
         if (!this.ready) throw new Error('path tracer not ready');
         const { x, y, w, h, fullW, fullH } = region;
         const pt = this.pathTracer, backend = pt._pathTracer, camera = pt.camera;
@@ -1341,7 +1397,7 @@ export class PathTracingView {
         if (mix) this.denoiser.reset();   // denoise again: its passes instead of the image
     }
 
-    // the light passes through OIDN, one after the other, with the same guides (traced at the picture's size) – the
+    // The light passes through OIDN, one after the other, with full-size or windowed guides. The
     // denoiser counts as running meanwhile (status, pass segments), complete at the end; a restart aborts (reset)
     _denoiseLightMix() {
         const d = this.denoiser, mix = this.lightMix;
@@ -1351,17 +1407,21 @@ export class PathTracingView {
         d._abort = () => abort.abort();
         this._mixDenoise = { n: 0, total: 1 };
         (async () => {
-            const pt = this.pathTracer;
-            const guides = this.denoiseGuides;
-            guides.trace(this.renderer, pt, mix.width, mix.height, pt.camera);
             const unet = await d._initUNet(true);
             if (abort.signal.aborted) return;
-            await mix.denoise(unet, guides.albedo, guides.normal, {
-                signal: abort.signal,
-                onProgress: (p, n, total, index) => { this._mixDenoise = { n, total, index }; },
-            });
+            const plan = this._denoisePlan(mix.width, mix.height);
+            try {
+                await mix.denoise(source => this._denoisePass(unet, source, plan, abort.signal, true), {
+                    signal: abort.signal,
+                    onProgress: (p, n, total, index) => { this._mixDenoise = { n, total, index }; },
+                });
+            } finally {
+                if (!abort.signal.aborted) await this._releaseDenoiseMemory(unet);
+            }
         })().catch(err => {
-            if (err?.name !== 'AbortError') console.warn('[Pathtracer] light pass denoise failed:', err);
+            if (abort.signal.aborted) return;
+            console.warn('[Pathtracer] light pass denoise failed:', err);
+            this._denoiseFailed();   // the passes left are saved as they are
         }).finally(() => {
             if (abort.signal.aborted || this.lightMix !== mix) return;
             d._running = false;
@@ -1377,6 +1437,7 @@ export class PathTracingView {
      * for the picture shown until the next restart.
      */
     holdPassKernel(on) {
+        this._jobEdge = 0;
         if (on) this._passHold = true;
         else if (this._passHold === true) this._passHold = this._restarts;
     }
@@ -1417,28 +1478,37 @@ export class PathTracingView {
         }
     }
 
-    /**
-     * Helper passes of the picture (pt-guides.js, aov): depth, coverage, ids, world normal, albedo – traced at w × h with
-     * the path tracer's camera (several rays per pixel like the denoiser's guides). Returns the guide kernel with its
-     * textures (position, normal, albedo).
-     */
+    // Compile on a tiny surface. The encoder asks for consecutive bands, sharing one trace between
+    // depth, IDs, albedo and normal. The full-image camera and random sequence are kept for each band. A restart in between
+    // (scene changed) ends them with HelperPassesLost: the bands left would show another scene than the picture.
     async helperPasses(w, h) {
         this.onUse?.();
-        const pt = this.pathTracer;
+        const pt = this.pathTracer, version = this._restarts;
         const helpers = this._helpers ??= new this._GuideKernel({ ...PATHTRACING.denoiseMotion, samples: PATHTRACING.helperPassSamples, aov: true });
-        // the first dispatch creates the pipeline – asynchronously (_ownCompile), the dispatch is skipped meanwhile
         const own = this._ownCompile = [];
         try {
-            const { kernel, dispatch } = helpers.update(pt, w, h, pt.camera);
+            const { kernel, dispatch } = helpers.update(pt, 8, 8, pt.camera);
             this.renderer.compute(kernel, dispatch);
         } finally {
             this._ownCompile = null;
         }
-        this._trackCompile('helperPasses', Promise.all(own));
-        await Promise.all(own);
-        helpers.trace(this.renderer, pt, w, h, pt.camera);
-        await this.renderer.backend.device.queue.onSubmittedWorkDone();
-        return helpers;
+        const compiled = Promise.all(own);
+        this._trackCompile('helperPasses', compiled);
+        await compiled;
+        let first = -1, count = 0;
+        return {
+            band: (y, rows) => {
+                if (this.pathTracer !== pt || version !== this._restarts) throw Object.assign(new Error('Render changed'), { name: 'HelperPassesLost' });
+                if (y !== first || rows !== count) {
+                    this.onUse?.();
+                    helpers.trace(this.renderer, pt, w, rows, pt.camera, undefined, { x: 0, y, fullW: w, fullH: h });
+                    first = y;
+                    count = rows;
+                }
+                return helpers;
+            },
+            release: () => helpers.release(),
+        };
     }
 
     // Render one frame. Returns false if path tracing is not possible (yet).
@@ -1634,8 +1704,8 @@ export class PathTracingView {
         let job = null;
         try {
             const own = this._ownCompile = [];
-            const size = pt._pathTracer.getSize(new Vector2());
-            const { kernel, dispatch } = this.denoiseGuides.update(pt, Math.max(size.x, 1), Math.max(size.y, 1), pt.camera);
+            // Compilation needs only a scratch image, even for a very large export.
+            const { kernel, dispatch } = this.denoiseGuides.update(pt, 8, 8, pt.camera);
             this.renderer.compute(kernel, dispatch);
             job = Promise.all(own);
             this._trackCompile('denoiseGuides', job);
@@ -1654,9 +1724,10 @@ export class PathTracingView {
     // development GPU, 1600 × 900 and 4K) – prepared while the samples accumulate (prepareForImage; loads the network
     // then too). Once per size (the view's, a picture for a file, an injected one); not while orbiting (reduced size).
     _prepareDenoiseImage() {
-        if (!this.denoiseEnabled || this._motion || this.denoiseInput === 'texture') return;
+        if (!this.denoiseEnabled || this._motion || this.regionBusy || this.holdKernel || this.denoiser.running
+            || this.denoiser.complete || this.denoiseInput === 'texture') return;
         const size = this.pathTracer._pathTracer.getSize(new Vector2()), w = size.x, h = size.y;
-        if (!(w > 0 && h > 0) || w * h > DENOISE_BUFFER_PIXELS || engine._denoiseSize === `${w}x${h}`) return;
+        if (!(w > 0 && h > 0) || engine._denoiseSize === `${w}x${h}` || this._denoisePlan(w, h).stream) return;
         engine._denoiseSize = `${w}x${h}`;
         this.denoiser._initUNet(true).then(unet => unet.prepareForImage(w, h))
             .catch(err => console.warn('[Pathtracer] denoiser preparation failed:', err?.message || err));
@@ -2423,6 +2494,7 @@ export class PathTracingView {
     diagnostics() {
         const pt = this.pathTracer, size = pt?._pathTracer?.getSize?.(new Vector2());
         return {
+            memory: this._renderMemory(),
             phase: this.getStatus().phase, samples: Math.round(this.samples * 10) / 10, motion: !!this._motion,
             frameBudget: pt?.frameBudget ?? null, lastDispatchMs: Math.round(this._frameMs * 10) / 10,
             motionDispatchMs: Math.round((this._motionMs || 0) * 10) / 10, motionScale: Math.round(this._motionScale * 100) / 100,
@@ -2484,7 +2556,7 @@ export class PathTracingView {
             // all samples there, but data still coming restarts the picture: not done yet (the status names what it waits for)
             const pending = this.pendingData?.();
             if (pending) return { ...status, phase: 'rendering', progress: 1, pending };
-            if (this._fadeSettled()) return { ...status, phase: 'done', progress: 1 };
+            if (this._fadeSettled()) return { ...status, phase: 'done', progress: 1, denoise: this.denoiseEnabled && !this.denoiser._failed };
             // final image still fading in (_fade) or shown without the upscaler so far (fsr-upscale.js)
             return { ...status, phase: this.denoiseEnabled ? 'denoising' : 'rendering', progress: 1 };
         }

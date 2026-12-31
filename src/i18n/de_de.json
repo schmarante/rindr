@@ -2926,6 +2926,10 @@
         "bottom": "Unten"
     },
     "pathtracing": {
+        "denoiseFailed": {
+            "title": "Bild nicht entrauscht",
+            "message": "Der Denoiser konnte nicht laufen (Netz nicht geladen oder zu wenig Grafikspeicher). Das berechnete Bild bleibt, wie es ist – mehr Samples verringern das Rauschen."
+        },
         "phases": {
             "unsupported": "Pathtracing: kein WebGPU",
             "waiting": "Warte auf Modell",
@@ -3501,6 +3505,10 @@
         "animLostSending": "Verbindung zum Render-Manager unterbrochen, bevor der Auftrag vollständig ankam – bitte noch einmal senden."
     },
     "lightMix": {
+        "helpersLost": {
+            "title": "Ohne Hilfsebenen gespeichert",
+            "message": "Die Szene hat sich geändert, während die Datei geschrieben wurde. Bild und Licht-Passes sind vollständig, Tiefe, Normalen, Albedo und die IDs fehlen."
+        },
         "light": "Licht {n}",
         "moreLights": "Weitere Lichter",
         "tooLarge": "Die Licht-Passes dieser Bildgröße brauchen bis zu {size} Grafikspeicher – zu viel für dieses Gerät. Bitte kleiner rendern.",

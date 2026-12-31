@@ -239,3 +239,64 @@ test('a second page as render client renders the whole picture', pathTraced, asy
     assert.ok(r.total > 1 && r.done === r.total && !r.errors && r.size > 1000, JSON.stringify(r));
     assert.deepEqual([...page.errors, ...client.errors], []);
 });
+
+test('a denoiser that fails leaves the picture, and a scene change while saving only costs the helper passes', pathTraced, async t => {
+    const page = await open(t);
+    const result = await page.run(async () => {
+        const pt = __viewer.pathTracing, size = { width: 192, height: 128 };
+        pt.setDenoise(true);
+        // the scene changes once the file is being written: at the second helper band
+        const helperPasses = pt.helperPasses.bind(pt);
+        let bands = 0;
+        pt.helperPasses = async (...args) => {
+            const helpers = await helperPasses(...args);
+            return { ...helpers, band: (...band) => { if (++bands === 2) pt.reset(); return helpers.band(...band); } };
+        };
+        const changed = await __viewer.renderLightPasses(size, 2, false, 'exr');
+        pt.helperPasses = helperPasses;
+        const complete = await __viewer.renderLightPasses(size, 2, false, 'exr');
+        const pass = pt._denoisePass;
+        pt._denoisePass = async () => { throw new Error('test: no network'); };
+        const noisy = await __viewer.renderLightPasses(size, 2, false, 'exr');
+        const failedPasses = pt.denoiser._failed;
+        const picture = await __viewer.exportImage(false, null, null, size, 2);
+        const status = pt.getStatus();
+        pt._denoisePass = pass;
+        return { bands, changed: changed.size, complete: complete.size, noisy: noisy.size, failedPasses, picture: !!picture, phase: status.phase, error: pt.error, denoise: status.denoise };
+    });
+    assert.ok(result.bands >= 2 && result.changed > 1000 && result.changed < result.complete, JSON.stringify(result));
+    assert.ok(result.noisy > 1000 && result.failedPasses && result.picture && result.phase === 'done' && !result.error && result.denoise === false, JSON.stringify(result));
+    assert.deepEqual(page.errors, []);
+});
+
+test('windowed OIDN and split pass buckets produce a layered picture and release the helper bands', pathTraced, async t => {
+    const page = await open(t);
+    const result = await page.run(async () => {
+        const pt = __viewer.pathTracing;
+        pt.setDenoise(true);
+        pt._denoisePlan = () => ({ stream: true, edge: 128 });
+        const edge = pt.localBucketEdge.bind(pt);
+        // Keep the requested bucket size, force smaller tiles only on the rendering side.
+        const render = pt.renderRegion.bind(pt);
+        let parts = 0, windows = 0;
+        const part = pt._renderRegion.bind(pt);
+        pt._renderRegion = (...args) => { parts++; return part(...args); };
+        pt.renderRegion = async (...args) => {
+            pt.localBucketEdge = () => 128;
+            try { return await render(...args); } finally { pt.localBucketEdge = edge; }
+        };
+        const pass = pt._denoisePass.bind(pt);
+        pt._denoisePass = async (...args) => {
+            const out = await pass(...args);
+            if (out.texture) windows++;
+            return out;
+        };
+        const file = await __viewer.renderLightPasses({ width: 387, height: 259 }, 2, false, 'psd');
+        const mix = pt.lightMix;
+        const image = await mix.read('sum');
+        return { parts, windows, size: file.size, lit: image.some((v, i) => i % 4 !== 3 && v > 0),
+            released: pt._helpers._size.x === 0, live: pt.diagnostics().memory.live };
+    });
+    assert.ok(result.windows && result.parts > 1 && result.size > 1000 && result.lit && result.released && result.live > 0, JSON.stringify(result));
+    assert.deepEqual(page.errors, []);
+});

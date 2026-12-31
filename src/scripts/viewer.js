@@ -769,6 +769,10 @@ export async function createPlayer(options = {}) {
     // the engine went to another player: this one keeps its HQ picture on the canvas (frozen) until it is worked with
     pathTracing.onDetach = () => { if (playerCount() > 1) rest.frozen = true; };
     pathTracing.onBeams = () => { wake('beams'); loadRender.force = true; };
+    pathTracing.onDenoiseFailed = () => {
+        wake('denoise');
+        showNotice({ id: 'denoise-failed', icon: 'warning', title: t('pathtracing.denoiseFailed.title'), message: t('pathtracing.denoiseFailed.message'), timeout: 15000 });
+    };
     pathTracing.element = playerEl;   // several HQ players wait for the engine in the order of the page
     pathTracing.onUse = () => usePlayer(player);   // its work outside the render loop (buckets, passes) on this player
     // HQ belongs to the player the user works with (several players on a page): pressing, scrolling or a key in this
@@ -4643,6 +4647,7 @@ export async function createPlayer(options = {}) {
         canvasTarget, renderer, lens, tone, exportFrame, environment, contactShadow, waitForImage,
         ensurePathTracer: (...args) => ensurePathTracer(...args), runDistributedJob, endDistributedView, controls, beamsBusy,
         scene,
+        showNotice: (...args) => showNotice(...args),
         get renderedFrom() { return renderedFrom; }, set renderedFrom(value) { renderedFrom = value; },
         get viewMode() { return viewMode; },
         get renderJob() { return renderJob; }, set renderJob(value) { renderJob = value; },

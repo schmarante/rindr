@@ -266,6 +266,8 @@ export class GuideKernel {
             normalTarget: textureStore(this.normal).toWriteOnly(),
             albedoTarget: textureStore(this.albedo).toWriteOnly(),
             size: uniform(new Vector2()),
+            imageSize: uniform(new Vector2()),
+            imageOffset: uniform(new Vector2()),
             rowOffset: uniform(0, 'uint'),   // first row of this band (dispatches in bands, see update())
             projInverse: uniform(new Matrix4()),
             cameraWorld: uniform(new Matrix4()),
@@ -303,7 +305,9 @@ export class GuideKernel {
 
                 let camPos = ( ${ p.cameraWorld } * vec4f( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
                 let forward = normalize( ( ${ p.cameraWorld } * vec4f( 0.0, 0.0, - 1.0, 0.0 ) ).xyz );
-                let rotation = ${ guideRandom }( globalId.xy );
+                // Full-image pixel for both the random sequence and camera, local pixel for texture stores.
+                let pixel = globalId.xy + vec2u( ${ p.imageOffset } );
+                let rotation = ${ guideRandom }( pixel );
                 var sumNormal = vec3f( 0.0 );
                 var sumAlbedo = vec3f( 0.0 );
                 let count = max( samples, 1u );
@@ -325,7 +329,7 @@ export class GuideKernel {
                         jitter = fract( rotation + f32( s ) * vec4f( 0.7548776662, 0.5698402910, 0.6180339887, 0.4142135624 ) );
 
                     }
-                    let uv = ( vec2f( globalId.xy ) + jitter.xy ) / vec2f( size );
+                    let uv = ( vec2f( pixel ) + jitter.xy ) / ${ p.imageSize };
                     let ndc = uv * 2.0 - vec2f( 1.0 );
                     var ray: ${ rayStruct };
                     let isFisheye = ${ FISHEYE_RAY }( ndc, ${ p.cameraWorld }, &ray );
@@ -660,8 +664,8 @@ export class GuideKernel {
      * scene (rays through mirrors/glass) could take longer than the GPU watchdog allows (Windows TDR ~2 s:
      * DXGI_ERROR_DEVICE_HUNG, the WebGPU device is lost). Each band is its own dispatch.
      */
-    trace(renderer, pathTracer, width, height, camera, bandPixels = 262_144) {
-        const { kernel } = this.update(pathTracer, width, height, camera);
+    trace(renderer, pathTracer, width, height, camera, bandPixels = 262_144, window = null) {
+        const { kernel } = this.update(pathTracer, width, height, camera, window);
         bandPixels /= Math.max(this.samples / 4, 1);   // OIDN guides: several rays per pixel (cheap first hits)
         const rows = Math.max(8, Math.floor(bandPixels / Math.max(width, 1) / 8) * 8);
         for (let y = 0; y < height; y += rows) {
@@ -675,7 +679,7 @@ export class GuideKernel {
      * dispatch and its dispatch size (one band from row 0 – trace() covers the whole image).
      * @param {object} pathTracer the WebGPUPathTracer (its scene data and shading model)
      */
-    update(pathTracer, width, height, camera) {
+    update(pathTracer, width, height, camera, window = null) {
         const p = this.params;
         const bvhData = pathTracer._bvhData, shadingModel = pathTracer.getShadingModel();
         // new scene data or shading model, its ray test built anew, or other kernel features (the library's and RINDR's –
@@ -706,12 +710,14 @@ export class GuideKernel {
             }
         }
         p.size.value.set(width, height);
+        p.imageSize.value.set(window?.fullW ?? width, window?.fullH ?? height);
+        p.imageOffset.value.set(window?.x ?? 0, window ? window.fullH - window.y - height : 0);
         camera.updateMatrixWorld();
         p.projInverse.value.copy(camera.projectionMatrixInverse);
         p.cameraWorld.value.copy(camera.matrixWorld);
         // depth of field (PhysicalCamera: aperture radius bokehSize · 0.5e-3, as in the library's camera shim)
         const radius = (camera.bokehSize ?? 0) * 0.5e-3;
-        const focalPx = height / 2 / Math.tan((camera.fov ?? 50) * Math.PI / 360);
+        const focalPx = p.imageSize.value.y / 2 / Math.tan((camera.fov ?? 50) * Math.PI / 360);
         p.cocScale.value = radius > 0 && camera.focusDistance > 0 ? radius * focalPx : 0;
         p.invFocus.value = camera.focusDistance > 0 ? 1 / camera.focusDistance : 0;
         p.viewMatrix.value.copy(camera.matrixWorldInverse);
