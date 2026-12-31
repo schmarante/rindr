@@ -34,10 +34,7 @@ export function createPictureExport(ctx) {
     async function exportImageNow(transparent, onProgress, isOpen, size = 1, samples = 0) {
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
-        // the picture of an earlier render still in the view (holdRenderView): this one starts from the same mode – and its
-        // restarts must not end the hold, they would switch HQ off in the middle of it
-        const mode = ctx.renderedFrom ?? ctx.viewMode;
-        ctx.renderedFrom = null;
+        const mode = takeRenderMode();
         const job = ctx.renderJob = { cancelled: false, text: '' };
         const keep = transparent && sameAsView(target) && ctx.viewMode === 'hq' && pathTracing.getStatus().phase === 'done'
             ? await pathTracing.snapshotImage() : null;
@@ -155,6 +152,14 @@ export function createPictureExport(ctx) {
     function holdRenderView(mode) {
         ctx.renderedFrom = mode !== 'hq' ? mode : null;
     }
+    // the mode a render starts from. The picture of an earlier render still in the view (holdRenderView): the same mode as
+    // that one – and restarts must not end the hold any more, they would switch HQ off in the middle of this render (it
+    // then waited for its picture forever)
+    function takeRenderMode() {
+        const mode = ctx.renderedFrom ?? ctx.viewMode;
+        ctx.renderedFrom = null;
+        return mode;
+    }
 
     // alpha of the transparent export is computed back through the ACES curve without the image look: those
     // captures are taken with ACES + neutral look (only the output changes – the path traced image stays)
@@ -258,8 +263,8 @@ export function createPictureExport(ctx) {
     async function renderDistributedImageNow(size, samples, transparent = false) {
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
-        const mode = ctx.viewMode;
-        const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
+        const mode = takeRenderMode();
+        const keep = ctx.viewMode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
             ? await pathTracing.snapshotImage().catch(() => null) : null;
         pathTracing.holdKernel = true;   // the view traces nothing until the picture comes (this computer's buckets: renderRegion)
         try { await ensurePathTracer(); await pathTracerApplied(); } catch (err) { pathTracing.holdKernel = false; throw err; }
@@ -339,8 +344,8 @@ export function createPictureExport(ctx) {
         const matte = format === 'png';
         releaseExportScale();   // the screen size again before measuring it
         const target = exportTarget(size);
-        const mode = ctx.viewMode;
-        const keep = mode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
+        const mode = takeRenderMode();
+        const keep = ctx.viewMode === 'hq' && ['rendering', 'denoise-loading', 'denoising', 'done'].includes(pathTracing.getStatus().phase)
             ? await pathTracing.snapshotImage().catch(() => null) : null;
         // only the kernel variant with the passes is compiled (the view's first sample too – not the normal one before it)
         pathTracing.holdPassKernel(true);
