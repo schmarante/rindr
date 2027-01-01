@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { findBrowser, isBuilt, launch, serve } from './browser.mjs';
-import { boxMtl, boxObj, dxfDrawing, ifcWall, splatBall, stepCylinders } from './sample-files.mjs';
+import { bipPlates, boxMtl, boxObj, dxfDrawing, ifcWall, splatBall, stepCylinders } from './sample-files.mjs';
 
 const missing = !isBuilt() ? 'dist/ is missing – npm run build' : !findBrowser() ? 'no Chrome or Chromium found – set CHROME' : null;
 if (missing && process.env.CI) throw new Error(missing);
@@ -17,6 +17,7 @@ after(async () => { await browser?.close(); server?.close(); });
 const FILES = {
     'pins.step': stepCylinders([{ name: 'Pin', radius: 10, height: 40, x: 0 }, { name: 'Disc', radius: 40, height: 10, x: 100 }]),
     'plate.dxf': dxfDrawing(), 'ball.ply': splatBall(), 'wall.ifc': ifcWall(), 'box.obj': boxObj(), 'box.mtl': boxMtl,
+    'plates.bip': bipPlates(), 'linked.bip': bipPlates('C:/work/plates.fbx'),
 };
 
 // an empty page; kit.drop(names) drops files of the list into the window, kit.look() is what is shown
@@ -170,6 +171,25 @@ test('a missing texture is named; dropped later it is linked', options, async t 
     });
     assert.ok(r.missing.length === 1 && r.missing[0].endsWith('paint.png'), JSON.stringify(r));
     assert.ok(r.linked);
+    assert.deepEqual(page.errors, []);
+});
+
+test('.bip: parts, size and colour; the .fbx it names is asked for and belongs to it', options, async t => {
+    const page = await open(t);
+    const r = await page.run(async () => {
+        const v = __viewer;
+        await kit.drop('plates.bip');
+        const whole = { parts: await kit.parts(), size: kit.size(), colours: kit.meshes().map(m => m.material.color.getHexString()), triangles: kit.triangles() };
+        const views = await v.host.getViews();
+        v.removeExtraModels();
+        await kit.drop('linked.bip');
+        return { whole, views, models: v.extraModels.length, asked: document.querySelector('rindr-player').shadowRoot.textContent.includes('plates.fbx') };
+    });
+    assert.ok(['Left', 'Right'].every(n => r.whole.parts.some(p => p.includes(n))), JSON.stringify(r));
+    assert.deepEqual(r.whole.size, [0, 1000, 6000]);
+    assert.deepEqual(r.whole.colours, ['ff0000', 'ff0000']);
+    assert.ok(r.views.includes('Front'), JSON.stringify(r));
+    assert.ok(r.asked && r.models === 0, JSON.stringify(r));
     assert.deepEqual(page.errors, []);
 });
 

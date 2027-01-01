@@ -574,7 +574,7 @@ class TorusSurface extends SurfaceBase {
     }
 }
 
-class BSplineSurface extends SurfaceBase {
+export class BSplineSurface extends SurfaceBase {
     constructor(pu, pv, ctrl, weights, Uu, Uv, uClosed, vClosed) {
         super();
         this.pu = pu; this.pv = pv; this.Uu = Uu; this.Uv = Uv;

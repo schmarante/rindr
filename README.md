@@ -8,7 +8,7 @@
 
 Your local 3D file viewer – with real-time path tracing, right in the browser.
 
-**.stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usdz · .stl · .ply · .pbrt · .vdb · .ifc · .bcfzip · .sog · .mtlx · .mat · .rindr-lib.zip · .hdr/.exr · .ies**
+**.stp/.step · .igs/.iges · .dxf · .dwg · .sat/.sab · .gltf/.glb · .fbx · .max · .c4d · .blend · .bip · .lwo · .xsi · .mb · .3ds · .obj · .3mf · .usd/.usdz · .stl · .ply · .pbrt · .vdb · .ifc · .bcfzip · .sog · .mtlx · .mat · .rindr-lib.zip · .hdr/.exr · .ies**
 
 <a href="https://schmarante.github.io/rindr/"><img src="https://img.shields.io/badge/%E2%96%B6%20Live%20demo-schmarante.github.io%2Frindr-2ea44f?style=for-the-badge" alt="Live demo"></a>
 

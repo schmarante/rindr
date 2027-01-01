@@ -20,7 +20,8 @@ export function createRelink(ctx) {
     } = ctx;
 
     async function resolveModelSource(info, pool) {
-        const extras = pool.filter(f => !MAIN_EXTENSIONS.includes(extOf(f.path)) || (extOf(info.name) === 'pbrt' && baseName(f.path) !== info.name.toLowerCase()));
+        const extras = pool.filter(f => !MAIN_EXTENSIONS.includes(extOf(f.path)) || (extOf(info.name) === 'pbrt' && baseName(f.path) !== info.name.toLowerCase())
+            || (extOf(info.name) === 'bip' && extOf(f.path) === 'fbx'));   // its source of geometry
         const loaded = runtimeModels().find(rm => sameFile(rm.file, info))?.source;
         if (loaded) return loaded.type === 'mesh' ? { ...loaded, files: [...(loaded.files || []), ...extras] } : loaded;
         // incomplete model (glTF without its .bin): the dropped file itself + the new files

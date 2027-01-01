@@ -117,3 +117,45 @@ export function lensObj(floor = false) {
 }
 
 export const lensMtl = 'newmtl glass\nKd 1 1 1\nnewmtl red\nKd 0.8 0.02 0.02\nnewmtl blue\nKd 0.02 0.02 0.8\n';
+
+/** .bip (text, metres): two plates 1 m wide, 5 m apart, red metal, and a camera; source: their geometry only in that .fbx */
+export const bipPlates = (source = null) => `//---vendor:dal:012---
+load {
+ meter_scale 1
+}
+camera "Front" {
+ position 3 0 10
+ direction 0 0 -1
+ up 0 1 0
+ fov 45
+}
+#define shader 1 lux_metal_coated {
+ "metalness" 1,
+ "color" 1 0 0,
+ "roughness" 0.25,
+}
+#define material "Red" {
+ id 13
+ surface 1
+}
+#define object "Plate" {
+ id 7
+${source ? '' : ` geometry "triangles" {
+  "vertices" [ 0 0 0, 1 0 0, 0 1 0, 1 1 0 ],
+  "triangles" [ 0 1 2, 1 3 2 ],
+  "normals" [ 0 0 1 ],
+  "triangles_norm" [ 0 0 0 0 0 0 ],
+ }
+`}}
+group "Pair" {
+${source ? ` attribute "source file" "${source}"\n` : ''} object "Left" {
+  instance 7
+  material 13
+ }
+ object "Right" {
+  instance 7
+  material 13
+  transform 1 0 0 0 0 1 0 0 0 0 1 0 5 0 0 1
+ }
+}
+`;

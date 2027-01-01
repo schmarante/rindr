@@ -79,3 +79,19 @@ export function creaseCornerNormals(positions, index, angle = CREASE_ANGLE) {
     }
     return out;
 }
+
+// Normals for meshes without any: smooth across vertices at the same position (.fbx/glTF often have none
+// shared), edges sharper than 30° stay hard – otherwise every triangle was flat (faceted). Corner normals from
+// above, corners of our indexed buffer that share a vertex averaged (vertex = index value).
+export function computeNormals(positions, index, normals) {
+    const corners = creaseCornerNormals(positions, index);
+    normals.fill(0);
+    for (let i = 0; i < index.length; i++) {
+        const v = index[i] * 3;
+        normals[v] += corners[i * 3]; normals[v + 1] += corners[i * 3 + 1]; normals[v + 2] += corners[i * 3 + 2];
+    }
+    for (let v = 0; v < normals.length; v += 3) {
+        const l = Math.hypot(normals[v], normals[v + 1], normals[v + 2]) || 1;
+        normals[v] /= l; normals[v + 1] /= l; normals[v + 2] /= l;
+    }
+}

@@ -23,7 +23,7 @@ const RING_FEATURE = 0.25, FILLET_FEATURE = 0.5, EDGE_FEATURE_FLOOR = 1 / 256;
 
 // --- Edge sampling ---
 
-function sampleParams(curve, ta, tb, defl, ang) {
+export function sampleParams(curve, ta, tb, defl, ang) {
     const span = tb - ta;
     if (curve.kind === 'composite') return compositeParams(curve, ta, tb, defl, ang);
     if (curve.kind === 'line') return [ta, tb];
@@ -571,13 +571,21 @@ export class Tessellator {
         } else {
             rings = this.buildRings(surf, valid, uP, vP, defl, ang);
         }
-        if (!rings || rings.length === 0) return null;
+        return this.fillRings(surf, rings, { segOf, defl, ang, scale, flip });
+    }
+
+    /**
+     * Fills bounds given in the parameter space: rings = [outer, ...holes] of { uv, p3, c } (mkRing) or { multi: [rings, …] }.
+     * For faces whose bounds are known in (u, v) already (.bip surfaces – bip/bip-surface.js); face() ends here too.
+     */
+    fillRings(surf, rings, { segOf = new Map(), defl, ang, scale = 1, flip = false }) {
+        if (!rings || (rings.multi ?? rings).length === 0) return null;
 
         // --- Scaling (uv approximately isometric) ---
         let su = 1, sv = 1;
         if (!surf.isPlane) {
             let cu = 0, cv = 0, n = 0;
-            for (const p of rings[0].uv) { cu += p[0]; cv += p[1]; n++; }
+            for (const p of (rings.multi ? rings.multi[0] : rings)[0].uv) { cu += p[0]; cv += p[1]; n++; }
             const d = surf.evalD(cu / n, cv / n);
             su = len(d.du) || 1; sv = len(d.dv) || 1;
             if (!isFinite(su) || su < 1e-12) su = 1;
@@ -1390,7 +1398,7 @@ function shiftInto(uv, c, center, P) {
     const k = Math.round((avg(uv, c) - center) / P);
     if (k) for (const p of uv) p[c] -= k * P;
 }
-function mkRing(uv, p3, cons) {
+export function mkRing(uv, p3, cons) {
     return { uv, p3, c: new Array(uv.length).fill(cons) };
 }
 
@@ -1963,7 +1971,7 @@ function seamPoints(surf, p, pp, q, pq, defl, ang) {
 
 // Ring around the whole parameter domain (face without bounds, or bounded by vertex loops only). Periodic
 // directions: the two sides are one seam – sampled once, shared (seamPoints); other sides as before.
-function rectRing(surf, dom, defl, ang) {
+export function rectRing(surf, dom, defl, ang) {
     const [u0, u1, v0, v1] = dom;
     const uP = !!surf.uPeriod, vP = !!surf.vPeriod;
     const corners = new Map();

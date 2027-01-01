@@ -13,6 +13,7 @@
 //                                             shape: true → also its fingerprint (shape-match.js, instancing)
 //   {type:'trim'}                          -> clear all caches (after the import, saves memory)
 //   {type:'stl:…'}                         -> STL in parts (stl/stl-jobs.js: chunks, join, orientation, copies, geometries)
+//   {type:'bip:…'}                         -> .bip in parts (bip/bip-jobs.js: structure, geometries, linked .fbx)
 
 import { buildIndex, indexFromParts, scanEntities, resyncEntity, findData, StepFile } from './parser.js';
 import { buildPlan, analyzeSolids, INDEX_TYPES } from './structure.js';
@@ -22,6 +23,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH, SAH } from 'three-mesh-bvh';
 import { analyzeShape } from '../shape-match.js';
 import { stlJob } from '../stl/stl-jobs.js';
+import { bipJob } from '../bip/bip-jobs.js';
 
 let tess = null;
 
@@ -129,6 +131,7 @@ function buildBVH({ positions, index, normals, uvs, shape, seed }) {
 
 self.onmessage = e => {
     const m = e.data;
+    const fail = err => self.postMessage({ type: 'error', job: m.job, message: err.message, stack: err.stack });
     try {
         if (m.type === 'scan') {
             const bytes = new Uint8Array(m.bytes);
@@ -164,11 +167,13 @@ self.onmessage = e => {
         } else if (m.type.startsWith('stl:')) {
             const { reply, transfer } = stlJob(m);
             self.postMessage(reply, transfer);
+        } else if (m.type.startsWith('bip:')) {
+            bipJob(m).then(({ reply, transfer }) => self.postMessage(reply, transfer), fail);
         } else if (m.type === 'trim') {
             trimCaches(true);
             self.postMessage({ type: 'trim' });
         }
     } catch (err) {
-        self.postMessage({ type: 'error', job: m.job, message: err.message, stack: err.stack });
+        fail(err);
     }
 };

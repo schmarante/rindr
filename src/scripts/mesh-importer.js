@@ -4,7 +4,7 @@
 //   geometries – own buffers per geometry (positions/normals/uvs/index), BVH + tangents in the worker pool
 //   meshes     – instances with absolute matrix, node and material
 // Units are converted to mm (like STEP): glTF is in metres, .fbx in cm × UnitScaleFactor, MAX in its system unit,
-// 3MF in the unit of its model part.
+// 3MF in the unit of its model part, .bip in the unit it names.
 // Materials become separate entries (source 'import') in the MaterialManager, textures are kept.
 import * as THREE from 'three/webgpu';
 import { boxProject, buildGeometryBVHs, importPool, readStepFile, releaseImportPool, UV_TILE } from './step-importer.js';
@@ -12,7 +12,7 @@ import { importStlParts, stlLayout, colorOfCode } from './stl/stl-import.js';
 import { isBinaryFbx } from './fbx/fbx-parse.js';
 import { isCompoundFile, maxTransformAt, TICKS_PER_SECOND } from './max/max-parse.js';
 import { isC4dFile } from './c4d/c4d-parse.js';
-import { creaseCornerNormals } from './crease-normals.js';
+import { computeNormals } from './crease-normals.js';
 import { kelvinRgb } from './kelvin.js';
 import { IMPORT } from './config.js';
 import { t, getLocale } from './i18n.js';
@@ -63,7 +63,7 @@ const baseName = path => path.split(/[\\/]/).pop().toLowerCase();
  * @param {{ renderer, materialManager, onStatus?, bvh?: boolean, checkSize?: (info) => Promise<boolean>, onLarge?: () => void,
  *   largeAbove?: number }} options
  *   checkSize({ name, triangles }): asked once the triangle count is known, before the BVHs and the GPU upload
- *   onLarge(): STL – the triangles that need memory (copies counted once) exceed largeAbove (viewer: opens in Basic)
+ *   onLarge(): STL, .bip – the triangles that need memory (copies counted once) exceed largeAbove (viewer: opens in Basic)
  *   limit: STL – the triangles above which checkSize asks (parts certainly needed are built before the copies are known)
  *   onNodes(nodes), onSolid(meshes, geometries): STL – streaming of finished parts (as tessellateStep's onPlan / onSolid)
  *   (the memory-heavy part) – false = cancel (AbortError)
@@ -113,6 +113,8 @@ export async function importMeshFile(source, { renderer, materialManager, onStat
     if (ext === 'vdb' || ext === 'nvdb') ({ result, missing } = await (await import('./volumes/vdb-file.js')).importVdb(source, { onStatus }));
     // STL: in parts on all workers (stl/) – size check, BVHs and tangents done there
     if (ext === 'stl') ({ result, missing } = await importStl(source, { materialManager, onStatus, bvh, checkSize, limit, onLarge, largeAbove, onNodes, onSolid }));
+    // .bip: in parts on all workers like STL (bip/bip-stream.js)
+    if (ext === 'bip') ({ result, missing } = await importBipFile(source, { materialManager, onStatus, bvh, checkSize, limit, onLarge, largeAbove, onNodes, onSolid }));
     if (!result) {
         const loaded = await load(source, ext, renderer, onStatus, buffer);
         missing = loaded.missing;
@@ -574,6 +576,33 @@ async function importStl(source, { materialManager, onStatus, bvh, checkSize, li
     if (!r.parts.length) throw new Error(t('import.mesh.noFaces'));
     const meshes = r.parts.flatMap((p, i) => meshesOf(i, p, r.geometries));
     return { result: { nodes, geometries: r.geometries, meshes, cameras: [], lights: [], animation: null, prepared: true, stl: r.stats }, missing: new Set() };
+}
+
+// .bip (bip/bip-stream.js): the workers read their parts of the file themselves. Parts whose geometry is not in the file come
+// from the .fbx it names (source.files – missing: MissingFilesError, the asset window asks for it)
+async function importBipFile(source, { materialManager, onStatus, checkSize, ...hooks }) {
+    const { isBipFile } = await import('./bip/bip-parse.js');
+    if (!isBipFile(await source.main.slice(0, 64).arrayBuffer())) throw new Error(t('import.bip.notBip'));
+    const { importBip } = await import('./bip/bip-stream.js');
+    let materialId = null;
+    try {
+        const { nodes, geometries, meshes, cameras, scale, skipped, warnings, simplified, sets } = await importBip(source, {
+            ...hooks, pool: importPool(),   // (the file is never in memory as a whole)
+            status: (step, done) => onStatus(step === 'reading' ? t('import.mesh.reading', { name: source.name }) : t('import.mesh.buildingGeometries'), done),
+            checkSize: checkSize ? triangles => checkSize({ name: source.name, triangles }) : null,
+            materialId: (material, scale) => (materialId ??= materialIdFactory(materialManager, scale, source.name))(material, scale),
+        });
+        if (warnings.length) debugLog('[Import] .bip', warnings);
+        return {
+            result: {
+                nodes, geometries, meshes, lights: [], animation: null, prepared: true, bipSkipped: skipped.length ? skipped : undefined, bipSimplified: simplified, bipSets: sets,
+                cameras: cameras.map(c => importedCamera(c.name, c.matrixWorld, { forward: FORWARD_MINUS_Z, up: UP_Y, fov: c.fov, fovAxis: 'v', scale })),
+            },
+            missing: new Set(),
+        };
+    } finally {
+        releaseImportPool();
+    }
 }
 
 /**
@@ -2053,22 +2082,6 @@ function inBindPose(mesh) {
         }
     }
     return true;
-}
-
-// Normals for meshes without any: smooth across vertices at the same position (.fbx/glTF often have none
-// shared), edges sharper than 30° stay hard – otherwise every triangle was flat (faceted). Corner normals from
-// crease-normals.js, corners of our indexed buffer that share a vertex averaged (vertex = index value).
-function computeNormals(positions, index, normals) {
-    const corners = creaseCornerNormals(positions, index);
-    normals.fill(0);
-    for (let i = 0; i < index.length; i++) {
-        const v = index[i] * 3;
-        normals[v] += corners[i * 3]; normals[v + 1] += corners[i * 3 + 1]; normals[v + 2] += corners[i * 3 + 2];
-    }
-    for (let v = 0; v < normals.length; v += 3) {
-        const l = Math.hypot(normals[v], normals[v + 1], normals[v + 2]) || 1;
-        normals[v] /= l; normals[v + 1] /= l; normals[v + 2] /= l;
-    }
 }
 
 // glTF KHR_materials_unlit (typical for exports with baked lighting): GLTFLoader creates a

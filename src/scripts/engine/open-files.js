@@ -26,7 +26,9 @@ export function createOpenFiles(ctx) {
         // USD layers (.usd/.usda/.usdc): a scene is usually a folder of layers referencing each other – one root layer is
         // the model, the others go with it (usd-importer.js loads the referenced ones)
         const usdRoot = usdRootLayer(files);
-        const isMain = f => MAIN_EXTENSIONS.includes(extOf(f.path)) && (!USD_LAYER_EXTENSIONS.includes(extOf(f.path)) || f === usdRoot);
+        // .bip: .fbx files of the same drop are its sources of geometry (bip/bip-source.js), no models of their own
+        const bip = files.some(f => extOf(f.path) === 'bip');
+        const isMain = f => MAIN_EXTENSIONS.includes(extOf(f.path)) && !(bip && extOf(f.path) === 'fbx') && (!USD_LAYER_EXTENSIONS.includes(extOf(f.path)) || f === usdRoot);
         const mains = files.filter(isMain).sort((a, b) => a.path.localeCompare(b.path));
         const rest = files.filter(f => !isMain(f));
         return mains.map(main => modelFromFiles([main, ...rest])).filter(Boolean);
@@ -399,6 +401,11 @@ export function createOpenFiles(ctx) {
         // scene/material files (.json) – with or without a model
         const jsonFile = files.find(f => extOf(f.path) === 'json' && !/\.gltf$/i.test(f.path));
         const state = jsonFile ? await openJsonFile(jsonFile.file) : null;
+        // the .fbx an opened .bip still waits for, dropped on its own: linked, not opened as a model
+        if (!jsonFile && files.length && files.every(f => extOf(f.path) === 'fbx')) {
+            const waiting = new Set(assetRows().filter(r => r.status === 'missing' && r.kind === 'file').map(r => r.name.toLowerCase()));
+            if (files.every(f => waiting.has(f.path.split('/').pop().toLowerCase()))) { relinkFiles(files); return; }
+        }
         // a pbrt scene folder: one scene file is the model, everything else of the drop belongs to it
         const pbrt = await pbrtSceneOf(files.filter(f => f !== jsonFile));
         if (pbrt === false) return;   // choice cancelled

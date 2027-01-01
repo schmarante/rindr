@@ -19,6 +19,7 @@ asset window. Everything is read in the browser, nothing is uploaded.
 - **.max** via an own reader: Editable Mesh/Poly, primitives, text and splines, common modifiers (Extrude, Shell, Bend, FFD, TurboSmooth …), instances, Physical Materials
 - **.c4d** via an own reader: polygon objects with UVs and phong smoothing, joints and weights (skinning), keyframe animation, materials with colour and normal maps
 - **.blend** via an own reader on the file's self-description: meshes, Principled BSDF materials with packed textures, cameras; of the modifiers only Subdivision Surface is evaluated. Files saved by version 5 or later cannot be read yet
+- **.bip** via an own reader: object tree with transforms and instances, triangle meshes and NURBS surfaces with their trims, cameras as saved views; materials approximated (colour, roughness, metal, clearcoat, glass), without textures, labels and lights. Parts hidden in the file and variants (model sets) that are switched off come in hidden – show them in the Scene Graph. Files of several GB open part by part; with more triangles than the device can hold the meshes are simplified while loading, hidden parts first (a notice says so). Parts whose geometry is only in the original .fbx: drop that .fbx along with the file, or later when the asset window asks for it
 - **.lwo** via an own reader (LWO2): layers, surfaces as materials with UV-mapped colour and bump pictures, smoothing angle, subdivision patches
 - **.mb** via an own reader (binary form): transform hierarchy with pivots, polygon meshes with UVs and point tweaks, materials per shape or face set
 - **.3ds** via an own reader: meshes with UVs and smoothing groups, keyframer hierarchy and instances, Phong materials with colour, bump and opacity pictures
@@ -50,6 +51,8 @@ asset window. Everything is read in the browser, nothing is uploaded.
 
 - STEP files made only of CSG solids are not supported.
 - .lwo files are read in the LWO2 format.
+- .bip files are read in version 012 of the format; an .fbx dropped together with a .bip counts as its source and is not
+  opened as a model of its own.
 - Very large models are limited by the memory of the device; RINDR asks before it goes beyond what the graphics card and
   the browser can hold, and offers a coarser tessellation for CAD files.
 

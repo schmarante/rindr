@@ -63,7 +63,8 @@ export function createImportNotices(ctx) {
         const info = { name: source.name, size: source.file?.size ?? source.main?.size ?? source.content?.byteLength ?? source.size ?? null, url: source.url ?? null };
         // a file that alone takes a large share of the budget (reading it needs its size, parsing about as much again):
         // ask before reading – the triangle check comes only after it
-        if (opening && info.size && info.size * 2 > memoryBudget() && !await confirmLargeFile(info)) return false;
+        // (.bip: read in parts, never as a whole)
+        if (opening && info.size && !/\.bip$/i.test(info.name) && info.size * 2 > memoryBudget() && !await confirmLargeFile(info)) return false;
         const safe = isSafe(info);
         setSafeMode(safe);
         if (safe) showNotice({ id: 'safe-mode', icon: 'info', title: t('memory.safe.title'), message: t('memory.safe.message', { name: displayName(info.name) }), timeout: 15000 });
@@ -115,6 +116,19 @@ export function createImportNotices(ctx) {
         if (c4d?.count) showNotice({
             id: 'c4d-skipped', icon: 'info', title: t('import.c4d.skipped.title', { count: c4d.count }),
             message: t('import.c4d.skipped.message', { name: displayName(name), what: [...new Set(c4d.what)].join(', ') }),
+        });
+        const bip = result.bipSkipped;
+        if (bip?.length) showNotice({
+            id: 'bip-skipped', icon: 'info', title: t('import.bip.skipped.title', { count: bip.length }),
+            message: t('import.bip.skipped.message', { name: displayName(name), what: [...new Set(bip)].slice(0, 5).join(', ') + (new Set(bip).size > 5 ? ' …' : '') }),
+        });
+        if (result.bipSets) showNotice({
+            id: 'bip-sets', icon: 'info', title: t('import.bip.sets.title', { count: result.bipSets.count }), timeout: 15000,
+            message: t('import.bip.sets.message', { shown: result.bipSets.shown }),
+        });
+        if (result.bipSimplified) showNotice({
+            id: 'bip-simplified', icon: 'info', title: t('import.bip.simplified.title'), timeout: 15000,
+            message: t('import.bip.simplified.message', { name: displayName(name), from: formatCount(result.bipSimplified.from), to: formatCount(result.bipSimplified.to) }),
         });
         if (result.pbrtSkipped?.what.length) showNotice({
             id: 'pbrt-skipped', icon: 'info', title: t('import.pbrt.skipped.title'), timeout: 15000,
